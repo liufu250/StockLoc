@@ -12,6 +12,8 @@ dist/
 # 运行时数据：真实库存库、盒子照片、导出的立创焊接 HTML
 data/stock.db
 data/stock.db-journal
+data/weld_state.json
+data/weld_state.json.tmp
 data/photos/
 data/exports/
 data/webview2/

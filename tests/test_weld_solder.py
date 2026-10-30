@@ -57,7 +57,16 @@ class WeldSolderTest(unittest.TestCase):
         rows = rows_from_scraped([scraped_row(value, footprint)])
         self.page._rows = rows
         self.page._match_rows()
+        self.page._ensure_board()
         return rows[0]
+
+    def _restart(self, value: str = "13K", footprint: str = "R0603"):
+        """模拟关掉程序再打开：新页面对象，读同一个数据库和状态文件。"""
+        page = WeldPage(self.store)
+        page._rows = rows_from_scraped([scraped_row(value, footprint)])
+        page._match_rows()
+        page._ensure_board()
+        return page
 
     def _qty(self):
         return [slot.qty for slot in self.store.search("13K")]
@@ -126,6 +135,122 @@ class WeldSolderTest(unittest.TestCase):
         self.page.set_slot_pick(WeldPage._row_token(row), self.box, 0, 0, True, 1)
         self.assertEqual(self.changed, 0)
         self.assertEqual(self.page._solder_state, {})
+
+    # ---------------- 重启后恢复 ----------------
+    def test_pick_survives_restart_without_deducting_again(self):
+        row = self._load("13K", "R0603")
+        token = WeldPage._row_token(row)
+        self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
+        self.assertEqual(self._qty(), [-2.0, 1.0])
+        self.assertTrue((Path(self.tmp.name) / "weld_state.json").is_file())
+
+        page = self._restart()
+        # 库存没有再扣一次，勾选记录和原值都回来了
+        self.assertEqual(self._qty(), [-2.0, 1.0])
+        self.assertEqual(page._solder_state, {(token, self.box, 0, 0): (1.0, 3.0)})
+        self.assertIn("已恢复 1 项", page._load_note)
+
+        # 勾选框也跟着勾上（复用 picked 重注入）
+        captured = []
+        page._run_js = lambda js, cb=None: captured.append(js)
+        page._web = object()
+        page._inject()
+        payload = captured[0].rsplit("})(", 1)[1].rstrip().rstrip(")")
+        entries = json.loads(payload)
+        self.assertEqual(entries[0]["picked"], [self.box, 0, 0])
+
+    def test_restored_pick_restores_the_right_original_on_unpick(self):
+        row = self._load("13K", "R0603")
+        token = WeldPage._row_token(row)
+        self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
+
+        page = self._restart()
+        page.set_slot_pick(token, self.box, 0, 0, False, 3)
+        self.assertEqual(self._qty(), [1.0, 1.0])
+        self.assertEqual(page._solder_state, {})
+
+    def test_restore_skips_when_stock_no_longer_matches(self):
+        row = self._load("13K", "R0603")
+        token = WeldPage._row_token(row)
+        self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
+        # 用户手工改过这个库位：记录不能再套用
+        self.store.set_slot_qtys([(self.box, 0, 0, 9.0)], action="手工")
+        before = self._qty()
+
+        page = WeldPage(self.store)
+        page._rows = rows_from_scraped([scraped_row("13K", "R0603")])
+        page._match_rows()
+        page._ensure_board()
+        self.assertEqual(page._solder_state, {})
+        self.assertIn("跳过", page._load_note)
+        self.assertEqual(self._qty(), before)
+
+    def test_restore_skips_slot_that_is_gone(self):
+        row = self._load("13K", "R0603")
+        token = WeldPage._row_token(row)
+        self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
+        self.store.clear_slot(self.box, 0, 0)
+
+        page = WeldPage(self.store)
+        page._rows = rows_from_scraped([scraped_row("13K", "R0603")])
+        page._match_rows()
+        page._ensure_board()
+        self.assertEqual(page._solder_state, {})
+        self.assertIn("跳过", page._load_note)
+
+    def test_broken_state_file_does_not_block_the_page(self):
+        (Path(self.tmp.name) / "weld_state.json").write_text("{ 半截", encoding="utf-8")
+        page = WeldPage(self.store)
+        page._rows = rows_from_scraped([scraped_row("13K", "R0603")])
+        page._match_rows()
+        page._ensure_board()
+        self.assertIn("读不出来", page._load_note)
+        self.assertEqual(page._solder_state, {})
+
+    def test_native_welded_marks_survive_restart_without_touching_stock(self):
+        row = self._load("13K", "R0603")
+        token = WeldPage._row_token(row)
+        self.page._native_ready = True
+        self.page.set_native_check(row.key, True)
+
+        page = self._restart()
+        self.assertEqual(page._welded, {token})
+        self.assertEqual(self._qty(), [1.0, 1.0])
+
+    # ---------------- 开始下一块板 ----------------
+    def test_next_board_clears_picks_but_keeps_stock(self):
+        row = self._load("13K", "R0603")
+        token = WeldPage._row_token(row)
+        self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
+        self.page._native_ready = True
+        self.page.set_native_check(row.key, True)
+        board = self.page._board_key
+        self.assertTrue(board)
+
+        self.page._ask_next_board = lambda: True
+        self.page.start_next_board()
+
+        # 库存保持已扣，勾选和记录都清空
+        self.assertEqual(self._qty(), [-2.0, 1.0])
+        self.assertEqual(self.page._solder_state, {})
+        self.assertEqual(self.page._welded, set())
+        self.assertIn("已扣 3", self.page.status.text())
+        self.assertEqual(self.page._state.record(board), {})
+
+        # 同一块板重新打开，勾选不会回来
+        page = self._restart()
+        self.assertEqual(page._solder_state, {})
+        self.assertEqual(page._welded, set())
+        self.assertEqual(self._qty(), [-2.0, 1.0])
+
+    def test_next_board_does_nothing_when_cancelled(self):
+        row = self._load("13K", "R0603")
+        token = WeldPage._row_token(row)
+        self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
+        self.page._ask_next_board = lambda: False
+        self.page.start_next_board()
+        self.assertEqual(self.page._solder_state, {(token, self.box, 0, 0): (1.0, 3.0)})
+        self.assertEqual(self._qty(), [-2.0, 1.0])
 
 
 if __name__ == "__main__":

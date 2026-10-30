@@ -6,6 +6,8 @@ import http.server
 import json
 import sys
 import threading
+import time
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -30,6 +32,7 @@ from ..weld import (
     rows_from_pcbdata,
     rows_from_scraped,
 )
+from ..weld_state import WeldState, board_key, state_path
 
 try:
     from PySide6.QtWebChannel import QWebChannel
@@ -98,7 +101,7 @@ SCRAPE_JS = r"""
       var cells = Array.prototype.filter.call(tr.children, function (c) { return !ours(c); })
         .map(function (c) { return cellText(c); });
       if (!cells.length) continue;
-      var cb = tr.querySelector("input[type=checkbox]");
+      var cb = tr.querySelector("input[type=checkbox]:not(.stockloc-pick)");
       rows.push({
         key: cells.join("\u0001"),
         cells: cells,
@@ -140,7 +143,7 @@ SCRAPE_JS = r"""
       var cells = Array.prototype.filter.call(tr.children, function (c) { return !ours(c); })
         .map(function (c) { return cellText(c); });
       if (!cells.length) continue;
-      var cb = tr.querySelector("input[type=checkbox]");
+      var cb = tr.querySelector("input[type=checkbox]:not(.stockloc-pick)");
       out.push({
         key: cells.join("\u0001"),
         cells: cells,
@@ -318,6 +321,27 @@ INJECT_JS = r"""
     }
     return best;
   }
+  function bindNativeHook(doc) {
+    // 立创原生「已焊接」勾选框是 React 受控组件，重渲染会换节点，
+    // 所以只在 document 上挂一次委托，之后一直管用。
+    if (!doc || doc.__stocklocWeldHook) return;
+    doc.__stocklocWeldHook = true;
+    doc.addEventListener("change", function (event) {
+      var target = event.target;
+      if (!target || target.tagName !== "INPUT" || target.type !== "checkbox") return;
+      if (target.classList && target.classList.contains("stockloc-pick")) return;
+      var body = doc.getElementById("founded");
+      var tr = target.closest ? target.closest("tr") : null;
+      if (!body || !tr || !body.contains(tr)) return;
+      var cells = Array.prototype.filter.call(tr.children, function (c) { return !ours(c); });
+      if (!cells.length) return;
+      var api = null;
+      try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
+      if (api && api.weldNative) {
+        api.weldNative(cells.map(cellText).join("\u0001"), !!target.checked);
+      }
+    }, true);
+  }
   var byKey = {};
   var byRef = {};
   for (var i = 0; i < entries.length; i++) {
@@ -334,6 +358,7 @@ INJECT_JS = r"""
     try { doc = w.document; } catch (e) { continue; }
     var nativeBody = doc.getElementById("founded");
     if (nativeBody) {
+      bindNativeHook(doc);
       if (!doc.getElementById("stockloc-native-style")) {
         var nstyle = doc.createElement("style");
         nstyle.id = "stockloc-native-style";
@@ -637,6 +662,53 @@ INJECT_JS = r"""
 })(__ENTRIES__)
 """
 
+WELDED_JS = r"""
+(function (payload) {
+  function clean(s) { return (s || "").replace(/\s+/g, " ").trim(); }
+  function ours(c) { return !!(c && c.classList && c.classList.contains("stockloc-loc")); }
+  function cellText(c) {
+    var clone = c.cloneNode(true);
+    var badges = clone.querySelectorAll(".stockloc-loc,.stockloc-qty");
+    for (var bi = 0; bi < badges.length; bi++) {
+      if (badges[bi].parentNode) badges[bi].parentNode.removeChild(badges[bi]);
+    }
+    return clean(clone.innerText || clone.textContent);
+  }
+  function docs() {
+    var list = [document];
+    var nodes = document.querySelectorAll("iframe");
+    for (var i = 0; i < nodes.length; i++) {
+      try { if (nodes[i].contentDocument) list.push(nodes[i].contentDocument); } catch (e) {}
+    }
+    return list;
+  }
+  var wanted = {};
+  for (var i = 0; i < payload.keys.length; i++) {
+    if (payload.keys[i]) wanted[payload.keys[i]] = true;
+  }
+  var want = !!payload.checked;
+  var all = docs();
+  for (var di = 0; di < all.length; di++) {
+    var body = all[di].getElementById("founded");
+    if (!body) continue;
+    var trs = body.querySelectorAll("tr");
+    for (var ri = 0; ri < trs.length; ri++) {
+      var tr = trs[ri];
+      var cells = Array.prototype.filter.call(tr.children, function (c) { return !ours(c); });
+      if (!cells.length) continue;
+      var key = cells.map(cellText).join("\u0001");
+      if (!wanted[key]) continue;
+      var cb = tr.querySelector("input[type=checkbox]:not(.stockloc-pick)");
+      if (!cb || !!cb.checked === want) continue;
+      // React 受控勾选框点一次就同步重渲染，一次只点一个，由 Python 隔一拍再点下一个
+      cb.click();
+      return key;
+    }
+  }
+  return "";
+})(__PAYLOAD__)
+"""
+
 CHANNEL_JS = r"""
 (function () {
   if (window.stockloc) return true;
@@ -662,6 +734,9 @@ CHANNEL_JS2 = r"""
     },
     weldPick: function (token, box, row, col, checked, qty) {
       window.qtwebview2.api.weldPick(token, box, row, col, checked, qty);
+    },
+    weldNative: function (key, checked) {
+      window.qtwebview2.api.weldNative(key, checked);
     }
   };
   return true;
@@ -714,6 +789,23 @@ class _PageHandler(_QuietHandler):
         else:
             self.send_error(404)
 
+
+NEXT_CONFIRM_TEXT = (
+    "将清空本板所有勾选记录；已扣减的库存保留（视为已用掉）。"
+    "如需退回库存，请先取消勾选，或在「变动记录」页撤销"
+)
+
+FOOTER_TEXT = (
+    "「元件位置」单独一列，放在「已焊接」勾选框旁；每个匹配库位都列出，"
+    "勾选库位前面的方框就从该库位扣这一行的用量，取消勾选恢复（库存可为负），同一行只认一个库位。"
+    "立创原生的「已焊接」勾选只影响页面显示，不改库存。"
+    "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，"
+    "图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。"
+    "由本程序注入，不改动立创 HTML 文件；重新加载后会自动加回。"
+    "勾选进度按板子记在数据库同目录的 weld_state.json 里，重开程序或重载后自动恢复，"
+    "不会重复扣库存；「开始下一块板」清空本板勾选，已扣的库存保留。"
+    "3D 绘图默认走 GPU。"
+)
 
 EMPTY_TEXT = (
     "在「立创在线」页里用嘉立创网页编辑器扫码登录、打开 PCB，"
@@ -772,6 +864,10 @@ class WeldBridge(QObject):
             token, int(box_id), int(row), int(col), bool(checked), float(qty)
         )
 
+    @Slot(str, bool)
+    def weldNative(self, key: str, checked: bool) -> None:
+        self.page.set_native_check(key, bool(checked))
+
 
 class WeldPage(QWidget):
     locateRequested = Signal(int, int, int)
@@ -787,6 +883,12 @@ class WeldPage(QWidget):
         self._solder_state: dict[
             tuple[str, int, int, int], tuple[float | None, float]
         ] = {}
+        self._welded: set[str] = set()
+        self._native_ready = False
+        self._load_note = ""
+        self._board_key = ""
+        self._status_at = 0.0
+        self._state = WeldState(state_path(store.path))
         self._web: QWidget | None = None
         self._using_web2 = False
         self._channel: QWebChannel | None = None
@@ -818,6 +920,11 @@ class WeldPage(QWidget):
         self.reload_btn.setEnabled(False)
         self.reload_btn.clicked.connect(self.reload)
 
+        self.next_btn = QPushButton("开始下一块板")
+        self.next_btn.setEnabled(False)
+        self.next_btn.setToolTip("清空本板的勾选，已扣的库存保留")
+        self.next_btn.clicked.connect(self.start_next_board)
+
         self.summary = QLabel("还没有读取 BOM")
         self.summary.setObjectName("summary")
 
@@ -832,6 +939,7 @@ class WeldPage(QWidget):
         top.addWidget(self.online_btn)
         top.addWidget(self.file_label)
         top.addWidget(self.reload_btn)
+        top.addWidget(self.next_btn)
         top.addStretch(1)
         top.addWidget(self.summary)
         top.addWidget(self.status)
@@ -839,14 +947,7 @@ class WeldPage(QWidget):
         self.stack = QStackedWidget()
         self.stack.addWidget(self._make_empty())
 
-        self.footer = QLabel(
-            "「元件位置」单独一列，放在「已焊接」勾选框旁；每个匹配库位都列出，"
-            "勾选库位前面的方框就从该库位扣这一行的用量，取消勾选恢复（库存可为负），同一行只认一个库位。"
-            "立创原生的「已焊接」勾选只影响页面显示，不改库存。"
-            "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。"
-            "由本程序注入，不改动立创 HTML 文件；重新加载后会自动加回。"
-            "3D 绘图默认走 GPU。"
-        )
+        self.footer = QLabel(FOOTER_TEXT)
         self.footer.setObjectName("hint")
         self.footer.setWordWrap(True)
 
@@ -987,9 +1088,7 @@ class WeldPage(QWidget):
         self._path = str(file)
         self._settings.setValue("html", self._path)
         self._gen += 1
-        self._rows = []
-        self._solder_state.clear()
-        self._inject_fail = 0
+        self._reset_board_state()
         self._3d_timer.stop()
         self.summary.setText("正在读取 BOM…")
         self.file_label.setText(
@@ -1017,13 +1116,22 @@ class WeldPage(QWidget):
     def reload(self) -> None:
         if self._web is not None and self._path:
             self._gen += 1
-            self._rows = []
-            self._solder_state.clear()
+            self._reset_board_state()
             self.summary.setText("正在读取 BOM…")
             self.status.setText("正在重载…")
             self._web.reload()
             self._timer.start()
             self._3d_timer.stop()
+
+    def _reset_board_state(self) -> None:
+        """换板或重载：勾选等读到 BOM 后再按板子标识从状态文件装回来。"""
+        self._rows = []
+        self._solder_state.clear()
+        self._welded.clear()
+        self._native_ready = False
+        self._load_note = ""
+        self._board_key = ""
+        self._inject_fail = 0
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -1052,6 +1160,7 @@ class WeldPage(QWidget):
                 js_apis={
                     "locate": self._bridge.locate,
                     "weldPick": self._bridge.weldPick,
+                    "weldNative": self._bridge.weldNative,
                 },
             )
         except Exception:
@@ -1182,9 +1291,17 @@ class WeldPage(QWidget):
             return
         self._rows = rows
         self._match_rows()
+        self._ensure_board()
+        self._adopt_welded(rows)
         self._update_summary()
-        self.status.setText(f"已读取 {len(rows)} 项 BOM")
         self._inject()
+        # 每 2 秒都会重读一次 BOM，别把刚弹出来的提示冲掉
+        if time.monotonic() - self._status_at > 5:
+            self._set_status(self._load_note or f"已读取 {len(rows)} 项 BOM")
+
+    def _set_status(self, text: str) -> None:
+        self.status.setText(text)
+        self._status_at = time.monotonic()
 
     def _match_rows(self) -> None:
         if not self._index_loaded:
@@ -1200,6 +1317,190 @@ class WeldPage(QWidget):
         return "|".join(
             (",".join(row.refs), row.value, row.model, row.footprint)
         )
+
+    # ---------------- 板子勾选状态（落盘） ----------------
+    def _ensure_board(self) -> None:
+        """第一次读到 BOM 时定下板子标识，并把这块板上次的勾选装回来。"""
+        if self._board_key or not self._rows:
+            return
+        self._board_key = board_key(self._row_token(row) for row in self._rows)
+        self.next_btn.setEnabled(True)
+        restored, skipped, welded = self._restore_board(
+            self._state.record(self._board_key)
+        )
+        parts = []
+        if self._state.corrupt:
+            parts.append("焊接记录文件读不出来，已从空状态开始")
+        if restored:
+            parts.append(f"已恢复 {restored} 项库位勾选（库存没有再扣）")
+        if welded:
+            parts.append(f"已恢复 {welded} 项「已焊接」")
+        if skipped:
+            parts.append(f"{skipped} 项记录与当前库存对不上，已跳过")
+        self._load_note = "；".join(parts)
+
+    def _restore_board(self, record: dict) -> tuple[int, int, int]:
+        """把记录装进内存；库位没了或数量对不上的条目跳过，绝不写库存。"""
+        by_token = {self._row_token(row): row for row in self._rows}
+        restored = 0
+        skipped = 0
+        for item in record.get("solder") or []:
+            token = item.get("token")
+            row = by_token.get(token)
+            if row is None:
+                skipped += 1
+                continue
+            box_id, r, c = item["box"], item["row"], item["col"]
+            if self._find_slot(row, box_id, r, c) is None:
+                skipped += 1
+                continue
+            before = item.get("before")
+            used = float(item.get("used") or 0)
+            expect = (0.0 if before is None else float(before)) - used
+            state = self.store.slot_state(box_id, r, c)
+            qty = None if state is None else state["qty"]
+            if qty is None or abs(float(qty) - expect) > 1e-6:
+                skipped += 1
+                continue
+            self._solder_state[(token, box_id, r, c)] = (before, used)
+            restored += 1
+        welded = 0
+        for token in record.get("welded") or []:
+            if token in by_token:
+                self._welded.add(token)
+                welded += 1
+        return restored, skipped, welded
+
+    def _adopt_welded(self, rows: list[WeldRow]) -> None:
+        """页面上点「已焊接」就记下来；恢复完成前不采信，免得把刚装好的清掉。"""
+        if not self._native_ready:
+            return
+        changed = False
+        for row in rows:
+            if not row.has_check:
+                continue
+            token = self._row_token(row)
+            if row.checked and token not in self._welded:
+                self._welded.add(token)
+                changed = True
+            elif not row.checked and token in self._welded:
+                self._welded.discard(token)
+                changed = True
+        if changed:
+            self._save_board()
+
+    def _save_board(self) -> None:
+        if not self._board_key:
+            return
+        record = {
+            "saved_at": datetime.now().isoformat(timespec="seconds"),
+            "title": Path(self._path).stem if self._path else "",
+            "picked": {
+                token: [box_id, row, col]
+                for (token, box_id, row, col) in self._solder_state
+            },
+            "solder": [
+                {
+                    "token": token,
+                    "box": box_id,
+                    "row": row,
+                    "col": col,
+                    "before": before,
+                    "used": used,
+                }
+                for (token, box_id, row, col), (before, used)
+                in self._solder_state.items()
+            ],
+            "welded": sorted(self._welded),
+        }
+        if not self._state.set_board(self._board_key, record):
+            self._set_status(f"焊接进度没能写入 {self._state.path.name}")
+
+    def set_native_check(self, key: str, checked: bool) -> None:
+        """立创原生「已焊接」被点了：只记下来，重开时恢复；不动库存。"""
+        row = next((item for item in self._rows if item.key == key), None)
+        if row is None:
+            return
+        token = self._row_token(row)
+        if (token in self._welded) == bool(checked):
+            return
+        if checked:
+            self._welded.add(token)
+        else:
+            self._welded.discard(token)
+        self._save_board()
+
+    def _restore_welded(self) -> None:
+        """注入完成后，把这块板上次勾的「已焊接」点回去，让立创自己划线。"""
+        if self._native_ready:
+            return
+        keys = [row.key for row in self._rows if self._row_token(row) in self._welded]
+        if not keys:
+            self._native_ready = True
+            return
+        # 页面刚起来时立创还在初始化，点早了会被它自己弹回去，稍等一下再点
+        QTimer.singleShot(600, lambda: self._apply_welded(keys, True))
+
+    def _apply_welded(self, keys: list[str], checked: bool) -> None:
+        """按行内容把立创原生勾选框点成想要的状态，一次点一个、点完再补。"""
+        if self._web is None or not keys:
+            self._native_ready = True
+            return
+        self._welded_try({key: 0 for key in keys}, bool(checked))
+
+    def _welded_try(self, pending: dict[str, int], checked: bool) -> None:
+        if self._web is None or not pending:
+            self._native_ready = True
+            return
+        gen = self._gen
+        payload = json.dumps({"keys": list(pending), "checked": checked})
+        js = WELDED_JS.replace("__PAYLOAD__", payload)
+        self._run_js(js, lambda key: self._welded_clicked(gen, pending, checked, key))
+
+    def _welded_clicked(
+        self, gen: int, pending: dict[str, int], checked: bool, key
+    ) -> None:
+        if gen != self._gen:
+            return
+        if not isinstance(key, str) or not key:
+            self._native_ready = True
+            return
+        pending[key] = pending.get(key, 0) + 1
+        if pending[key] >= 3:  # 点几次都不认（比如这行没有位号），放弃
+            pending.pop(key, None)
+        QTimer.singleShot(120, lambda: self._welded_try(pending, checked))
+
+    def start_next_board(self) -> None:
+        """清空本板勾选，已扣的库存保留，准备焊下一块。"""
+        if not self._board_key:
+            self._set_status("还没有读到这块板的 BOM，没有可清空的勾选")
+            return
+        used = sum(amount for _before, amount in self._solder_state.values())
+        if not self._ask_next_board():
+            return
+        welded_keys = [
+            row.key for row in self._rows if self._row_token(row) in self._welded
+        ]
+        self._solder_state.clear()
+        self._welded.clear()
+        self._load_note = ""
+        self._state.drop(self._board_key)
+        self._native_ready = False
+        self._apply_welded(welded_keys, False)
+        self._inject()
+        self._set_status(
+            f"已为下一块板做好准备（库存保持已扣 {fmt_qty(used)} 件）"
+        )
+
+    def _ask_next_board(self) -> bool:
+        answer = QMessageBox.question(
+            self,
+            "开始下一块板",
+            NEXT_CONFIRM_TEXT,
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        return answer == QMessageBox.Yes
 
     def _update_summary(self) -> None:
         total = len(self._rows)
@@ -1258,14 +1559,8 @@ class WeldPage(QWidget):
     def _inject_done(self, ok) -> None:
         if ok:
             self._inject_fail = 0
-            self.footer.setText(
-                "「元件位置」单独一列，放在「已焊接」勾选框旁；每个匹配库位都列出，"
-                "勾选库位前面的方框就从该库位扣这一行的用量，取消勾选恢复（库存可为负），同一行只认一个库位。"
-                "立创原生的「已焊接」勾选只影响页面显示，不改库存。"
-                "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。"
-                "由本程序注入，不改动立创 HTML 文件；重新加载后会自动加回。"
-                "3D 绘图默认走 GPU。"
-            )
+            self.footer.setText(FOOTER_TEXT)
+            self._restore_welded()
             return
         self._inject_fail += 1
         if self._inject_fail >= 3:
@@ -1284,6 +1579,7 @@ class WeldPage(QWidget):
         qty: float = 0.0,
     ) -> None:
         """勾选「元件位置」里某个库位：这一行的用量从这个库位扣；取消勾选精确恢复。"""
+        self._load_note = ""
         row_obj = next((r for r in self._rows if self._row_token(r) == token), None)
         if row_obj is None:
             return
@@ -1320,6 +1616,7 @@ class WeldPage(QWidget):
                 + (f"（并恢复 {fmt_qty(restored)}）" if restored else "")
             )
             self.stockChanged.emit()
+            self._save_board()
             return
 
         amount = self._restore_soldered(key)
@@ -1330,6 +1627,7 @@ class WeldPage(QWidget):
             f"{fmt_qty(amount)}"
         )
         self.stockChanged.emit()
+        self._save_board()
 
     def _restore_soldered(self, key: tuple[str, int, int, int]) -> float:
         """把某一笔扣减按记录的原数量写回；没有记录返回 0。"""
