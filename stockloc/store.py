@@ -11,6 +11,16 @@ from pathlib import Path
 from typing import Iterable, Sequence
 from uuid import uuid4
 
+from .oplog import OplogMixin
+from .ops import (
+    BOX_FIELDS,
+    MISSING,
+    SLOT_FIELDS,
+    OpChange,
+    same_value,
+    stock_key,
+)
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS boxes (
     id     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -23,7 +33,8 @@ CREATE TABLE IF NOT EXISTS boxes (
     photo  TEXT,
     rect   TEXT NOT NULL DEFAULT '0,0,1,1',
     note   TEXT NOT NULL DEFAULT '',
-    quad   TEXT NOT NULL DEFAULT ''
+    quad   TEXT NOT NULL DEFAULT '',
+    uid    TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS parts (
     pn         TEXT PRIMARY KEY,
@@ -76,23 +87,47 @@ CREATE TABLE IF NOT EXISTS stock_log (
     new_qty REAL,
     before_json TEXT NOT NULL DEFAULT '',
     after_json  TEXT NOT NULL DEFAULT '',
-    undone  INTEGER NOT NULL DEFAULT 0
+    undone  INTEGER NOT NULL DEFAULT 0,
+    op_id   TEXT NOT NULL DEFAULT '',
+    device  TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ops (
+    op_id     TEXT PRIMARY KEY,
+    device    TEXT NOT NULL,
+    seq       INTEGER NOT NULL,
+    hlc       TEXT NOT NULL,
+    ts_utc    TEXT NOT NULL,
+    batch     TEXT NOT NULL DEFAULT '',
+    action    TEXT NOT NULL DEFAULT '',
+    tbl       TEXT NOT NULL,
+    key_json  TEXT NOT NULL,
+    field     TEXT NOT NULL DEFAULT '',
+    kind      TEXT NOT NULL DEFAULT 'set',
+    old_json  TEXT NOT NULL DEFAULT '',
+    new_json  TEXT NOT NULL DEFAULT '',
+    delta     REAL,
+    schema_v  INTEGER NOT NULL DEFAULT 1,
+    published INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ops_device_seq ON ops(device, seq);
+CREATE INDEX IF NOT EXISTS idx_ops_unpub   ON ops(published, seq);
+CREATE INDEX IF NOT EXISTS idx_ops_target  ON ops(tbl, key_json, field, hlc);
+CREATE TABLE IF NOT EXISTS op_clock (
+    tbl      TEXT NOT NULL,
+    key_json TEXT NOT NULL,
+    field    TEXT NOT NULL,
+    hlc      TEXT NOT NULL,
+    op_id    TEXT NOT NULL,
+    PRIMARY KEY (tbl, key_json, field)
 );
 """
 
 
 LOG_GROUP_GAP = 60  # 秒：相邻两条变动记录间隔不超过这么久算同一次
-
-
-def stock_key(state: dict | None) -> tuple[str, float | None]:
-    """比较用：格位的 (料号, 数量)，空格是 ('', None)。"""
-    if not state:
-        return ("", None)
-    qty = state.get("qty")
-    return (
-        (state.get("pn") or "").strip(),
-        None if qty is None else round(float(qty), 6),
-    )
 
 
 def _key_sort(key: tuple[str, float | None]) -> tuple[str, float]:
@@ -160,6 +195,7 @@ class Box:
     rect: str = "0,0,1,1"
     note: str = ""
     quad: str = ""
+    uid: str = ""
 
     @property
     def cells(self) -> int:
@@ -246,7 +282,7 @@ def _slot_from_row(r: sqlite3.Row) -> Slot:
     )
 
 
-class Store:
+class Store(OplogMixin):
     def __init__(self, path: str | Path, *, check_same_thread: bool = True):
         self.path = Path(path)
         self.base_dir = self.path.parent
@@ -306,7 +342,17 @@ class Store:
                 self.conn.execute(
                     f"ALTER TABLE stock_log ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
                 )
+        for name in ("op_id", "device"):
+            if name not in log_columns:
+                self.conn.execute(
+                    f"ALTER TABLE stock_log ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
+                )
         self.conn.commit()
+
+        # ops 追加日志：设备标识 + 老库迁移（uid 回填、已有行转 adopt op）
+        self._pending_slots: dict[tuple[int, int, int], list[tuple[str, str]]] = {}
+        self._init_meta()
+        self._ensure_schema_v2()
 
     # ---------------- 盒子 ----------------
     def boxes(self) -> list[Box]:
@@ -338,16 +384,33 @@ class Store:
             raise ValueError("分区数必须能整除列数")
         if not (0 < cell_w <= 500 and 0 < cell_h <= 500):
             raise ValueError("格子尺寸需在 0~500 mm 之间")
+        uid = uuid4().hex
         try:
             cur = self.conn.execute(
-                "INSERT INTO boxes(name, rows, cols, blocks, note, cell_w, cell_h)"
-                " VALUES(?,?,?,?,?,?,?)",
-                (name, rows, cols, blocks, note.strip(), cell_w, cell_h),
+                "INSERT INTO boxes(name, rows, cols, blocks, note, cell_w, cell_h, uid)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                (name, rows, cols, blocks, note.strip(), cell_w, cell_h, uid),
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"盒子名称「{name}」已存在") from exc
-        self.conn.commit()
-        return int(cur.lastrowid)
+        box_id = int(cur.lastrowid)
+        box = self.box(box_id)
+        if box is not None:
+            self._record_ops(
+                "新建盒子",
+                [
+                    OpChange(
+                        "boxes",
+                        {"uid": uid},
+                        "",
+                        MISSING,
+                        {field: getattr(box, field) for field in BOX_FIELDS},
+                        "create",
+                    )
+                ],
+            )
+        self._commit()
+        return box_id
 
     def update_box(
         self,
@@ -378,26 +441,97 @@ class Store:
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"盒子名称「{name}」已存在") from exc
-        # 缩小尺寸时丢掉越界格位，避免数据藏在看不见的地方
+        after = self.box(box_id)
+        changes: list[OpChange] = []
+        if after is not None:
+            for field_name in ("name", "rows", "cols", "blocks", "note", "cell_w", "cell_h"):
+                before_value, after_value = getattr(old, field_name), getattr(after, field_name)
+                if not same_value(before_value, after_value):
+                    changes.append(
+                        OpChange(
+                            "boxes", {"uid": old.uid}, field_name, before_value, after_value
+                        )
+                    )
+        # 缩小尺寸时丢掉越界格位，避免数据藏在看不见的地方。
+        # 这些 DELETE 以前是静默的，必须补 op，否则另一台设备的格子永远不消失。
+        if rows < old.rows or cols < old.cols:
+            victims = self.conn.execute(
+                "SELECT * FROM slots WHERE box_id=? AND (row>=? OR col>=?)",
+                (box_id, rows, cols),
+            ).fetchall()
+            for victim in victims:
+                changes.append(
+                    OpChange(
+                        "slots",
+                        {"box": old.uid, "row": victim["row"], "col": victim["col"]},
+                        "",
+                        {field_name: victim[field_name] for field_name in SLOT_FIELDS},
+                        MISSING,
+                        "del",
+                    )
+                )
+        self._record_ops("编辑盒子信息", changes)
         if rows < old.rows or cols < old.cols:
             self.conn.execute(
                 "DELETE FROM slots WHERE box_id=? AND (row>=? OR col>=?)",
                 (box_id, rows, cols),
             )
-        self.conn.commit()
+        self._commit()
 
     def delete_box(self, box_id: int) -> None:
+        box = self.box(box_id)
+        if box is None:
+            self._commit()
+            return
+        # FK 级联删格位是静默的；先把每一格记成 del op
+        changes: list[OpChange] = []
+        for r in self.conn.execute(
+            "SELECT * FROM slots WHERE box_id=? ORDER BY row, col", (box_id,)
+        ):
+            changes.append(
+                OpChange(
+                    "slots",
+                    {"box": box.uid, "row": r["row"], "col": r["col"]},
+                    "",
+                    {field_name: r[field_name] for field_name in SLOT_FIELDS},
+                    MISSING,
+                    "del",
+                )
+            )
+        changes.append(
+            OpChange(
+                "boxes",
+                {"uid": box.uid},
+                "",
+                {field_name: getattr(box, field_name) for field_name in BOX_FIELDS},
+                MISSING,
+                "del",
+            )
+        )
+        self._record_ops("删除盒子", changes)
         self.conn.execute("DELETE FROM boxes WHERE id=?", (box_id,))
-        self.conn.commit()
+        self._commit()
 
     def set_box_photo(self, box_id: int, photo: str | None) -> None:
+        old = self.box(box_id)
         self.conn.execute("UPDATE boxes SET photo=? WHERE id=?", (photo, box_id))
-        self.conn.commit()
+        if old is not None and not same_value(old.photo, photo):
+            self._record_ops(
+                "更换照片",
+                [OpChange("boxes", {"uid": old.uid}, "photo", old.photo, photo)],
+            )
+        self._commit()
 
     def set_box_rect(self, box_id: int, rect: Sequence[float]) -> None:
         text = ",".join(f"{float(v):.5f}" for v in rect)
+        old = self.box(box_id)
         self.conn.execute("UPDATE boxes SET rect=? WHERE id=?", (text, box_id))
-        self.conn.commit()
+        if old is not None and not same_value(old.rect, text):
+            self._record_ops(
+                "校正盒子",
+                [OpChange("boxes", {"uid": old.uid}, "rect", old.rect, text)],
+            )
+        self._commit()
 
     def set_box_quad(self, box_id: int, quad: Sequence[Sequence[float]] | None) -> None:
         if quad is None:
@@ -407,8 +541,14 @@ class Store:
             if len(flat) != 8:
                 raise ValueError("四角坐标必须是 4 个点")
             text = ",".join(f"{v:.5f}" for v in flat)
+        old = self.box(box_id)
         self.conn.execute("UPDATE boxes SET quad=? WHERE id=?", (text, box_id))
-        self.conn.commit()
+        if old is not None and not same_value(old.quad, text):
+            self._record_ops(
+                "校正四角",
+                [OpChange("boxes", {"uid": old.uid}, "quad", old.quad, text)],
+            )
+        self._commit()
 
     def photo_path(self, box: Box) -> Path | None:
         if not box.photo:
@@ -435,6 +575,7 @@ class Store:
         pn = pn.strip()
         if not pn:
             return
+        before = self.part(pn)
         self.conn.execute(
             """INSERT INTO parts(
                    pn, name, spec, unit, voltage, note,
@@ -466,7 +607,8 @@ class Store:
                 link.strip(),
             ),
         )
-        self.conn.commit()
+        self._record_part_diff("补全料号", pn, before, self.part(pn))
+        self._commit()
 
     def save_part_meta(
         self,
@@ -484,7 +626,8 @@ class Store:
         pn = pn.strip()
         if not pn:
             return
-        unit = (self.part(pn) or {}).get("unit", "")
+        before = self.part(pn)
+        unit = (before or {}).get("unit", "")
         self.conn.execute(
             """INSERT INTO parts(
                    pn, name, spec, unit, voltage, note,
@@ -513,7 +656,8 @@ class Store:
                 link.strip(),
             ),
         )
-        self.conn.commit()
+        self._record_part_diff("编辑料号档案", pn, before, self.part(pn))
+        self._commit()
 
     def part(self, pn: str) -> dict | None:
         r = self.conn.execute("SELECT * FROM parts WHERE pn=?", (pn.strip(),)).fetchone()
@@ -558,26 +702,48 @@ class Store:
             self.clear_slot(box_id, row, col)
             return
         value = None if qty is None else float(qty)
-        self.conn.execute(
-            """INSERT INTO slots(box_id, row, col, pn, qty, note, spec, voltage)
-               VALUES(?,?,?,?,?,?,?,?)
-               ON CONFLICT(box_id,row,col) DO UPDATE SET
-                 pn=excluded.pn, qty=excluded.qty, note=excluded.note,
-                 spec=excluded.spec, voltage=excluded.voltage""",
-            (box_id, row, col, pn, value, note.strip(), spec.strip(), voltage.strip()),
+        self._write_slot(
+            box_id,
+            row,
+            col,
+            {
+                "pn": pn,
+                "qty": value,
+                "note": note.strip(),
+                "spec": spec.strip(),
+                "voltage": voltage.strip(),
+            },
+            "编辑格位",
         )
-        self.conn.commit()
+        self._commit()
 
     def adjust_slot_qtys(self, changes: list[tuple[int, int, int, float]]) -> None:
-        """批量加减格位数量；允许扣成负数。"""
+        """批量加减格位数量；允许扣成负数。写 delta op（并发两笔都能生效）。"""
         if not changes:
             return
+        ops: list[OpChange] = []
+        spans: list[tuple[tuple[int, int, int], int, int]] = []
         for box_id, row, col, delta in changes:
+            before = self._slot_row(box_id, row, col)
+            box = self.box(int(box_id))
+            if before is None or box is None:
+                continue
+            base = 0.0 if before["qty"] is None else before["qty"]
+            new_qty = base + float(delta)
             self.conn.execute(
-                "UPDATE slots SET qty=COALESCE(qty,0)+? WHERE box_id=? AND row=? AND col=?",
-                (float(delta), int(box_id), int(row), int(col)),
+                "UPDATE slots SET qty=? WHERE box_id=? AND row=? AND col=?",
+                (new_qty, int(box_id), int(row), int(col)),
             )
-        self.conn.commit()
+            key = {"box": box.uid, "row": int(row), "col": int(col)}
+            start = len(ops)
+            ops.append(
+                OpChange("slots", key, "qty", before["qty"], new_qty, "delta", float(delta))
+            )
+            spans.append(((int(box_id), int(row), int(col)), start, len(ops)))
+        batch, op_ids = self._record_ops("调整数量", ops)
+        for cell, start, end in spans:
+            self._pending_slots[cell] = [(op_ids[i], "qty") for i in range(start, end)]
+        self._commit()
 
     def set_slot_qtys(
         self, changes: list[tuple[int, int, int, float | None]], action: str = ""
@@ -586,30 +752,54 @@ class Store:
         if not changes:
             return
         logged: list[tuple[int, int, int, dict | None, dict | None]] = []
+        cells: list[tuple[int, int, int, dict | None, dict | None]] = []
         for box_id, row, col, qty in changes:
             value = None if qty is None else float(qty)
             before = self.slot_state(box_id, row, col)
+            raw = self._slot_row(box_id, row, col)
             self.conn.execute(
                 "UPDATE slots SET qty=? WHERE box_id=? AND row=? AND col=?",
                 (value, int(box_id), int(row), int(col)),
             )
+            if raw is not None:
+                cells.append(
+                    (int(box_id), int(row), int(col), raw, {**raw, "qty": value})
+                )
             if before is not None:
                 logged.append(
                     (int(box_id), int(row), int(col), before, {**before, "qty": value})
                 )
-        self.conn.commit()
+        self._record_slot_changes(action or "修改数量", cells)
+        self._commit()
         if action:
             self.log_stock(action, logged)
 
     def clear_slot(self, box_id: int, row: int, col: int) -> None:
-        self.conn.execute(
-            "DELETE FROM slots WHERE box_id=? AND row=? AND col=?", (box_id, row, col)
-        )
-        self.conn.commit()
+        self._write_slot(box_id, row, col, None, "删除格位")
+        self._commit()
 
     def clear_box(self, box_id: int) -> None:
+        rows = self.conn.execute(
+            "SELECT * FROM slots WHERE box_id=? ORDER BY row, col", (box_id,)
+        ).fetchall()
+        if not rows:
+            self._commit()
+            return
+        self._record_slot_changes(
+            "清空盒子",
+            [
+                (
+                    int(box_id),
+                    r["row"],
+                    r["col"],
+                    {field_name: r[field_name] for field_name in SLOT_FIELDS},
+                    None,
+                )
+                for r in rows
+            ],
+        )
         self.conn.execute("DELETE FROM slots WHERE box_id=?", (box_id,))
-        self.conn.commit()
+        self._commit()
 
     def search(self, keyword: str = "") -> list[Slot]:
         kw = keyword.strip()
@@ -667,24 +857,65 @@ class Store:
     # ---------------- BOM ----------------
     def add_bom_rows(self, rows: Iterable[tuple[str, str, float]], replace: bool = False) -> int:
         count = 0
+        existing = {
+            (r["parent"], r["child"]): float(r["qty"])
+            for r in self.conn.execute("SELECT parent, child, qty FROM bom")
+        }
+        changes: list[OpChange] = []
         if replace:
+            for (parent, child), old_qty in existing.items():
+                changes.append(
+                    OpChange(
+                        "bom",
+                        {"parent": parent, "child": child},
+                        "",
+                        {"qty": old_qty},
+                        MISSING,
+                        "del",
+                    )
+                )
             self.conn.execute("DELETE FROM bom")
+            existing = {}
         for parent, child, qty in rows:
             parent, child = parent.strip(), child.strip()
             if not parent or not child:
                 continue
+            value = max(0.0, float(qty))
             self.conn.execute(
                 """INSERT INTO bom(parent, child, qty) VALUES(?,?,?)
                    ON CONFLICT(parent,child) DO UPDATE SET qty=excluded.qty""",
-                (parent, child, max(0.0, float(qty))),
+                (parent, child, value),
             )
+            key = {"parent": parent, "child": child}
+            if (parent, child) not in existing:
+                changes.append(
+                    OpChange("bom", key, "", MISSING, {"qty": value}, "create")
+                )
+            elif not same_value(existing[(parent, child)], value):
+                changes.append(
+                    OpChange("bom", key, "qty", existing[(parent, child)], value)
+                )
+            existing[(parent, child)] = value
             count += 1
-        self.conn.commit()
+        self._record_ops("替换 BOM" if replace else "导入 BOM", changes)
+        self._commit()
         return count
 
     def clear_bom(self) -> None:
+        changes = [
+            OpChange(
+                "bom",
+                {"parent": r["parent"], "child": r["child"]},
+                "",
+                {"qty": float(r["qty"])},
+                MISSING,
+                "del",
+            )
+            for r in self.conn.execute("SELECT parent, child, qty FROM bom ORDER BY id")
+        ]
         self.conn.execute("DELETE FROM bom")
-        self.conn.commit()
+        self._record_ops("清空 BOM", changes)
+        self._commit()
 
     def bom_count(self) -> int:
         return int(self.conn.execute("SELECT COUNT(*) FROM bom").fetchone()[0])
@@ -713,12 +944,35 @@ class Store:
             )
         }
 
+    def _pending_row(self, pn: str) -> dict | None:
+        r = self.conn.execute(
+            "SELECT qty FROM pending_parts WHERE pn=?", (pn,)
+        ).fetchone()
+        if r is None:
+            return None
+        return {"qty": None if r["qty"] is None else float(r["qty"])}
+
+    def _pending_diff(
+        self, pn: str, before: dict | None, after: dict | None
+    ) -> list[OpChange]:
+        key = {"pn": pn}
+        if before is None and after is None:
+            return []
+        if before is None:
+            return [OpChange("pending", key, "", MISSING, after, "create")]
+        if after is None:
+            return [OpChange("pending", key, "", before, MISSING, "del")]
+        if not same_value(before.get("qty"), after.get("qty")):
+            return [OpChange("pending", key, "qty", before.get("qty"), after.get("qty"))]
+        return []
+
     def set_pending(
         self, pn: str, pending: bool, qty: float | None = None
     ) -> None:
         pn = (pn or "").strip()
         if not pn:
             return
+        before = self._pending_row(pn)
         if pending:
             if qty is None:
                 self.conn.execute(
@@ -732,14 +986,24 @@ class Store:
                 )
         else:
             self.conn.execute("DELETE FROM pending_parts WHERE pn=?", (pn,))
-        self.conn.commit()
+        self._record_ops(
+            "编辑待入库", self._pending_diff(pn, before, self._pending_row(pn))
+        )
+        self._commit()
 
     def set_pending_qty(self, pn: str, qty: float | None) -> None:
+        pn = pn.strip()
+        before = self._pending_row(pn)
         self.conn.execute(
             "UPDATE pending_parts SET qty=? WHERE pn=?",
-            (qty if qty is not None and qty > 0 else None, pn.strip()),
+            (qty if qty is not None and qty > 0 else None, pn),
         )
-        self.conn.commit()
+        if before is not None:
+            self._record_ops(
+                "修改待入库数量",
+                self._pending_diff(pn, before, self._pending_row(pn)),
+            )
+        self._commit()
 
     # ---------------- 库存变动记录 ----------------
     def slot_state(self, box_id: int, row: int, col: int) -> dict | None:
@@ -769,20 +1033,67 @@ class Store:
         changes 每项是 (box_id, row, col, 变动前, 变动后)，前后都是
         {"pn","qty","note","spec","voltage"} 或 None（空格）。
         料号和数量都没变的格位不记；整批只是换格子（总量没变）也不记。
+
+        ops 已经在数据方法里写过（set_slot / clear_slot …），这里只做两件事：
+        给那批 op 补上用户可见的动作名并归到同一个 batch；把「料号/数量变化」
+        投影成 stock_log 行。直接调用 log_stock（测试/脚本）时，只有库里确实
+        已经是 after 才补记 op，避免写出与数据不符的日志。
         """
+        entries = [
+            (int(box_id), int(row), int(col), before, after)
+            for box_id, row, col, before, after in changes
+        ]
+        batch = uuid4().hex
+        cell_ops: dict[tuple[int, int, int], list[tuple[str, str]]] = {}
+
+        # 1) 数据方法刚写下的 op：补动作名 + 归批（只动本机未发布的行）
+        for cell in dict.fromkeys(entry[:3] for entry in entries):
+            pending = self._pending_slots.pop(cell, [])
+            if not pending:
+                continue
+            marks = ",".join("?" * len(pending))
+            self.conn.execute(
+                f"UPDATE ops SET batch=?, action=? WHERE op_id IN ({marks})"
+                " AND published=0",
+                [batch, action, *[op_id for op_id, _field in pending]],
+            )
+            cell_ops[cell] = pending
+
+        # 2) 没经过数据方法的调用：库里已经是目标状态才补记
+        for box_id, row, col, before, after in entries:
+            cell = (box_id, row, col)
+            if cell in cell_ops:
+                continue
+            current = self._norm_slot(self._slot_row(box_id, row, col))
+            target = self._norm_slot(after)
+            if not self._same_slot(current, target):
+                continue
+            _batch, op_ids = self._record_slot_changes(
+                action,
+                [(box_id, row, col, self._norm_slot(before), target)],
+                batch=batch,
+            )
+            if op_ids:
+                cell_ops[cell] = [
+                    (op_id, field_name)
+                    for op_id, field_name in self._pending_slots.pop(cell, [])
+                ]
+
+        # 3) stock_log 投影（跳过规则与以前完全一致）
         rows = []
-        for box_id, row, col, before, after in changes:
+        for box_id, row, col, before, after in entries:
             if stock_key(before) == stock_key(after):
                 continue
-            rows.append((int(box_id), int(row), int(col), before, after))
+            rows.append((box_id, row, col, before, after))
         if not rows:
+            self._commit()
             return ""
         if sorted((stock_key(b[3]) for b in rows), key=_key_sort) == sorted(
             (stock_key(b[4]) for b in rows), key=_key_sort
         ):
+            self._commit()
             return ""
 
-        batch = uuid4().hex
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         names: dict[str, str] = {}
         for box_id, row, col, before, after in rows:
@@ -792,10 +1103,12 @@ class Store:
             pn = (stock_key(after)[0] or stock_key(before)[0]).strip()
             if pn not in names:
                 names[pn] = (self.part(pn) or {}).get("name", "") if pn else ""
+            op_id = self._primary_op_id(cell_ops.get((box_id, row, col)), before, after)
             self.conn.execute(
                 "INSERT INTO stock_log(ts, action, batch, box_id, box, row, col,"
-                " label, pn, name, old_qty, new_qty, before_json, after_json)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " label, pn, name, old_qty, new_qty, before_json, after_json,"
+                " op_id, device)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     ts,
                     action,
@@ -811,9 +1124,11 @@ class Store:
                     None if after is None else after.get("qty"),
                     "" if before is None else json.dumps(before, ensure_ascii=False),
                     "" if after is None else json.dumps(after, ensure_ascii=False),
+                    op_id,
+                    "",
                 ),
             )
-        self.conn.commit()
+        self._commit()
         return batch
 
     def stock_log(self, keyword: str = "", limit: int = 1000) -> list[dict]:
@@ -884,29 +1199,7 @@ class Store:
             if stock_key(current) != stock_key(after):
                 skipped += 1
                 continue
-            if before is None:
-                self.conn.execute(
-                    "DELETE FROM slots WHERE box_id=? AND row=? AND col=?",
-                    (r["box_id"], r["row"], r["col"]),
-                )
-            else:
-                self.conn.execute(
-                    "INSERT INTO slots(box_id, row, col, pn, qty, note, spec, voltage)"
-                    " VALUES(?,?,?,?,?,?,?,?)"
-                    " ON CONFLICT(box_id,row,col) DO UPDATE SET"
-                    " pn=excluded.pn, qty=excluded.qty, note=excluded.note,"
-                    " spec=excluded.spec, voltage=excluded.voltage",
-                    (
-                        r["box_id"],
-                        r["row"],
-                        r["col"],
-                        before["pn"],
-                        before.get("qty"),
-                        before.get("note", ""),
-                        before.get("spec", ""),
-                        before.get("voltage", ""),
-                    ),
-                )
+            self._write_slot(r["box_id"], r["row"], r["col"], before, "撤销")
             slot = (r["box_id"], r["row"], r["col"])
             # 新的先撤：格位最初的 current 保留，目标退到更早的 before
             merged[slot] = (merged[slot][0], before) if slot in merged else (current, before)
