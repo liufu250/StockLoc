@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication
 
 from stockloc.store import Store
-from stockloc.ui.weld_page import WeldPage
+from stockloc.ui.weld_page import WeldBridge, WeldPage
 from stockloc.weld import rows_from_scraped
 
 _app = QApplication.instance() or QApplication([])
@@ -207,23 +207,67 @@ class WeldSolderTest(unittest.TestCase):
         self.assertIn("读不出来", page._load_note)
         self.assertEqual(page._solder_state, {})
 
-    def test_native_welded_marks_survive_restart_without_touching_stock(self):
+    def test_unmatched_mark_only_records_welded(self):
+        row = self._load("4K7", "R0603")
+        token = WeldPage._row_token(row)
+        self.assertEqual(row.slots, [])
+        # JS 里点「没有库位」的框：只记这一颗焊了
+        WeldBridge(self.page).weldMark(token, True)
+        self.assertEqual(self.page._welded, {token})
+        self.assertEqual(self.page._solder_state, {})
+        self.assertEqual(self.changed, 0)
+        self.assertEqual(self._qty(), [1.0, 1.0])
+        self.assertEqual(self.page._state.record(self.page._board_key)["welded"], [token])
+
+        page = self._restart("4K7", "R0603")
+        self.assertEqual(page._welded, {token})
+        self.assertEqual(self._qty(), [1.0, 1.0])
+        self.assertIn("已恢复 1 项「已焊接」", page._load_note)
+        self.assertEqual(self._entries(page)[0]["welded"], True)
+
+        WeldBridge(page).weldMark(token, False)
+        self.assertEqual(page._welded, set())
+        self.assertEqual(self._qty(), [1.0, 1.0])
+        self.assertEqual(page._state.record(page._board_key), {})
+
+    def test_matched_pick_is_also_the_welded_mark(self):
         row = self._load("13K", "R0603")
         token = WeldPage._row_token(row)
-        self.page._native_ready = True
-        self.page.set_native_check(row.key, True)
+        self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
+        self.assertIn(token, self.page._welded)
+        self.assertTrue(self._entries(self.page)[0]["welded"])
+        self.assertEqual(
+            self.page._state.record(self.page._board_key)["welded"], [token]
+        )
 
         page = self._restart()
         self.assertEqual(page._welded, {token})
+        self.assertEqual(page._solder_state, {(token, self.box, 0, 0): (1.0, 3.0)})
+        self.assertEqual(self._qty(), [-2.0, 1.0])
+        entries = self._entries(page)
+        self.assertEqual(entries[0]["picked"], [self.box, 0, 0])
+        self.assertEqual(entries[0]["welded"], True)
+        # 重载后要把立创原生勾选框也点回去，划线/过滤/3D 才跟着
+        self.assertEqual(page._welded_keys(), [row.key])
+
+        page.set_slot_pick(token, self.box, 0, 0, False, 3)
+        self.assertEqual(page._welded, set())
         self.assertEqual(self._qty(), [1.0, 1.0])
+
+    def _entries(self, page) -> list[dict]:
+        captured = []
+        page._web = object()
+        page._run_js = lambda js, cb=None: captured.append(js)
+        page._inject()
+        page._web = None
+        payload = captured[0].rsplit("})(", 1)[1].rstrip().rstrip(")")
+        return json.loads(payload)
 
     # ---------------- 开始下一块板 ----------------
     def test_next_board_clears_picks_but_keeps_stock(self):
         row = self._load("13K", "R0603")
         token = WeldPage._row_token(row)
         self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
-        self.page._native_ready = True
-        self.page.set_native_check(row.key, True)
         board = self.page._board_key
         self.assertTrue(board)
 
@@ -242,6 +286,27 @@ class WeldSolderTest(unittest.TestCase):
         self.assertEqual(page._solder_state, {})
         self.assertEqual(page._welded, set())
         self.assertEqual(self._qty(), [-2.0, 1.0])
+
+    def test_next_board_clears_unmatched_marks_too(self):
+        rows = rows_from_scraped(
+            [scraped_row("4K7", "R0603"), scraped_row("100K", "R0603")]
+        )
+        self.page._rows = rows
+        self.page._match_rows()
+        self.page._ensure_board()
+        tokens = [WeldPage._row_token(row) for row in rows]
+        for token in tokens:
+            self.page.set_weld_mark(token, True)
+        board = self.page._board_key
+        self.assertEqual(self.page._welded, set(tokens))
+
+        self.page._ask_next_board = lambda: True
+        self.page.start_next_board()
+
+        self.assertEqual(self.page._welded, set())
+        self.assertEqual(self.page._state.record(board), {})
+        self.assertEqual(self._qty(), [1.0, 1.0])
+        self.assertEqual(self._entries(self.page)[0]["welded"], False)
 
     def test_next_board_does_nothing_when_cancelled(self):
         row = self._load("13K", "R0603")

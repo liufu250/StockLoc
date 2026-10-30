@@ -196,6 +196,23 @@ INJECT_JS = r"""
       })();
     };
   }
+  function nativeBox(tr) {
+    // 立创原生「已焊接」勾选框；我们注入的两种框都不算
+    return tr ? tr.querySelector(
+      "input[type=checkbox]:not(.stockloc-pick):not(.stockloc-weld)"
+    ) : null;
+  }
+  function setNative(tr, want) {
+    // 单向驱动：我们的框去点立创原生框，立创页面才会跟着切换它的
+    // 「隐藏已焊接 / 仅显示已焊接」模式和 3D 高亮。原生框自己的事件不回写我们的状态。
+    var cb = nativeBox(tr);
+    if (!cb || !!cb.checked === !!want) return;
+    cb.click();
+  }
+  function pickList(pick) {
+    // 勾选框 → 条目 span → 列表 div（一行一个列表）
+    return pick && pick.parentNode ? pick.parentNode.parentNode : null;
+  }
   function bindPick(pick, token, slot) {
     // 勾选框只负责选库位；双击和点击都不冒泡去触发定位/缩略图
     pick.onclick = function (event) { event.stopPropagation(); };
@@ -206,14 +223,16 @@ INJECT_JS = r"""
     pick.onchange = function () {
       var checked = !!pick.checked;
       var tr = pick.closest ? pick.closest("tr") : null;
-      var cell = pick.parentNode ? pick.parentNode.parentNode : null;
-      if (checked && cell) {
+      var list = pickList(pick);
+      if (checked && list) {
         // 同一行只留一个勾选，避免同一行重复扣库存
-        var others = cell.querySelectorAll("input.stockloc-pick");
+        var others = list.querySelectorAll("input.stockloc-pick");
         for (var i = 0; i < others.length; i++) {
           if (others[i] !== pick) others[i].checked = false;
         }
       }
+      // 库位框同时就是「已焊接」指示：这一行还有任何一个库位勾着就算已焊
+      setNative(tr, checked || !!(list && list.querySelector("input.stockloc-pick:checked")));
       var qty = parseFloat(tr ? (tr.getAttribute("data-stockloc-qty") || "0") : "0");
       if (!(qty > 0) && tr) {
         qty = parseFloat(tr.getAttribute("data-stockloc-need") || "0");
@@ -222,6 +241,23 @@ INJECT_JS = r"""
       try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
       if (api && api.weldPick) {
         api.weldPick(token, slot.box, slot.row, slot.col, checked, qty > 0 ? qty : 0);
+      }
+    };
+  }
+  function bindWeld(mark, token) {
+    // 没有库位的行：只表示「这一颗焊了」，不扣库存
+    mark.onclick = function (event) { event.stopPropagation(); };
+    mark.ondblclick = function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    mark.onchange = function () {
+      var tr = mark.closest ? mark.closest("tr") : null;
+      setNative(tr, !!mark.checked);
+      var api = null;
+      try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
+      if (api && api.weldMark) {
+        api.weldMark(token, !!mark.checked);
       }
     };
   }
@@ -321,26 +357,45 @@ INJECT_JS = r"""
     }
     return best;
   }
-  function bindNativeHook(doc) {
-    // 立创原生「已焊接」勾选框是 React 受控组件，重渲染会换节点，
-    // 所以只在 document 上挂一次委托，之后一直管用。
-    if (!doc || doc.__stocklocWeldHook) return;
-    doc.__stocklocWeldHook = true;
-    doc.addEventListener("change", function (event) {
-      var target = event.target;
-      if (!target || target.tagName !== "INPUT" || target.type !== "checkbox") return;
-      if (target.classList && target.classList.contains("stockloc-pick")) return;
-      var body = doc.getElementById("founded");
-      var tr = target.closest ? target.closest("tr") : null;
-      if (!body || !tr || !body.contains(tr)) return;
-      var cells = Array.prototype.filter.call(tr.children, function (c) { return !ours(c); });
-      if (!cells.length) return;
-      var api = null;
-      try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
-      if (api && api.weldNative) {
-        api.weldNative(cells.map(cellText).join("\u0001"), !!target.checked);
+  function hideNativeWeld(doc, body) {
+    // 立创原生「已焊接」列只藏起来，DOM 和 input 都留着：
+    // 它的「隐藏已焊接 / 仅显示已焊接」模式和 3D 高亮都还依赖这个勾选框。
+    var trs = body.querySelectorAll("tr");
+    if (!trs.length) return;
+    var first = null;
+    for (var i = 0; i < trs.length; i++) {
+      var cb = nativeBox(trs[i]);
+      var td = cb && cb.closest ? cb.closest("td") : null;
+      if (!td) continue;
+      if (!first) first = td;
+      if (!td.classList.contains("stockloc-native-weld")) {
+        td.classList.add("stockloc-native-weld");
       }
-    }, true);
+    }
+    if (!first) return;
+    var col = Array.prototype.indexOf.call(first.parentNode.children, first);
+    if (col < 0) return;
+    var head = doc.getElementById("resizeTable");
+    if (head) {
+      var hrow = head.querySelector("thead tr") || head.querySelector("tr");
+      var hcell = hrow && hrow.children[col];
+      if (hcell && !hcell.classList.contains("stockloc-native-weld")) {
+        hcell.classList.add("stockloc-native-weld");
+      }
+    }
+    // 结构规则兜底：React 重渲染会换掉节点，class 丢了列也不该闪一下
+    var style = doc.getElementById("stockloc-hide-weld");
+    var css = "#resizeTable tr>*:nth-child(" + (col + 1) + ")," +
+      "#founded tr>*:nth-child(" + (col + 1) + "){" +
+      "display:none!important;width:0!important;min-width:0!important;" +
+      "max-width:0!important;padding:0!important;border:0!important;" +
+      "overflow:hidden!important;}";
+    if (!style) {
+      style = doc.createElement("style");
+      style.id = "stockloc-hide-weld";
+      (doc.head || doc.documentElement).appendChild(style);
+    }
+    if (style.textContent !== css) style.textContent = css;
   }
   var byKey = {};
   var byRef = {};
@@ -358,15 +413,19 @@ INJECT_JS = r"""
     try { doc = w.document; } catch (e) { continue; }
     var nativeBody = doc.getElementById("founded");
     if (nativeBody) {
-      bindNativeHook(doc);
-      if (!doc.getElementById("stockloc-native-style")) {
-        var nstyle = doc.createElement("style");
+      var nstyle = doc.getElementById("stockloc-native-style");
+      if (!nstyle) {
+        nstyle = doc.createElement("style");
         nstyle.id = "stockloc-native-style";
-        nstyle.textContent =
+        (doc.head || doc.documentElement).appendChild(nstyle);
+      }
+      // 第 1 列是立创原生「已焊接」，已经藏掉了（见 hideNativeWeld），
+      // 它空出来的 7% 给「元件位置」，其余列宽度保持原样。
+      var nativeCss =
           "#resizeTable,#founded{table-layout:fixed!important;width:100%!important;min-width:0!important;max-width:100%!important;}" +
           "#resizeTable th,#founded td{min-width:0!important;max-width:100%!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}" +
-          "#resizeTable th:nth-child(1),#founded td:nth-child(1){width:7%;}" +
-          "#resizeTable th:nth-child(2),#founded td:nth-child(2){width:16%;}" +
+          "#resizeTable th:nth-child(1),#founded td:nth-child(1){width:0;}" +
+          "#resizeTable th:nth-child(2),#founded td:nth-child(2){width:23%;}" +
           "#resizeTable th:nth-child(3),#founded td:nth-child(3){width:13%;}" +
           "#resizeTable th:nth-child(4),#founded td:nth-child(4){width:14%;}" +
           "#resizeTable th:nth-child(5),#founded td:nth-child(5){width:13%;}" +
@@ -383,6 +442,7 @@ INJECT_JS = r"""
           "font-size:10px;font-weight:600;}" +
           ".stockloc-loc-item:hover{text-decoration:underline;}" +
           ".stockloc-loc-text{flex:1 1 auto;min-width:0;overflow-wrap:anywhere;word-break:break-word;}" +
+          // 有库位：绿色＝已焊接并从这个库位扣用量
           "input.stockloc-pick{flex:0 0 auto;appearance:none;-webkit-appearance:none;box-sizing:border-box;" +
           "width:11px;height:11px;margin:1px 0 0 0;padding:0;border:1px solid #939db0;" +
           "border-radius:2px;background:#fff;cursor:pointer;position:relative;}" +
@@ -391,11 +451,19 @@ INJECT_JS = r"""
           "input.stockloc-pick:checked::after{content:'';position:absolute;left:2.5px;top:0.5px;" +
           "width:3px;height:6px;border:solid #fff;border-width:0 1.5px 1.5px 0;" +
           "transform:rotate(45deg);}" +
+          // 没有库位：琥珀色＝只表示已焊接，不扣库存
+          "input.stockloc-weld{flex:0 0 auto;appearance:none;-webkit-appearance:none;box-sizing:border-box;" +
+          "width:11px;height:11px;margin:1px 0 0 0;padding:0;border:1px solid #d08a00;" +
+          "border-radius:2px;background:#fff;cursor:pointer;position:relative;}" +
+          "input.stockloc-weld:hover{border-color:#b06f00;}" +
+          "input.stockloc-weld:checked{background:#f0a000;border-color:#f0a000;}" +
+          "input.stockloc-weld:checked::after{content:'';position:absolute;left:2.5px;top:0.5px;" +
+          "width:3px;height:6px;border:solid #fff;border-width:0 1.5px 1.5px 0;" +
+          "transform:rotate(45deg);}" +
           "span.stockloc-qty{display:block;max-width:100%;margin-top:2px;font-size:9px;line-height:1.2;" +
           "color:#7a8497;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}" +
           "td.stockloc-loc{font-weight:600;}";
-        (doc.head || doc.documentElement).appendChild(nstyle);
-      }
+      if (nstyle.textContent !== nativeCss) nstyle.textContent = nativeCss;
       var nativeHeads = [];
       var qtyIndex = -1;
       var topIndex = -1;
@@ -510,7 +578,8 @@ INJECT_JS = r"""
             "|" + (slots[ssi].col || 0);
         }
         var locSig = slotSig + "\u001e" + (qtyMatch ? qtyMatch[1] : "") + "\u001e" +
-          (ninfo && ninfo.matched ? "1" : "0") + "\u001e" + pickSig;
+          (ninfo && ninfo.matched ? "1" : "0") + "\u001e" + pickSig + "\u001e" +
+          (ninfo && ninfo.welded ? "1" : "0");
         if (locCell.getAttribute("data-stockloc-sig") !== locSig) {
           var previousList = locCell.querySelector(".stockloc-loc-list");
           var previousScroll = previousList ? previousList.scrollTop : 0;
@@ -529,7 +598,7 @@ INJECT_JS = r"""
                 pick.className = "stockloc-pick";
                 pick.checked = !!picked && picked[0] === slot.box &&
                   picked[1] === slot.row && picked[2] === slot.col;
-                pick.title = "勾选就从这个库位扣这一行的用量，取消恢复";
+                pick.title = "已焊接：勾选就从该库位扣这一行的用量，取消勾选恢复";
                 bindPick(pick, rowToken, slot);
                 item.appendChild(pick);
               }
@@ -548,11 +617,24 @@ INJECT_JS = r"""
             ntr.title = "";
             locCell.title = "";
           } else {
+            var markItem = doc.createElement("span");
+            markItem.className = "stockloc-loc-item";
+            if (ninfo && rowToken) {
+              // 元件库没有对应元件：留一个自己的框，只表示「这颗焊了」，不碰库存
+              var mark = doc.createElement("input");
+              mark.type = "checkbox";
+              mark.className = "stockloc-weld";
+              mark.checked = !!ninfo.welded;
+              mark.title = "已焊接：元件库没有对应元件，勾选只标记这一行焊了，不扣库存";
+              bindWeld(mark, rowToken);
+              markItem.appendChild(mark);
+            }
             var none = doc.createElement("span");
-            none.className = "stockloc-loc-item";
+            none.className = "stockloc-loc-text";
             none.textContent = "—";
             none.style.color = "#8b95a7";
-            list.appendChild(none);
+            markItem.appendChild(none);
+            list.appendChild(markItem);
             locCell.title = "没有匹配到本机库位";
             ntr.title = "";
             unbindThumb(locCell);
@@ -569,6 +651,7 @@ INJECT_JS = r"""
           locCell.setAttribute("data-stockloc-sig", locSig);
         }
       }
+      hideNativeWeld(doc, nativeBody);
       return true;
     }
     var table = findTable(doc);
@@ -698,7 +781,9 @@ WELDED_JS = r"""
       if (!cells.length) continue;
       var key = cells.map(cellText).join("\u0001");
       if (!wanted[key]) continue;
-      var cb = tr.querySelector("input[type=checkbox]:not(.stockloc-pick)");
+      var cb = tr.querySelector(
+        "input[type=checkbox]:not(.stockloc-pick):not(.stockloc-weld)"
+      );
       if (!cb || !!cb.checked === want) continue;
       // React 受控勾选框点一次就同步重渲染，一次只点一个，由 Python 隔一拍再点下一个
       cb.click();
@@ -735,8 +820,8 @@ CHANNEL_JS2 = r"""
     weldPick: function (token, box, row, col, checked, qty) {
       window.qtwebview2.api.weldPick(token, box, row, col, checked, qty);
     },
-    weldNative: function (key, checked) {
-      window.qtwebview2.api.weldNative(key, checked);
+    weldMark: function (token, checked) {
+      window.qtwebview2.api.weldMark(token, checked);
     }
   };
   return true;
@@ -796,12 +881,11 @@ NEXT_CONFIRM_TEXT = (
 )
 
 FOOTER_TEXT = (
-    "「元件位置」单独一列，放在「已焊接」勾选框旁；每个匹配库位都列出，"
-    "勾选库位前面的方框就从该库位扣这一行的用量，取消勾选恢复（库存可为负），同一行只认一个库位。"
-    "立创原生的「已焊接」勾选只影响页面显示，不改库存。"
+    "每行最前面的框＝已焊接；有库位的框同时从该库位扣用量；没有库位的行只有已焊标记、不扣库存。"
+    "同一行只认一个库位，取消勾选恢复（库存可为负）。"
+    "立创原生的「已焊接」列已经藏起来，它的「隐藏已焊接 / 仅显示已焊接」和 3D 高亮都跟着我们的框走。"
     "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，"
     "图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。"
-    "由本程序注入，不改动立创 HTML 文件；重新加载后会自动加回。"
     "勾选进度按板子记在数据库同目录的 weld_state.json 里，重开程序或重载后自动恢复，"
     "不会重复扣库存；「开始下一块板」清空本板勾选，已扣的库存保留。"
     "3D 绘图默认走 GPU。"
@@ -865,8 +949,8 @@ class WeldBridge(QObject):
         )
 
     @Slot(str, bool)
-    def weldNative(self, key: str, checked: bool) -> None:
-        self.page.set_native_check(key, bool(checked))
+    def weldMark(self, token: str, checked: bool) -> None:
+        self.page.set_weld_mark(token, bool(checked))
 
 
 class WeldPage(QWidget):
@@ -1160,7 +1244,7 @@ class WeldPage(QWidget):
                 js_apis={
                     "locate": self._bridge.locate,
                     "weldPick": self._bridge.weldPick,
-                    "weldNative": self._bridge.weldNative,
+                    "weldMark": self._bridge.weldMark,
                 },
             )
         except Exception:
@@ -1292,7 +1376,6 @@ class WeldPage(QWidget):
         self._rows = rows
         self._match_rows()
         self._ensure_board()
-        self._adopt_welded(rows)
         self._update_summary()
         self._inject()
         # 每 2 秒都会重读一次 BOM，别把刚弹出来的提示冲掉
@@ -1369,29 +1452,19 @@ class WeldPage(QWidget):
             if token in by_token:
                 self._welded.add(token)
                 welded += 1
-        return restored, skipped, welded
+        self._sync_welded()
+        return restored, skipped, len(self._welded)
 
-    def _adopt_welded(self, rows: list[WeldRow]) -> None:
-        """页面上点「已焊接」就记下来；恢复完成前不采信，免得把刚装好的清掉。"""
-        if not self._native_ready:
-            return
-        changed = False
-        for row in rows:
-            if not row.has_check:
-                continue
-            token = self._row_token(row)
-            if row.checked and token not in self._welded:
-                self._welded.add(token)
-                changed = True
-            elif not row.checked and token in self._welded:
-                self._welded.discard(token)
-                changed = True
-        if changed:
-            self._save_board()
+    def _sync_welded(self) -> None:
+        """匹配行的「已焊接」跟着库位勾选走：有勾选就算焊了，最后一个取消就不算。"""
+        picked = {key[0] for key in self._solder_state}
+        matched = {self._row_token(row) for row in self._rows if row.slots}
+        self._welded = (self._welded - matched) | picked
 
     def _save_board(self) -> None:
         if not self._board_key:
             return
+        self._sync_welded()
         record = {
             "saved_at": datetime.now().isoformat(timespec="seconds"),
             "title": Path(self._path).stem if self._path else "",
@@ -1416,43 +1489,49 @@ class WeldPage(QWidget):
         if not self._state.set_board(self._board_key, record):
             self._set_status(f"焊接进度没能写入 {self._state.path.name}")
 
-    def set_native_check(self, key: str, checked: bool) -> None:
-        """立创原生「已焊接」被点了：只记下来，重开时恢复；不动库存。"""
-        row = next((item for item in self._rows if item.key == key), None)
-        if row is None:
+    def set_weld_mark(self, token: str, checked: bool) -> None:
+        """没有库位的行：只记「这一颗焊了」，不扣也不写库存。"""
+        if not any(self._row_token(item) == token for item in self._rows):
             return
-        token = self._row_token(row)
-        if (token in self._welded) == bool(checked):
-            return
+        self._load_note = ""
         if checked:
             self._welded.add(token)
         else:
             self._welded.discard(token)
         self._save_board()
 
+    def _welded_keys(self) -> list[str]:
+        """已焊接的行在立创表格里的行内容 key，用来点原生勾选框。"""
+        return [row.key for row in self._rows if self._row_token(row) in self._welded]
+
     def _restore_welded(self) -> None:
         """注入完成后，把这块板上次勾的「已焊接」点回去，让立创自己划线。"""
         if self._native_ready:
             return
-        keys = [row.key for row in self._rows if self._row_token(row) in self._welded]
+        keys = self._welded_keys()
         if not keys:
             self._native_ready = True
             return
         # 页面刚起来时立创还在初始化，点早了会被它自己弹回去，稍等一下再点
-        QTimer.singleShot(600, lambda: self._apply_welded(keys, True))
+        gen = self._gen
+        QTimer.singleShot(600, lambda: self._apply_welded(keys, True, gen))
 
-    def _apply_welded(self, keys: list[str], checked: bool) -> None:
+    def _apply_welded(self, keys: list[str], checked: bool, gen: int | None = None) -> None:
         """按行内容把立创原生勾选框点成想要的状态，一次点一个、点完再补。"""
+        gen = self._gen if gen is None else gen
+        if gen != self._gen:
+            return
         if self._web is None or not keys:
             self._native_ready = True
             return
-        self._welded_try({key: 0 for key in keys}, bool(checked))
+        self._welded_try({key: 0 for key in keys}, bool(checked), gen)
 
-    def _welded_try(self, pending: dict[str, int], checked: bool) -> None:
+    def _welded_try(self, pending: dict[str, int], checked: bool, gen: int) -> None:
+        if gen != self._gen:
+            return
         if self._web is None or not pending:
             self._native_ready = True
             return
-        gen = self._gen
         payload = json.dumps({"keys": list(pending), "checked": checked})
         js = WELDED_JS.replace("__PAYLOAD__", payload)
         self._run_js(js, lambda key: self._welded_clicked(gen, pending, checked, key))
@@ -1468,7 +1547,7 @@ class WeldPage(QWidget):
         pending[key] = pending.get(key, 0) + 1
         if pending[key] >= 3:  # 点几次都不认（比如这行没有位号），放弃
             pending.pop(key, None)
-        QTimer.singleShot(120, lambda: self._welded_try(pending, checked))
+        QTimer.singleShot(120, lambda: self._welded_try(pending, checked, gen))
 
     def start_next_board(self) -> None:
         """清空本板勾选，已扣的库存保留，准备焊下一块。"""
@@ -1478,9 +1557,7 @@ class WeldPage(QWidget):
         used = sum(amount for _before, amount in self._solder_state.values())
         if not self._ask_next_board():
             return
-        welded_keys = [
-            row.key for row in self._rows if self._row_token(row) in self._welded
-        ]
+        welded_keys = self._welded_keys()
         self._solder_state.clear()
         self._welded.clear()
         self._load_note = ""
@@ -1534,6 +1611,7 @@ class WeldPage(QWidget):
                     "text": row.location_text,
                     "tip": self._row_tip(row),
                     "matched": bool(first),
+                    "welded": token in self._welded,
                     "picked": picked[0] if picked else [],
                     "box": first.box_id if first else 0,
                     "row": first.row if first else 0,
@@ -1554,9 +1632,13 @@ class WeldPage(QWidget):
         js = INJECT_JS.replace(
             "__ENTRIES__", json.dumps(entries, ensure_ascii=True)
         )
-        self._run_js(js, self._inject_done)
+        gen = self._gen
+        self._run_js(js, lambda ok: self._inject_done(gen, ok))
 
-    def _inject_done(self, ok) -> None:
+    def _inject_done(self, gen: int, ok) -> None:
+        if gen != self._gen:
+            # 换板/重载后才回来的旧回调：别拿旧的勾选状态去点原生框
+            return
         if ok:
             self._inject_fail = 0
             self.footer.setText(FOOTER_TEXT)
@@ -1686,9 +1768,7 @@ class WeldPage(QWidget):
         if row.footprint:
             lines.append("封装（BOM）：" + row.footprint)
         lines.append(f"需求：{row.need} 个")
-        lines.append("勾选库位前的方框：从该库位扣这一行的用量，取消恢复")
-        if row.has_check:
-            lines.append("已焊（立创原生，不改库存）：" + ("是" if row.checked else "否"))
+        lines.append("最前面的方框＝已焊接：勾选就从该库位扣这一行的用量，取消恢复")
         if slot is not None:
             if row.match_note:
                 lines.append(row.match_note)
