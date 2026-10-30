@@ -1,0 +1,1353 @@
+"""焊接页：嵌入嘉立创焊接辅助 HTML，并把本机库位注入它的 BOM 表。"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import sys
+import threading
+from functools import partial
+from pathlib import Path
+from urllib.parse import quote, urlparse
+
+from PySide6.QtCore import QFile, QIODevice, QObject, QSettings, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..box_thumb import ThumbService, parse_thumb_query
+from ..store import Store, fmt_qty
+from ..weld import (
+    InventoryIndex,
+    WeldRow,
+    rows_from_pcbdata,
+    rows_from_scraped,
+)
+
+try:
+    from PySide6.QtWebChannel import QWebChannel
+    from PySide6.QtWebEngineCore import QWebEngineSettings
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+except ImportError:  # 只装了 Essentials 时仍能打开页面，只是不嵌网页
+    QWebChannel = None
+    QWebEngineSettings = None
+    QWebEngineView = None
+
+try:  # Windows 默认用 Edge 内核（WebView2）内嵌渲染，3D 走 GPU；没有就退到 Qt WebEngine
+    if sys.platform == "win32":
+        from qtwebview2 import QtWebView2Widget
+    else:
+        QtWebView2Widget = None
+except Exception:  # 没装 qtwebview2 或 .NET 运行库加载失败
+    QtWebView2Widget = None
+
+SCRAPE_JS = r"""
+(function () {
+  function clean(s) { return (s || "").replace(/\s+/g, " ").trim(); }
+  function ours(c) { return !!(c && c.classList && c.classList.contains("stockloc-loc")); }
+  function cellText(c) {
+    var clone = c.cloneNode(true);
+    var badges = clone.querySelectorAll(".stockloc-loc,.stockloc-qty");
+    for (var bi = 0; bi < badges.length; bi++) {
+      if (badges[bi].parentNode) badges[bi].parentNode.removeChild(badges[bi]);
+    }
+    return clean(clone.innerText || clone.textContent);
+  }
+  function frameWindows() {
+    var list = [window];
+    var nodes = document.querySelectorAll("iframe");
+    for (var i = 0; i < nodes.length; i++) {
+      try { if (nodes[i].contentWindow) list.push(nodes[i].contentWindow); } catch (e) {}
+    }
+    return list;
+  }
+  function pcbFrom(w) {
+    try {
+      var d = w.pcbdata;
+      if (!d || !d.bom) return null;
+      var layers = (d.footprints || []).map(function (f) { return (f && f.layer) || ""; });
+      return {
+        bom: d.bom,
+        footprints: layers.map(function (l) { return { layer: l }; })
+      };
+    } catch (e) { return null; }
+  }
+  function nativeTableFrom(doc) {
+    var body = doc.getElementById("founded");
+    if (!body) return null;
+    var head = doc.getElementById("resizeTable");
+    var headers = [];
+    if (head) {
+      headers = Array.prototype.filter.call(
+        head.querySelectorAll("thead th"),
+        function (c) { return !ours(c); }
+      ).map(function (c) { return cellText(c); });
+    }
+    if (!headers.length) return null;
+    var rows = [];
+    var trs = body.querySelectorAll("tr");
+    for (var j = 0; j < trs.length && rows.length < 800; j++) {
+      var tr = trs[j];
+      var cells = Array.prototype.filter.call(tr.children, function (c) { return !ours(c); })
+        .map(function (c) { return cellText(c); });
+      if (!cells.length) continue;
+      var cb = tr.querySelector("input[type=checkbox]");
+      rows.push({
+        key: cells.join("\u0001"),
+        cells: cells,
+        checked: !!(cb && cb.checked),
+        has_check: !!cb
+      });
+    }
+    return { headers: headers, rows: rows };
+  }
+
+  function tableFrom(doc) {
+    var native = nativeTableFrom(doc);
+    if (native) return native;
+    var tables = doc.querySelectorAll("table");
+    var best = null, bestScore = -1;
+    for (var i = 0; i < tables.length; i++) {
+      var t = tables[i];
+      var text = t.innerText || t.textContent || "";
+      var score = 0;
+      if (/位号|designator|reference/i.test(text)) score += 4;
+      if (/封装|footprint|package/i.test(text)) score += 2;
+      if (t.querySelector("input[type=checkbox]")) score += 2;
+      if (t.querySelectorAll("tr").length > 2) score += 1;
+      if (score > bestScore) { bestScore = score; best = t; }
+    }
+    if (!best) return null;
+    var headerRow = best.querySelector("thead tr") || best.querySelector("tr");
+    var headers = headerRow
+      ? Array.prototype.filter.call(headerRow.children, function (c) { return !ours(c); })
+          .map(function (c) { return cellText(c); })
+      : [];
+    var body = best.querySelectorAll("tbody tr");
+    var rows = body.length
+      ? Array.prototype.slice.call(body)
+      : Array.prototype.slice.call(best.querySelectorAll("tr"), 1);
+    var out = [];
+    for (var j = 0; j < rows.length && out.length < 800; j++) {
+      var tr = rows[j];
+      var cells = Array.prototype.filter.call(tr.children, function (c) { return !ours(c); })
+        .map(function (c) { return cellText(c); });
+      if (!cells.length) continue;
+      var cb = tr.querySelector("input[type=checkbox]");
+      out.push({
+        key: cells.join("\u0001"),
+        cells: cells,
+        checked: !!(cb && cb.checked),
+        has_check: !!cb
+      });
+    }
+    return { headers: headers, rows: out };
+  }
+  var windows = frameWindows();
+  var pcbdata = null;
+  for (var i = 0; i < windows.length; i++) {
+    pcbdata = pcbFrom(windows[i]);
+    if (pcbdata) break;
+  }
+  var tables = [];
+  for (var i = 0; i < windows.length; i++) {
+    try {
+      var table = tableFrom(windows[i].document);
+      if (table) tables.push(table);
+    } catch (e) {}
+  }
+  return JSON.stringify({ pcbdata: pcbdata, tables: tables });
+})()
+"""
+
+INJECT_JS = r"""
+(function (entries) {
+  function clean(s) { return (s || "").replace(/\s+/g, " ").trim(); }
+  function ours(c) { return !!(c && c.classList && c.classList.contains("stockloc-loc")); }
+  function text(c) { return clean(c.innerText || c.textContent); }
+  function cellText(c) {
+    var clone = c.cloneNode(true);
+    var badges = clone.querySelectorAll(".stockloc-loc,.stockloc-qty");
+    for (var bi = 0; bi < badges.length; bi++) {
+      if (badges[bi].parentNode) badges[bi].parentNode.removeChild(badges[bi]);
+    }
+    return clean(clone.innerText || clone.textContent);
+  }
+  function bindLocate(el, data) {
+    el.ondblclick = function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      var tries = 0;
+      (function go() {
+        var api = null;
+        try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
+        if (api) { api.locate(data.box, data.row, data.col); return; }
+        if (++tries < 10) setTimeout(go, 200);
+      })();
+    };
+  }
+  function slotThumb(slot, tip) {
+    return function () {
+      return {
+        box: slot.box,
+        cells: [slot.row + "," + slot.col],
+        caption: (tip ? tip + "\n" : "") + "双击跳到库位图"
+      };
+    };
+  }
+  function thumbTip(doc) {
+    var tip = doc.getElementById("stockloc-thumb");
+    if (!tip) {
+      tip = doc.createElement("div");
+      tip.id = "stockloc-thumb";
+      tip.style.cssText = "position:fixed;z-index:2147483000;display:none;pointer-events:none;" +
+        "background:#fff;border:1px solid #c9d2e3;border-radius:8px;padding:6px;" +
+        "box-shadow:0 8px 22px rgba(20,35,70,.22);font:12px/1.45 sans-serif;color:#2b3550;";
+      (doc.body || doc.documentElement).appendChild(tip);
+    }
+    return tip;
+  }
+  function thumbShow(doc, event, target) {
+    if (!target || !target.box || !target.cells.length) return;
+    var tip = thumbTip(doc);
+    while (tip.firstChild) tip.removeChild(tip.firstChild);
+    var img = doc.createElement("img");
+    img.src = "/stockloc/thumb?box=" + encodeURIComponent(target.box) +
+      "&cells=" + target.cells.join(";");
+    img.style.cssText = "display:block;max-width:316px;max-height:240px;";
+    tip.appendChild(img);
+    if (target.caption) {
+      var cap = doc.createElement("div");
+      cap.textContent = target.caption;
+      cap.style.cssText = "margin-top:4px;max-width:316px;white-space:pre-wrap;" +
+        "font-size:11px;line-height:1.5;color:#4a5468;";
+      tip.appendChild(cap);
+    }
+    tip.style.display = "block";
+    thumbMove(doc, event);
+  }
+  function thumbMove(doc, event) {
+    var tip = doc.getElementById("stockloc-thumb");
+    if (!tip || tip.style.display !== "block") return;
+    var view = doc.defaultView || window;
+    var x = (event.clientX || 0) + 16;
+    var y = (event.clientY || 0) + 16;
+    var w = tip.offsetWidth || 320;
+    var h = tip.offsetHeight || 240;
+    if (x + w > (view.innerWidth || 1024) - 8) x = (event.clientX || 0) - w - 16;
+    if (y + h > (view.innerHeight || 768) - 8) y = (event.clientY || 0) - h - 16;
+    tip.style.left = (x < 4 ? 4 : x) + "px";
+    tip.style.top = (y < 4 ? 4 : y) + "px";
+  }
+  function thumbHide(doc) {
+    var tip = doc.getElementById("stockloc-thumb");
+    if (tip) tip.style.display = "none";
+  }
+  function bindThumb(el, doc, targetFn, hideOnLeave) {
+    el.onmouseenter = function (event) {
+      var target = null;
+      try { target = targetFn(); } catch (e) {}
+      thumbShow(doc, event, target);
+    };
+    el.onmousemove = function (event) { thumbMove(doc, event); };
+    if (hideOnLeave) {
+      el.onmouseleave = function () { thumbHide(doc); };
+    }
+  }
+  function unbindThumb(el) {
+    el.onmouseenter = null;
+    el.onmousemove = null;
+    el.onmouseleave = null;
+  }
+  function frames() {
+    var list = [window];
+    var nodes = document.querySelectorAll("iframe");
+    for (var i = 0; i < nodes.length; i++) {
+      try { if (nodes[i].contentWindow) list.push(nodes[i].contentWindow); } catch (e) {}
+    }
+    return list;
+  }
+  function findTable(doc) {
+    var tables = doc.querySelectorAll("table");
+    var best = null, bestScore = -1;
+    for (var i = 0; i < tables.length; i++) {
+      var t = tables[i];
+      var txt = t.innerText || t.textContent || "";
+      var score = 0;
+      if (/位号|designator|reference/i.test(txt)) score += 4;
+      if (/封装|footprint|package/i.test(txt)) score += 2;
+      if (t.querySelector("input[type=checkbox]")) score += 2;
+      if (t.querySelectorAll("tr").length > 2) score += 1;
+      if (score > bestScore) { bestScore = score; best = t; }
+    }
+    return best;
+  }
+  var byKey = {};
+  var byRef = {};
+  for (var i = 0; i < entries.length; i++) {
+    var entry = entries[i];
+    if (entry.key) byKey[entry.key] = entry;
+    for (var j = 0; j < (entry.refs || []).length; j++) {
+      var ref = String(entry.refs[j] || "").toUpperCase();
+      if (ref && !(ref in byRef)) byRef[ref] = entry;
+    }
+  }
+  var wins = frames();
+  for (var wi = 0; wi < wins.length; wi++) {
+    var w = wins[wi], doc;
+    try { doc = w.document; } catch (e) { continue; }
+    var nativeBody = doc.getElementById("founded");
+    if (nativeBody) {
+      if (!nativeBody.getAttribute("data-stockloc-events")) {
+        nativeBody.setAttribute("data-stockloc-events", "1");
+        var onToggle = function (event) {
+          var cb = event.target;
+          if (!cb || !cb.matches || !cb.matches('input[type="checkbox"]')) return;
+          var tr = cb.closest ? cb.closest("tr") : null;
+          if (!tr) return;
+          var token = tr.getAttribute("data-stockloc-token") || "";
+          if (!token) return;
+          var qty = parseFloat(tr.getAttribute("data-stockloc-qty") || "0");
+          var need = parseFloat(tr.getAttribute("data-stockloc-need") || "0");
+          if (!(qty > 0)) qty = need;
+          setTimeout(function () {
+            var current = tr.querySelector('input[type="checkbox"]') || cb;
+            var api = null;
+            try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
+            if (api && api.weldToggle) {
+              api.weldToggle(token, !!current.checked, qty > 0 ? qty : 0);
+            }
+          }, 30);
+        };
+        nativeBody.addEventListener("click", onToggle);
+        nativeBody.addEventListener("change", onToggle);
+      }
+      if (!doc.getElementById("stockloc-native-style")) {
+        var nstyle = doc.createElement("style");
+        nstyle.id = "stockloc-native-style";
+        nstyle.textContent =
+          "#resizeTable,#founded{table-layout:fixed!important;width:100%!important;min-width:0!important;max-width:100%!important;}" +
+          "#resizeTable th,#founded td{min-width:0!important;max-width:100%!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}" +
+          "#resizeTable th:nth-child(1),#founded td:nth-child(1){width:7%;}" +
+          "#resizeTable th:nth-child(2),#founded td:nth-child(2){width:16%;}" +
+          "#resizeTable th:nth-child(3),#founded td:nth-child(3){width:13%;}" +
+          "#resizeTable th:nth-child(4),#founded td:nth-child(4){width:14%;}" +
+          "#resizeTable th:nth-child(5),#founded td:nth-child(5){width:13%;}" +
+          "#resizeTable th:nth-child(6),#founded td:nth-child(6){width:13%;}" +
+          "#resizeTable th:nth-child(7),#founded td:nth-child(7){width:8%;}" +
+          "#resizeTable th:nth-child(8),#founded td:nth-child(8){width:8%;}" +
+          "#resizeTable th:nth-child(9),#founded td:nth-child(9){width:8%;}" +
+          "#resizeTable th.stockloc-loc,#founded td.stockloc-loc,table th.stockloc-loc,table td.stockloc-loc{" +
+          "overflow:hidden!important;text-overflow:clip!important;white-space:normal!important;" +
+          "vertical-align:top;padding:3px 4px!important;font-size:10px;}" +
+          ".stockloc-loc-list{max-height:120px;overflow-y:auto;overflow-x:hidden;}" +
+          ".stockloc-loc-item{display:block;max-width:100%;white-space:normal;" +
+          "overflow-wrap:anywhere;word-break:break-word;line-height:1.35;" +
+          "font-size:10px;font-weight:600;}" +
+          ".stockloc-loc-item:hover{text-decoration:underline;}" +
+          "span.stockloc-qty{display:block;max-width:100%;margin-top:2px;font-size:9px;line-height:1.2;" +
+          "color:#7a8497;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}" +
+          "td.stockloc-loc{font-weight:600;}";
+        (doc.head || doc.documentElement).appendChild(nstyle);
+      }
+      var nativeHeads = [];
+      var qtyIndex = -1;
+      var topIndex = -1;
+      var bottomIndex = -1;
+      var nativeTables = doc.querySelectorAll("table");
+      for (var hi = 0; hi < nativeTables.length; hi++) {
+        var ht = nativeTables[hi];
+        var hths = ht.querySelectorAll("thead th");
+        if (ht.id === "resizeTable" || hths.length === 8) {
+          var htxt = ht.innerText || ht.textContent || "";
+          if (ht.id === "resizeTable" || htxt.indexOf("顶层位号") >= 0) nativeHeads.push(ht);
+        }
+      }
+      for (var hh = 0; hh < nativeHeads.length; hh++) {
+        var hrow = nativeHeads[hh].querySelector("thead tr") || nativeHeads[hh].querySelector("tr");
+        if (!hrow) continue;
+        qtyIndex = hrow.children.length - 1;
+        for (var hci = 0; hci < hrow.children.length; hci++) {
+          if (clean(hrow.children[hci].innerText || hrow.children[hci].textContent) === "用量") {
+            qtyIndex = hci;
+            hrow.children[hci].classList.add("stockloc-native-qty");
+            break;
+          }
+        }
+        var nhead = hrow.querySelector(".stockloc-loc");
+        if (!nhead) {
+          nhead = doc.createElement("th");
+          nhead.className = "stockloc-loc";
+          nhead.textContent = "元件位置";
+          nhead.title = "本机元件位置和盒子；双击跳到库位图";
+          hrow.insertBefore(nhead, hrow.children[1] || null);
+        }
+        topIndex = -1;
+        bottomIndex = -1;
+        for (var hci2 = 0; hci2 < hrow.children.length; hci2++) {
+          var hname = clean(hrow.children[hci2].innerText || hrow.children[hci2].textContent);
+          if (hname === "顶层位号") topIndex = hci2;
+          if (hname === "底层位号") bottomIndex = hci2;
+        }
+        var topHead = topIndex >= 0 ? hrow.children[topIndex] : null;
+        var bottomHead = bottomIndex >= 0 ? hrow.children[bottomIndex] : null;
+        var headCount = hrow.children.length;
+        var headsAtEnd = topHead && bottomHead &&
+          hrow.children[headCount - 2] === topHead &&
+          hrow.children[headCount - 1] === bottomHead;
+        if (!headsAtEnd) {
+          if (topHead) hrow.appendChild(topHead);
+          if (bottomHead) hrow.appendChild(bottomHead);
+        }
+      }
+      var nrows = nativeBody.querySelectorAll("tr");
+      for (var nri = 0; nri < nrows.length; nri++) {
+        var ntr = nrows[nri];
+        var ncells = Array.prototype.filter.call(ntr.children, function (c) { return !ours(c); });
+        if (!ncells.length) continue;
+        var nkey = ncells.map(cellText).join("\u0001");
+        var ninfo = byKey[nkey];
+        if (!ninfo) {
+          var njoined = " " + ncells.map(cellText).join(" ").toUpperCase() + " ";
+          for (var nref in byRef) {
+            var nsafe = nref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            var nre = new RegExp("(^|[^A-Z0-9])" + nsafe + "($|[^A-Z0-9])");
+            if (nre.test(njoined)) { ninfo = byRef[nref]; break; }
+          }
+        }
+        var qtyCell = qtyIndex >= 0 ? ntr.children[qtyIndex] : null;
+        var qtyRaw = qtyCell ? cellText(qtyCell) : "";
+        var qtyMatch = qtyRaw.match(/(\d+)/);
+        if (qtyCell && !qtyCell.classList.contains("stockloc-native-qty")) {
+          qtyCell.classList.add("stockloc-native-qty");
+        }
+
+        var rowToken = ninfo ? (ninfo.token || "") : "";
+        if (ntr.getAttribute("data-stockloc-token") !== rowToken) {
+          ntr.setAttribute("data-stockloc-token", rowToken);
+        }
+        var rowNeed = ninfo ? String(ninfo.need || 0) : "";
+        if (ntr.getAttribute("data-stockloc-need") !== rowNeed) {
+          ntr.setAttribute("data-stockloc-need", rowNeed);
+        }
+        var rowQty = qtyMatch ? qtyMatch[1] : "";
+        if (ntr.getAttribute("data-stockloc-qty") !== rowQty) {
+          ntr.setAttribute("data-stockloc-qty", rowQty);
+        }
+
+        var locCell = ntr.querySelector("td.stockloc-loc");
+        if (!locCell) {
+          locCell = doc.createElement("td");
+          locCell.className = "stockloc-loc";
+          ntr.insertBefore(locCell, ntr.children[1] || null);
+        }
+
+        var topCell = topIndex >= 0 ? ntr.children[topIndex] : null;
+        var bottomCell = bottomIndex >= 0 ? ntr.children[bottomIndex] : null;
+        var rowCount = ntr.children.length;
+        var rowAtEnd = topCell && bottomCell &&
+          ntr.children[rowCount - 2] === topCell &&
+          ntr.children[rowCount - 1] === bottomCell;
+        if (!rowAtEnd) {
+          if (topCell) ntr.appendChild(topCell);
+          if (bottomCell) ntr.appendChild(bottomCell);
+        }
+
+        var slots = (ninfo && ninfo.slots) ? ninfo.slots : [];
+        var slotSig = "";
+        for (var ssi = 0; ssi < slots.length; ssi++) {
+          slotSig += (ssi ? "\u001f" : "") + (slots[ssi].text || "") +
+            "|" + (slots[ssi].box || 0) + "|" + (slots[ssi].row || 0) +
+            "|" + (slots[ssi].col || 0);
+        }
+        var locSig = slotSig + "\u001e" + (qtyMatch ? qtyMatch[1] : "") + "\u001e" +
+          (ninfo && ninfo.matched ? "1" : "0");
+        if (locCell.getAttribute("data-stockloc-sig") !== locSig) {
+          var previousList = locCell.querySelector(".stockloc-loc-list");
+          var previousScroll = previousList ? previousList.scrollTop : 0;
+          while (locCell.firstChild) locCell.removeChild(locCell.firstChild);
+
+          var list = doc.createElement("div");
+          list.className = "stockloc-loc-list";
+          if (slots.length) {
+            for (var si = 0; si < slots.length; si++) {
+              var item = doc.createElement("span");
+              item.className = "stockloc-loc-item";
+              item.textContent = slots[si].text;
+              item.style.color = ninfo.matched ? "#2f6fed" : "#c62828";
+              item.style.cursor = ninfo.matched ? "pointer" : "default";
+              if (ninfo.matched) {
+                bindLocate(item, slots[si]);
+                bindThumb(item, doc, slotThumb(slots[si], slots[si].tip), true);
+              }
+              list.appendChild(item);
+            }
+            ntr.title = "";
+            locCell.title = "";
+          } else {
+            var none = doc.createElement("span");
+            none.className = "stockloc-loc-item";
+            none.textContent = "—";
+            none.style.color = "#8b95a7";
+            list.appendChild(none);
+            locCell.title = "没有匹配到本机库位";
+            ntr.title = "";
+            unbindThumb(locCell);
+          }
+          locCell.appendChild(list);
+          if (previousScroll) list.scrollTop = previousScroll;
+
+          if (qtyMatch) {
+            var qtyLine = doc.createElement("span");
+            qtyLine.className = "stockloc-qty";
+            qtyLine.textContent = "用量 " + qtyMatch[1];
+            locCell.appendChild(qtyLine);
+          }
+          locCell.setAttribute("data-stockloc-sig", locSig);
+        }
+      }
+      return true;
+    }
+    var table = findTable(doc);
+    if (!table) continue;
+    table.classList.add("stockloc-target");
+    if (!doc.getElementById("stockloc-style")) {
+      var style = doc.createElement("style");
+      style.id = "stockloc-style";
+      style.textContent =
+        "table.stockloc-target .stockloc-loc{min-width:150px;max-width:240px;" +
+        "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;}" +
+        "table.stockloc-target th.stockloc-loc{color:#55607a;font-weight:600;}";
+      (doc.head || doc.documentElement).appendChild(style);
+    }
+    var headerRow = table.querySelector("thead tr") || table.querySelector("tr");
+    if (!headerRow) continue;
+    var locHead = headerRow.querySelector(".stockloc-loc");
+    if (!locHead) {
+      locHead = doc.createElement(
+        headerRow.children[0] && headerRow.children[0].tagName === "TH" ? "th" : "td"
+      );
+      locHead.className = "stockloc-loc";
+      locHead.textContent = "元件位置";
+      locHead.title = "本机元件位置；双击跳到库位图";
+      headerRow.appendChild(locHead);
+    }
+    var body = table.querySelectorAll("tbody tr");
+    var rows = body.length
+      ? Array.prototype.slice.call(body)
+      : Array.prototype.slice.call(table.querySelectorAll("tr"));
+    for (var ri = 0; ri < rows.length; ri++) {
+      var tr = rows[ri];
+      if (tr === headerRow) continue;
+      var cells = Array.prototype.filter.call(tr.children, function (c) { return !ours(c); });
+      if (!cells.length) continue;
+      var key = cells.map(text).join("\u0001");
+      var info = byKey[key];
+      if (!info) {
+        var joined = " " + cells.map(text).join(" ").toUpperCase() + " ";
+        for (var ref in byRef) {
+          var safe = ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          var re = new RegExp("(^|[^A-Z0-9])" + safe + "($|[^A-Z0-9])");
+          if (re.test(joined)) { info = byRef[ref]; break; }
+        }
+      }
+      var td = tr.querySelector(".stockloc-loc");
+      if (!td) {
+        td = doc.createElement("td");
+        td.className = "stockloc-loc";
+        tr.appendChild(td);
+      }
+      if (info) {
+        td.textContent = info.text;
+        td.style.color = info.matched ? "#2f6fed" : "#c62828";
+        td.style.cursor = info.matched ? "pointer" : "default";
+        if (info.matched) {
+          td.title = "";
+          bindThumb(td, doc, thumbFor(info.slots, info.slots[0].box, info.tip), true);
+          td.ondblclick = (function (data) {
+            return function (event) {
+              event.preventDefault();
+              event.stopPropagation();
+              var tries = 0;
+              (function go() {
+                var api = null;
+                try {
+                  api = window.stockloc || (window.top && window.top.stockloc);
+                } catch (e) {}
+                if (api) { api.locate(data.box, data.row, data.col); return; }
+                if (++tries < 10) setTimeout(go, 200);
+              })();
+            };
+          })(info);
+        } else {
+          td.title = info.tip + "\n双击跳到库位图";
+          unbindThumb(td);
+          td.ondblclick = null;
+        }
+      } else {
+        td.textContent = "—";
+        td.title = "没有匹配到本机库位";
+        td.style.color = "#8b95a7";
+        td.style.cursor = "default";
+        td.ondblclick = null;
+        unbindThumb(td);
+      }
+    }
+    return true;
+  }
+  return false;
+})(__ENTRIES__)
+"""
+
+CHANNEL_JS = r"""
+(function () {
+  if (window.stockloc) return true;
+  if (typeof QWebChannel === "undefined" || !window.qt || !qt.webChannelTransport) {
+    return false;
+  }
+  new QWebChannel(qt.webChannelTransport, function (channel) {
+    window.stockloc = channel.objects.stockloc;
+  });
+  return true;
+})()
+"""
+
+CHANNEL_JS2 = r"""
+(function () {
+  if (window.stockloc) return true;
+  if (!window.qtwebview2 || !window.qtwebview2.api) {
+    return false;
+  }
+  window.stockloc = {
+    locate: function (box, row, col) {
+      window.qtwebview2.api.locate(box, row, col);
+    },
+    weldToggle: function (token, checked, qty) {
+      window.qtwebview2.api.weldToggle(token, checked, qty);
+    }
+  };
+  return true;
+})()
+"""
+
+AUTO_3D_JS = r"""
+(function () {
+  var all = Array.prototype.slice.call(document.querySelectorAll("div,button,a,span"));
+  var button = all.find(function (el) {
+    return (el.innerText || "").trim() === "3D" && el.offsetParent !== null;
+  });
+  if (button) {
+    button.click();
+    return true;
+  }
+  return false;
+})()
+"""
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, _format, *_args):
+        return
+
+
+class _PageHandler(_QuietHandler):
+    """静态文件加 /stockloc/thumb 盒子缩略图。"""
+
+    def __init__(self, *args, thumbs=None, **kwargs):
+        self._thumbs = thumbs
+        super().__init__(*args, **kwargs)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/stockloc/thumb":
+            self._serve_thumb(parsed.query)
+            return
+        super().do_GET()
+
+    def _serve_thumb(self, query: str) -> None:
+        hit = parse_thumb_query(query)
+        data = self._thumbs(*hit) if hit and self._thumbs is not None else None
+        if data:
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        else:
+            self.send_error(404)
+
+
+EMPTY_TEXT = (
+    "在「立创在线」页里用嘉立创网页编辑器扫码登录、打开 PCB，"
+    "再打开它的焊接辅助工具，点「导出 → 离线 Html」；"
+    "程序会自动接收下载的 HTML，在焊接页的「已焊接」旁显示「元件位置」列后打开。\n\n"
+    "也可以手动导出离线 HTML，再点「打开 HTML…」。"
+)
+
+NO_WEB_TEXT = (
+    (
+        "没有可用的内嵌浏览器（Qt WebEngine），无法打开焊接页。\n\n"
+        "请安装完整版 PySide6：pip install PySide6-Addons\n"
+        "安装后重新打开程序。"
+    )
+    if sys.platform == "darwin"
+    else (
+        "没有可用的内嵌浏览器（qtwebview2 或 Qt WebEngine），无法打开焊接页。\n\n"
+        "请安装 qtwebview2：pip install qtwebview2\n"
+        "或安装完整版 PySide6：pip install PySide6-Addons\n"
+        "安装后重新打开程序。"
+    )
+)
+
+HAVE_WEBVIEW = QWebEngineView is not None or QtWebView2Widget is not None
+
+
+def _load_qwebchannel_js() -> str:
+    if QWebChannel is None:
+        return ""
+    file = QFile(":/qtwebchannel/qwebchannel.js")
+    if not file.open(QIODevice.ReadOnly):
+        return ""
+    try:
+        return bytes(file.readAll()).decode("utf-8")
+    finally:
+        file.close()
+
+
+QWEBCHANNEL_JS = _load_qwebchannel_js()
+
+
+class WeldBridge(QObject):
+    def __init__(self, page: "WeldPage"):
+        super().__init__(page)
+        self.page = page
+
+    @Slot(int, int, int)
+    def locate(self, box_id: int, row: int, col: int) -> None:
+        self.page.locateRequested.emit(int(box_id), int(row), int(col))
+
+    @Slot(str, bool, float)
+    def weldToggle(self, token: str, checked: bool, qty: float) -> None:
+        self.page.toggle_soldered(token, bool(checked), float(qty))
+
+
+class WeldPage(QWidget):
+    locateRequested = Signal(int, int, int)
+    onlineRequested = Signal()
+    stockChanged = Signal()
+
+    def __init__(self, store: Store, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.store = store
+        self._rows: list[WeldRow] = []
+        self._index = InventoryIndex([])
+        self._index_loaded = False
+        self._solder_state: dict[
+            str, list[tuple[int, int, int, float | None, float]]
+        ] = {}
+        self._web: QWidget | None = None
+        self._using_web2 = False
+        self._channel: QWebChannel | None = None
+        self._bridge: WeldBridge | None = None
+        self._path = ""
+        self._gen = 0
+        self._scraping = False
+        self._loaded_once = False
+        self._inject_fail = 0
+        self._settings = QSettings("stockloc", "weld")
+        self._last_path = self._settings.value("html", "", str)
+        self._httpd: http.server.ThreadingHTTPServer | None = None
+        self._http_thread: threading.Thread | None = None
+        self._thumbs: ThumbService | None = None
+
+        self.open_btn = QPushButton("打开立创焊接 HTML…")
+        self.open_btn.setObjectName("accent")
+        self.open_btn.clicked.connect(self.open_file)
+
+        self.online_btn = QPushButton("立创在线")
+        self.online_btn.clicked.connect(self.onlineRequested)
+
+        self.file_label = QLabel("未加载")
+        self.file_label.setObjectName("hint")
+        self.file_label.setMinimumWidth(80)
+        self.file_label.setMaximumWidth(240)
+
+        self.reload_btn = QPushButton("重载")
+        self.reload_btn.setEnabled(False)
+        self.reload_btn.clicked.connect(self.reload)
+
+        self.summary = QLabel("还没有读取 BOM")
+        self.summary.setObjectName("summary")
+
+        self.status = QLabel("")
+        self.status.setObjectName("hint")
+        self.status.setMaximumWidth(430)
+        self.status.setWordWrap(True)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(self.open_btn)
+        top.addWidget(self.online_btn)
+        top.addWidget(self.file_label)
+        top.addWidget(self.reload_btn)
+        top.addStretch(1)
+        top.addWidget(self.summary)
+        top.addWidget(self.status)
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._make_empty())
+
+        self.footer = QLabel(
+            "「元件位置」单独一列，放在「已焊接」勾选框旁；每个匹配库位都列出，"
+            "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。勾选已焊接会扣库存，取消恢复（库存可为负）。"
+            "由本程序注入，不改动立创 HTML 文件；重新加载后会自动加回。"
+            "3D 绘图默认走 GPU。"
+        )
+        self.footer.setObjectName("hint")
+        self.footer.setWordWrap(True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+        layout.addLayout(top)
+        layout.addWidget(self.stack, 1)
+        layout.addWidget(self.footer)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(2000)
+        self._timer.timeout.connect(self._scrape)
+
+        self._3d_timer = QTimer(self)
+        self._3d_timer.setInterval(2000)
+        self._3d_timer.timeout.connect(self._try_3d)
+        self._3d_tries = 0
+
+        self.refresh_stock()
+
+    # ---------------- 空状态 ----------------
+    def _make_empty(self) -> QWidget:
+        box = QWidget()
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(30, 30, 30, 30)
+        layout.setSpacing(14)
+        layout.addStretch(1)
+
+        title = QLabel("焊接辅助")
+        title.setObjectName("section")
+        title.setAlignment(Qt.AlignCenter)
+
+        self.empty_hint = QLabel(NO_WEB_TEXT if not HAVE_WEBVIEW else EMPTY_TEXT)
+        self.empty_hint.setObjectName("hint")
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.setAlignment(Qt.AlignCenter)
+        self.empty_hint.setMaximumWidth(560)
+
+        online = QPushButton("打开立创在线 EDA")
+        online.setObjectName("accent")
+        online.clicked.connect(self.onlineRequested)
+        online.setEnabled(QWebEngineView is not None)
+
+        button = QPushButton("打开立创焊接 HTML…")
+        button.clicked.connect(self.open_file)
+        button.setEnabled(HAVE_WEBVIEW)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(online)
+        buttons.addWidget(button)
+        buttons.addStretch(1)
+
+        layout.addWidget(title)
+        layout.addWidget(self.empty_hint, 0, Qt.AlignHCenter)
+        layout.addLayout(buttons)
+        layout.addStretch(1)
+        return box
+
+    # ---------------- 本地 HTTP 服务 ----------------
+    def _stop_http(self) -> None:
+        if self._httpd is not None:
+            try:
+                self._httpd.shutdown()
+            except Exception:
+                pass
+            try:
+                self._httpd.server_close()
+            except Exception:
+                pass
+            self._httpd = None
+        self._http_thread = None
+        if self._thumbs is not None:
+            self._thumbs.close()
+            self._thumbs = None
+
+    def _load_via_http(self, file: Path) -> QUrl | None:
+        """用本机临时 HTTP 服务加载 HTML；file:// 会阻止页面 fetch，3D 预览会黑。"""
+        self._stop_http()
+        self._thumbs = ThumbService(self.store.path)
+        handler = partial(_PageHandler, directory=str(file.parent), thumbs=self._thumbs.png)
+        try:
+            self._httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        except OSError:
+            return None
+        self._httpd.daemon_threads = True
+        self._http_thread = threading.Thread(
+            target=self._httpd.serve_forever, daemon=True
+        )
+        self._http_thread.start()
+        port = self._httpd.server_address[1]
+        return QUrl(f"http://127.0.0.1:{port}/{quote(file.name)}")
+
+    def _activate_3d(self) -> None:
+        self._run_js(AUTO_3D_JS, self._on_3d)
+
+    def _try_3d(self) -> None:
+        self._3d_tries += 1
+        if self._3d_tries > 12:
+            self._3d_timer.stop()
+            return
+        self._activate_3d()
+
+    def _on_3d(self, found) -> None:
+        if found:
+            self._3d_timer.stop()
+
+    def closeEvent(self, event) -> None:
+        self._stop_http()
+        self._3d_timer.stop()
+        super().closeEvent(event)
+
+    def open_file(self) -> None:
+        start = str(Path(self._path).parent) if self._path else str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "打开立创焊接辅助 HTML",
+            start,
+            "HTML (*.html *.htm);;所有文件 (*)",
+        )
+        if path:
+            self.open_path(path)
+
+    def open_path(self, path: str) -> None:
+        file = Path(path)
+        if not file.is_file():
+            QMessageBox.warning(self, "无法打开", f"文件不存在：\n{file}")
+            return
+        if file.suffix.lower() not in {".html", ".htm"}:
+            QMessageBox.warning(
+                self, "文件类型不对", "请选择嘉立创焊接辅助工具导出的 .html 文件。"
+            )
+            return
+        web = self._ensure_web()
+        if web is None:
+            return
+        self._path = str(file)
+        self._settings.setValue("html", self._path)
+        self._gen += 1
+        self._rows = []
+        self._solder_state.clear()
+        self._inject_fail = 0
+        self._3d_timer.stop()
+        self.summary.setText("正在读取 BOM…")
+        self.file_label.setText(
+            self.file_label.fontMetrics().elidedText(
+                file.name, Qt.ElideMiddle, self.file_label.maximumWidth() - 8
+            )
+        )
+        self.file_label.setToolTip(str(file))
+        self.reload_btn.setEnabled(True)
+        self.status.setText("正在加载立创焊接界面…")
+        self.stack.setCurrentWidget(web)
+        self._timer.start()
+        url = self._load_via_http(file)
+        if url is None:
+            QMessageBox.warning(self, "无法打开", "本地预览服务启动失败。")
+            return
+        self._load_page(url)
+
+    def _load_page(self, url: QUrl) -> None:
+        if self._using_web2:
+            self._web.load_url(url.toString())
+        else:
+            self._web.load(url)
+
+    def reload(self) -> None:
+        if self._web is not None and self._path:
+            self._gen += 1
+            self._rows = []
+            self._solder_state.clear()
+            self.summary.setText("正在读取 BOM…")
+            self.status.setText("正在重载…")
+            self._web.reload()
+            self._timer.start()
+            self._3d_timer.stop()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._loaded_once:
+            return
+        self._loaded_once = True
+        if self._last_path and Path(self._last_path).is_file():
+            QTimer.singleShot(0, lambda: self.open_path(self._last_path))
+
+    def _ensure_web(self) -> QWidget | None:
+        if self._web is not None:
+            return self._web
+        if QtWebView2Widget is not None:
+            web = self._ensure_web2()
+            if web is not None:
+                return web
+        return self._ensure_webengine()
+
+    def _ensure_web2(self) -> QWidget | None:
+        """默认视图：Edge 内核（WebView2）内嵌页面，3D 绘图走 GPU（WebGPU）。"""
+        if self._bridge is None:
+            self._bridge = WeldBridge(self)
+        try:
+            web = QtWebView2Widget(
+                parent=self,
+                js_apis={
+                    "locate": self._bridge.locate,
+                    "weldToggle": self._bridge.weldToggle,
+                },
+            )
+        except Exception:
+            return None
+        web.bridge.initialization_done.connect(self._web2_init_done)
+        web.bridge.domContentLoaded.connect(self._web2_loaded)
+        self._web = web
+        self._using_web2 = True
+        self.stack.addWidget(web)
+        return web
+
+    def _web2_init_done(self, ok: bool, _message: str) -> None:
+        if ok:
+            return
+        # WebView2 启动失败（多半没装 Edge WebView2 运行库），退到 Qt WebEngine
+        failed = self._web
+        self._web = None
+        self._using_web2 = False
+        if failed is not None:
+            self.stack.removeWidget(failed)
+        web = self._ensure_webengine()
+        if web is None or not self._path:
+            return
+        self.stack.setCurrentWidget(web)
+        QTimer.singleShot(0, lambda: self.open_path(self._path))
+
+    def _ensure_webengine(self) -> QWidget | None:
+        if QWebEngineView is None:
+            self.empty_hint.setText(NO_WEB_TEXT)
+            QMessageBox.warning(self, "缺少内嵌浏览器", NO_WEB_TEXT)
+            return None
+        self._web = QWebEngineView(self)
+        settings = self._web.settings()
+        settings.setAttribute(
+            QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True
+        )
+        settings.setAttribute(
+            QWebEngineSettings.WebAttribute.JavascriptEnabled, True
+        )
+        for attr_name in (
+            "WebGLEnabled",
+            "Accelerated2dCanvasEnabled",
+            "LocalContentCanAccessRemoteUrls",
+        ):
+            attr = getattr(QWebEngineSettings.WebAttribute, attr_name, None)
+            if attr is not None:
+                settings.setAttribute(attr, True)
+        if QWebChannel is not None:
+            self._channel = QWebChannel(self._web.page())
+            if self._bridge is None:
+                self._bridge = WeldBridge(self)
+            self._channel.registerObject("stockloc", self._bridge)
+            self._web.page().setWebChannel(self._channel)
+        self._web.loadFinished.connect(self._load_finished)
+        self.stack.addWidget(self._web)
+        return self._web
+
+    def _run_js(self, script: str, callback=None) -> None:
+        """在内嵌页里执行 JS；两种内核都把页面返回值交给 callback。"""
+        if self._web is None:
+            return
+        if self._using_web2:
+            wrapped = "return (" + script + "\n)"
+            if callback is None:
+                self._web.evaluate_js(wrapped)
+                return
+
+            def done(result: dict) -> None:
+                if isinstance(result, dict) and result.get("success"):
+                    callback(result.get("result"))
+                else:
+                    callback(None)
+
+            self._web.evaluate_js(wrapped, done)
+        elif callback is None:
+            self._web.page().runJavaScript(script)
+        else:
+            self._web.page().runJavaScript(script, callback)
+
+    def _web2_loaded(self) -> None:
+        self._run_js(CHANNEL_JS2)
+        self._view_loaded()
+
+    def _load_finished(self, ok: bool) -> None:
+        if not ok:
+            self.status.setText("焊接 HTML 加载失败；文件可能不完整。")
+            return
+        page = self._web.page() if self._web is not None else None
+        if page is not None:
+            if QWEBCHANNEL_JS:
+                page.runJavaScript(QWEBCHANNEL_JS)
+            page.runJavaScript(CHANNEL_JS)
+        self._view_loaded()
+
+    def _view_loaded(self) -> None:
+        self.status.setText("已打开，正在读取 BOM…")
+        QTimer.singleShot(800, self._scrape)
+        self._3d_tries = 0
+        self._3d_timer.start()
+
+    # ---------------- 抓取与注入 ----------------
+    def _scrape(self) -> None:
+        if self._web is None or not self._path or self._scraping:
+            return
+        self._scraping = True
+        gen = self._gen
+        self._run_js(SCRAPE_JS, lambda result: self._scrape_done(gen, result))
+
+    def _scrape_done(self, gen: int, result) -> None:
+        self._scraping = False
+        if gen != self._gen or not result:
+            return
+        try:
+            data = json.loads(result) if isinstance(result, str) else result
+        except (TypeError, ValueError):
+            self.status.setText("没有读懂焊接 HTML 里的 BOM。")
+            return
+        if not isinstance(data, dict):
+            return
+        rows = rows_from_scraped(data.get("tables") or [])
+        if not rows and isinstance(data.get("pcbdata"), dict):
+            rows = rows_from_pcbdata(data["pcbdata"])
+        if not rows:
+            if not self._rows:
+                self.status.setText(
+                    "没有读到 BOM 行；确认这是「焊接辅助工具 → 导出 → 离线 Html」的文件。"
+                )
+            return
+        self._rows = rows
+        self._match_rows()
+        self._update_summary()
+        self.status.setText(f"已读取 {len(rows)} 项 BOM")
+        self._inject()
+
+    def _match_rows(self) -> None:
+        if not self._index_loaded:
+            self._index = InventoryIndex.from_store(self.store)
+            self._index_loaded = True
+        for row in self._rows:
+            slots, note = self._index.match(row)
+            row.slots = slots
+            row.match_note = note
+
+    @staticmethod
+    def _row_token(row: WeldRow) -> str:
+        return "|".join(
+            (",".join(row.refs), row.value, row.model, row.footprint)
+        )
+
+    def _update_summary(self) -> None:
+        total = len(self._rows)
+        if not total:
+            self.summary.setText("还没有读取 BOM")
+            return
+        located = sum(1 for row in self._rows if row.slots)
+        text = f"BOM {total} 项 · 已定位 {located} 项"
+        if total > located:
+            text += f" · 未定位 {total - located} 项"
+        self.summary.setText(text)
+
+    def _inject(self) -> None:
+        if self._web is None:
+            return
+        entries = []
+        for row in self._rows:
+            first = row.slots[0] if row.slots else None
+            entries.append(
+                {
+                    "key": row.key,
+                    "token": self._row_token(row),
+                    "need": row.need,
+                    "refs": row.refs,
+                    "text": row.location_text,
+                    "tip": self._row_tip(row),
+                    "matched": bool(first),
+                    "box": first.box_id if first else 0,
+                    "row": first.row if first else 0,
+                    "col": first.col if first else 0,
+                    "slots": [
+                        {
+                            "text": f"{slot.label} · {slot.box}",
+                            "box": slot.box_id,
+                            "row": slot.row,
+                            "col": slot.col,
+                            "qty": slot.qty,
+                            "tip": self._row_tip(row, slot),
+                        }
+                        for slot in row.slots
+                    ],
+                }
+            )
+        js = INJECT_JS.replace(
+            "__ENTRIES__", json.dumps(entries, ensure_ascii=True)
+        )
+        self._run_js(js, self._inject_done)
+
+    def _inject_done(self, ok) -> None:
+        if ok:
+            self._inject_fail = 0
+            self.footer.setText(
+                "「元件位置」单独一列，放在「已焊接」勾选框旁；每个匹配库位都列出，"
+                "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。勾选已焊接会扣库存，取消恢复（库存可为负）。"
+                "由本程序注入，不改动立创 HTML 文件；重新加载后会自动加回。"
+                "3D 绘图默认走 GPU。"
+            )
+            return
+        self._inject_fail += 1
+        if self._inject_fail >= 3:
+            self.footer.setText(
+                "没有找到 BOM 表，元件位置列无法注入；"
+                "请确认打开的 HTML 里左侧有 BOM 列表。"
+            )
+
+    def toggle_soldered(self, token: str, checked: bool, qty: float) -> None:
+        row = next((r for r in self._rows if self._row_token(r) == token), None)
+        if row is None:
+            return
+        if checked:
+            if token in self._solder_state:
+                return
+            need = float(qty) if qty and qty > 0 else float(row.need)
+            if need <= 0:
+                self.status.setText("这一行没有用量，未扣库存")
+                return
+            allocations = self._allocate_soldered(row, need)
+            if not allocations:
+                self.status.setText("没有匹配库位，未扣库存")
+                return
+            changes = []
+            for box, r, c, original, amount in allocations:
+                current = 0.0 if original is None else float(original)
+                changes.append((box, r, c, current - amount))
+            self.store.set_slot_qtys(changes, action="焊接扣减")
+            self._solder_state[token] = allocations
+            self.status.setText(f"已扣库存 {fmt_qty(need)}")
+            self.stockChanged.emit()
+            return
+
+        allocations = self._solder_state.pop(token, None)
+        if not allocations:
+            return
+        self.store.set_slot_qtys(
+            [(box, r, c, original) for box, r, c, original, _amount in allocations],
+            action="焊接恢复",
+        )
+        self.status.setText(
+            "已恢复库存 "
+            f"{fmt_qty(sum(amount for _, _, _, _, amount in allocations))}"
+        )
+        self.stockChanged.emit()
+
+    @staticmethod
+    def _allocate_soldered(
+        row: WeldRow, need: float
+    ) -> list[tuple[int, int, int, float | None, float]]:
+        plan: list[tuple[int, int, int, float | None, float]] = []
+        remaining = float(need)
+        for slot in row.slots:
+            original = slot.qty
+            available = max(0.0, float(original or 0.0))
+            take = min(available, remaining)
+            if take > 0:
+                plan.append((slot.box_id, slot.row, slot.col, original, take))
+                remaining -= take
+            if remaining <= 1e-9:
+                break
+        if remaining > 1e-9 and row.slots:
+            first = row.slots[0]
+            plan.append(
+                (first.box_id, first.row, first.col, first.qty, remaining)
+            )
+
+        merged: dict[tuple[int, int, int], tuple[int, int, int, float | None, float]] = {}
+        for box, r, c, original, amount in plan:
+            key = (box, r, c)
+            if key in merged:
+                prev = merged[key]
+                merged[key] = (box, r, c, prev[3], prev[4] + amount)
+            else:
+                merged[key] = (box, r, c, original, amount)
+        return list(merged.values())
+
+    def refresh_stock(self) -> None:
+        if not self._rows:
+            self._index = InventoryIndex.from_store(self.store)
+            self._index_loaded = True
+            return
+        self._index_loaded = False
+        self._match_rows()
+        self._update_summary()
+        self._inject()
+
+    def _row_tip(self, row: WeldRow, slot=None) -> str:
+        lines = []
+        if slot is not None:
+            qty = f" ×{fmt_qty(slot.qty)}" if slot.qty is not None else " 数量未知"
+            lines.append(f"{slot.label} · {slot.box}{qty}")
+            if slot.name:
+                lines.append("名称：" + slot.name)
+            if slot.spec:
+                lines.append("封装：" + slot.spec)
+            if slot.voltage:
+                lines.append("耐压：" + slot.voltage)
+            if slot.lcsc:
+                lines.append("立创编号：" + slot.lcsc)
+            if slot.note:
+                lines.append("备注：" + slot.note)
+        lines.append("位号：" + (", ".join(row.refs) if row.refs else "—"))
+        lines.append("参数：" + (row.value or "—"))
+        if row.model:
+            lines.append("型号：" + row.model)
+        if row.footprint:
+            lines.append("封装（BOM）：" + row.footprint)
+        lines.append(f"需求：{row.need} 个")
+        if row.has_check:
+            lines.append("已焊：" + ("是" if row.checked else "否"))
+        if slot is not None:
+            if row.match_note:
+                lines.append(row.match_note)
+            return "\n".join(lines)
+        if row.slots:
+            lines.append("库位：")
+            for item in row.slots:
+                qty = f" ×{fmt_qty(item.qty)}" if item.qty is not None else " 数量未知"
+                details = " ".join(
+                    text for text in (item.pn, item.spec, item.voltage) if text
+                )
+                tail = f"（{details}）" if details else ""
+                lines.append(f"  {item.label} · {item.box}{qty}{tail}")
+            if row.stock_text:
+                lines.append("库存合计：" + row.stock_text)
+        else:
+            lines.append("库位：没有匹配到")
+        if row.match_note:
+            lines.append(row.match_note)
+        return "\n".join(lines)
