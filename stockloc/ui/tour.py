@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -149,20 +150,46 @@ class TourOverlay(QWidget):
         # 切页后布局可能刚算完，下一轮事件循环里再校正一次位置
         QTimer.singleShot(0, self._refresh)
 
+    def _ensure_owner(self) -> None:
+        """遮罩的 owner 必须始终是当前主窗口，否则它会浮不到主窗口之上。
+
+        主窗口的原生句柄会被重建（立创在线页创建 Qt WebEngine 视图时就发生），
+        这时遮罩的 transientParent 指向已销毁的旧窗口，平台层直接把它清空——
+        遮罩于是变成没人管的普通窗口，被主窗口整个盖住，卡片和按钮都点不到。
+        所以每次对齐/显示都补挂一次。
+        """
+        wh = self.windowHandle()
+        win_wh = self._win.windowHandle()
+        if wh is not None and win_wh is not None:
+            if wh.transientParent() is not win_wh:
+                wh.setTransientParent(win_wh)
+
     def _align(self) -> None:
         """贴合主窗口客户区并重算高亮/卡片位置。
 
         遮罩现在是顶层窗口，geometry 一律是屏幕全局坐标（主窗口客户区的全局矩形）。
         """
+        self._ensure_owner()
         self.setGeometry(self._win.geometry())
         self._update_spot()
         self._place_card()
 
     def _raise_and_focus(self) -> None:
         """置顶到主窗口之上并拿键盘焦点（Esc / 方向键才有效）。"""
+        self._ensure_owner()
         self.raise_()
         self.activateWindow()
         self.setFocus(Qt.OtherFocusReason)
+        # 顶层 Tool 窗口在 Windows 上常常抢不到前台，键盘会落到主窗口，
+        # 所以再挂一个应用级过滤器兜底（只在教程显示期间挂着，别拖慢平时操作）。
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+    def _detach_app_filter(self) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
 
     def _refresh(self) -> None:
         if not self.isVisible():
@@ -174,6 +201,7 @@ class TourOverlay(QWidget):
         """教程结束：隐藏遮罩，把键盘焦点还给主窗口。"""
         self._step = None
         self._hidden_by_minimize = False
+        self._detach_app_filter()
         self.hide()
         self._win.activateWindow()
 
@@ -182,6 +210,7 @@ class TourOverlay(QWidget):
         if self._win.isMinimized():
             if self.isVisible():
                 self._hidden_by_minimize = True
+                self._detach_app_filter()
                 self.hide()
             return
         if self._hidden_by_minimize:
@@ -192,6 +221,14 @@ class TourOverlay(QWidget):
                 self._raise_and_focus()
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.KeyPress and self.isVisible() and self._step is not None:
+            # 遮罩是独立顶层窗口，Windows 上 activateWindow() 不一定真把前台给它
+            # （点完「教程」后前台仍是主窗口），键盘就会落到主窗口里、Esc 和方向键
+            # 全失灵。所以在应用层兜一次键；前台是别的弹窗时不抢。
+            active = QApplication.activeWindow()
+            if active is None or active is self._win or active is self:
+                if self._handle_key(event):
+                    return True
         if obj is self._win:
             etype = event.type()
             if etype in (QEvent.Resize, QEvent.Move, QEvent.Show):
@@ -200,7 +237,28 @@ class TourOverlay(QWidget):
                     self._align()
             elif etype == QEvent.WindowStateChange:
                 self._sync_visibility()
+            elif etype == QEvent.WinIdChange:
+                # 主窗口原生句柄换新（WebEngine 建视图时会），等事件循环下一轮再挂 owner
+                QTimer.singleShot(0, self._on_win_id_change)
         return super().eventFilter(obj, event)
+
+    def _handle_key(self, event: QKeyEvent) -> bool:
+        """处理教程快捷键；返回 True 表示这个键已消化。"""
+        key = event.key()
+        if key == Qt.Key_Escape:
+            self._controller.skip()
+        elif key in (Qt.Key_Right, Qt.Key_Space, Qt.Key_Return):
+            self._controller.next()
+        elif key == Qt.Key_Left:
+            self._controller.prev()
+        else:
+            return False
+        return True
+
+    def _on_win_id_change(self) -> None:
+        if self.isVisible() and self._step is not None:
+            self._align()
+            self._raise_and_focus()
 
     def _update_spot(self) -> None:
         """把高亮框对准目标控件实际可见的部分：沿父链逐层裁切，
@@ -252,14 +310,18 @@ class TourOverlay(QWidget):
         hole = QPainterPath()
         hole.addRect(self.rect().x(), self.rect().y(),
                      self.rect().width(), self.rect().height())
+        spot = QPainterPath()
         if self._spot.isValid():
-            spot = QPainterPath()
             spot.addRoundedRect(self._spot.x() - 4, self._spot.y() - 4,
                                 self._spot.width() + 8, self._spot.height() + 8,
                                 8, 8)
             hole = hole.subtracted(spot)
         painter.fillPath(hole, QColor(12, 16, 24, 155))
         if self._spot.isValid():
+            # 高亮区要看得见下面的实时画面，但 alpha 不能留 0：Windows 把全透明像素
+            # 当成「点穿」，鼠标会落到下面的原生 WebView2 上，点高亮区就没反应了。
+            # alpha=1 肉眼看不出来，却保证点击仍然落在遮罩上。
+            painter.fillPath(spot, QColor(0, 0, 0, 1))
             painter.setPen(QPen(QColor("#4f8cff"), 2.5))
             painter.setBrush(Qt.NoBrush)
             painter.drawRoundedRect(self._spot.x() - 4, self._spot.y() - 4,
@@ -275,13 +337,7 @@ class TourOverlay(QWidget):
             self._controller.next()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
-        if event.key() == Qt.Key_Escape:
-            self._controller.skip()
-        elif event.key() in (Qt.Key_Right, Qt.Key_Space, Qt.Key_Return):
-            self._controller.next()
-        elif event.key() == Qt.Key_Left:
-            self._controller.prev()
-        else:
+        if not self._handle_key(event):
             super().keyPressEvent(event)
 
 

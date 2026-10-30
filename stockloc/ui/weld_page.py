@@ -193,6 +193,35 @@ INJECT_JS = r"""
       })();
     };
   }
+  function bindPick(pick, token, slot) {
+    // 勾选框只负责选库位；双击和点击都不冒泡去触发定位/缩略图
+    pick.onclick = function (event) { event.stopPropagation(); };
+    pick.ondblclick = function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    pick.onchange = function () {
+      var checked = !!pick.checked;
+      var tr = pick.closest ? pick.closest("tr") : null;
+      var cell = pick.parentNode ? pick.parentNode.parentNode : null;
+      if (checked && cell) {
+        // 同一行只留一个勾选，避免同一行重复扣库存
+        var others = cell.querySelectorAll("input.stockloc-pick");
+        for (var i = 0; i < others.length; i++) {
+          if (others[i] !== pick) others[i].checked = false;
+        }
+      }
+      var qty = parseFloat(tr ? (tr.getAttribute("data-stockloc-qty") || "0") : "0");
+      if (!(qty > 0) && tr) {
+        qty = parseFloat(tr.getAttribute("data-stockloc-need") || "0");
+      }
+      var api = null;
+      try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
+      if (api && api.weldPick) {
+        api.weldPick(token, slot.box, slot.row, slot.col, checked, qty > 0 ? qty : 0);
+      }
+    };
+  }
   function slotThumb(slot, tip) {
     return function () {
       return {
@@ -305,30 +334,6 @@ INJECT_JS = r"""
     try { doc = w.document; } catch (e) { continue; }
     var nativeBody = doc.getElementById("founded");
     if (nativeBody) {
-      if (!nativeBody.getAttribute("data-stockloc-events")) {
-        nativeBody.setAttribute("data-stockloc-events", "1");
-        var onToggle = function (event) {
-          var cb = event.target;
-          if (!cb || !cb.matches || !cb.matches('input[type="checkbox"]')) return;
-          var tr = cb.closest ? cb.closest("tr") : null;
-          if (!tr) return;
-          var token = tr.getAttribute("data-stockloc-token") || "";
-          if (!token) return;
-          var qty = parseFloat(tr.getAttribute("data-stockloc-qty") || "0");
-          var need = parseFloat(tr.getAttribute("data-stockloc-need") || "0");
-          if (!(qty > 0)) qty = need;
-          setTimeout(function () {
-            var current = tr.querySelector('input[type="checkbox"]') || cb;
-            var api = null;
-            try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
-            if (api && api.weldToggle) {
-              api.weldToggle(token, !!current.checked, qty > 0 ? qty : 0);
-            }
-          }, 30);
-        };
-        nativeBody.addEventListener("click", onToggle);
-        nativeBody.addEventListener("change", onToggle);
-      }
       if (!doc.getElementById("stockloc-native-style")) {
         var nstyle = doc.createElement("style");
         nstyle.id = "stockloc-native-style";
@@ -348,10 +353,19 @@ INJECT_JS = r"""
           "overflow:hidden!important;text-overflow:clip!important;white-space:normal!important;" +
           "vertical-align:top;padding:3px 4px!important;font-size:10px;}" +
           ".stockloc-loc-list{max-height:120px;overflow-y:auto;overflow-x:hidden;}" +
-          ".stockloc-loc-item{display:block;max-width:100%;white-space:normal;" +
-          "overflow-wrap:anywhere;word-break:break-word;line-height:1.35;" +
+          ".stockloc-loc-item{display:flex;align-items:flex-start;gap:4px;max-width:100%;" +
+          "white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.35;" +
           "font-size:10px;font-weight:600;}" +
           ".stockloc-loc-item:hover{text-decoration:underline;}" +
+          ".stockloc-loc-text{flex:1 1 auto;min-width:0;overflow-wrap:anywhere;word-break:break-word;}" +
+          "input.stockloc-pick{flex:0 0 auto;appearance:none;-webkit-appearance:none;box-sizing:border-box;" +
+          "width:11px;height:11px;margin:1px 0 0 0;padding:0;border:1px solid #939db0;" +
+          "border-radius:2px;background:#fff;cursor:pointer;position:relative;}" +
+          "input.stockloc-pick:hover{border-color:#2f6fed;}" +
+          "input.stockloc-pick:checked{background:#00b84f;border-color:#00b84f;}" +
+          "input.stockloc-pick:checked::after{content:'';position:absolute;left:2.5px;top:0.5px;" +
+          "width:3px;height:6px;border:solid #fff;border-width:0 1.5px 1.5px 0;" +
+          "transform:rotate(45deg);}" +
           "span.stockloc-qty{display:block;max-width:100%;margin-top:2px;font-size:9px;line-height:1.2;" +
           "color:#7a8497;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}" +
           "td.stockloc-loc{font-weight:600;}";
@@ -461,6 +475,9 @@ INJECT_JS = r"""
         }
 
         var slots = (ninfo && ninfo.slots) ? ninfo.slots : [];
+        var picked = (ninfo && ninfo.picked && ninfo.picked.length === 3)
+          ? ninfo.picked : null;
+        var pickSig = picked ? picked.join(",") : "";
         var slotSig = "";
         for (var ssi = 0; ssi < slots.length; ssi++) {
           slotSig += (ssi ? "\u001f" : "") + (slots[ssi].text || "") +
@@ -468,7 +485,7 @@ INJECT_JS = r"""
             "|" + (slots[ssi].col || 0);
         }
         var locSig = slotSig + "\u001e" + (qtyMatch ? qtyMatch[1] : "") + "\u001e" +
-          (ninfo && ninfo.matched ? "1" : "0");
+          (ninfo && ninfo.matched ? "1" : "0") + "\u001e" + pickSig;
         if (locCell.getAttribute("data-stockloc-sig") !== locSig) {
           var previousList = locCell.querySelector(".stockloc-loc-list");
           var previousScroll = previousList ? previousList.scrollTop : 0;
@@ -478,15 +495,29 @@ INJECT_JS = r"""
           list.className = "stockloc-loc-list";
           if (slots.length) {
             for (var si = 0; si < slots.length; si++) {
+              var slot = slots[si];
               var item = doc.createElement("span");
               item.className = "stockloc-loc-item";
-              item.textContent = slots[si].text;
-              item.style.color = ninfo.matched ? "#2f6fed" : "#c62828";
-              item.style.cursor = ninfo.matched ? "pointer" : "default";
               if (ninfo.matched) {
-                bindLocate(item, slots[si]);
-                bindThumb(item, doc, slotThumb(slots[si], slots[si].tip), true);
+                var pick = doc.createElement("input");
+                pick.type = "checkbox";
+                pick.className = "stockloc-pick";
+                pick.checked = !!picked && picked[0] === slot.box &&
+                  picked[1] === slot.row && picked[2] === slot.col;
+                pick.title = "勾选就从这个库位扣这一行的用量，取消恢复";
+                bindPick(pick, rowToken, slot);
+                item.appendChild(pick);
               }
+              var itemText = doc.createElement("span");
+              itemText.className = "stockloc-loc-text";
+              itemText.textContent = slot.text;
+              itemText.style.color = ninfo.matched ? "#2f6fed" : "#c62828";
+              itemText.style.cursor = ninfo.matched ? "pointer" : "default";
+              if (ninfo.matched) {
+                bindLocate(itemText, slot);
+                bindThumb(itemText, doc, slotThumb(slot, slot.tip), true);
+              }
+              item.appendChild(itemText);
               list.appendChild(item);
             }
             ntr.title = "";
@@ -629,8 +660,8 @@ CHANNEL_JS2 = r"""
     locate: function (box, row, col) {
       window.qtwebview2.api.locate(box, row, col);
     },
-    weldToggle: function (token, checked, qty) {
-      window.qtwebview2.api.weldToggle(token, checked, qty);
+    weldPick: function (token, box, row, col, checked, qty) {
+      window.qtwebview2.api.weldPick(token, box, row, col, checked, qty);
     }
   };
   return true;
@@ -733,9 +764,13 @@ class WeldBridge(QObject):
     def locate(self, box_id: int, row: int, col: int) -> None:
         self.page.locateRequested.emit(int(box_id), int(row), int(col))
 
-    @Slot(str, bool, float)
-    def weldToggle(self, token: str, checked: bool, qty: float) -> None:
-        self.page.toggle_soldered(token, bool(checked), float(qty))
+    @Slot(str, int, int, int, bool, float)
+    def weldPick(
+        self, token: str, box_id: int, row: int, col: int, checked: bool, qty: float
+    ) -> None:
+        self.page.set_slot_pick(
+            token, int(box_id), int(row), int(col), bool(checked), float(qty)
+        )
 
 
 class WeldPage(QWidget):
@@ -750,7 +785,7 @@ class WeldPage(QWidget):
         self._index = InventoryIndex([])
         self._index_loaded = False
         self._solder_state: dict[
-            str, list[tuple[int, int, int, float | None, float]]
+            tuple[str, int, int, int], tuple[float | None, float]
         ] = {}
         self._web: QWidget | None = None
         self._using_web2 = False
@@ -806,7 +841,9 @@ class WeldPage(QWidget):
 
         self.footer = QLabel(
             "「元件位置」单独一列，放在「已焊接」勾选框旁；每个匹配库位都列出，"
-            "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。勾选已焊接会扣库存，取消恢复（库存可为负）。"
+            "勾选库位前面的方框就从该库位扣这一行的用量，取消勾选恢复（库存可为负），同一行只认一个库位。"
+            "立创原生的「已焊接」勾选只影响页面显示，不改库存。"
+            "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。"
             "由本程序注入，不改动立创 HTML 文件；重新加载后会自动加回。"
             "3D 绘图默认走 GPU。"
         )
@@ -1014,7 +1051,7 @@ class WeldPage(QWidget):
                 parent=self,
                 js_apis={
                     "locate": self._bridge.locate,
-                    "weldToggle": self._bridge.weldToggle,
+                    "weldPick": self._bridge.weldPick,
                 },
             )
         except Exception:
@@ -1180,16 +1217,23 @@ class WeldPage(QWidget):
             return
         entries = []
         for row in self._rows:
+            token = self._row_token(row)
             first = row.slots[0] if row.slots else None
+            picked = [
+                [key[1], key[2], key[3]]
+                for key in self._solder_state
+                if key[0] == token
+            ]
             entries.append(
                 {
                     "key": row.key,
-                    "token": self._row_token(row),
+                    "token": token,
                     "need": row.need,
                     "refs": row.refs,
                     "text": row.location_text,
                     "tip": self._row_tip(row),
                     "matched": bool(first),
+                    "picked": picked[0] if picked else [],
                     "box": first.box_id if first else 0,
                     "row": first.row if first else 0,
                     "col": first.col if first else 0,
@@ -1216,7 +1260,9 @@ class WeldPage(QWidget):
             self._inject_fail = 0
             self.footer.setText(
                 "「元件位置」单独一列，放在「已焊接」勾选框旁；每个匹配库位都列出，"
-                "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。勾选已焊接会扣库存，取消恢复（库存可为负）。"
+                "勾选库位前面的方框就从该库位扣这一行的用量，取消勾选恢复（库存可为负），同一行只认一个库位。"
+                "立创原生的「已焊接」勾选只影响页面显示，不改库存。"
+                "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。"
                 "由本程序注入，不改动立创 HTML 文件；重新加载后会自动加回。"
                 "3D 绘图默认走 GPU。"
             )
@@ -1228,74 +1274,87 @@ class WeldPage(QWidget):
                 "请确认打开的 HTML 里左侧有 BOM 列表。"
             )
 
-    def toggle_soldered(self, token: str, checked: bool, qty: float) -> None:
-        row = next((r for r in self._rows if self._row_token(r) == token), None)
-        if row is None:
+    def set_slot_pick(
+        self,
+        token: str,
+        box_id: int,
+        row: int,
+        col: int,
+        checked: bool,
+        qty: float = 0.0,
+    ) -> None:
+        """勾选「元件位置」里某个库位：这一行的用量从这个库位扣；取消勾选精确恢复。"""
+        row_obj = next((r for r in self._rows if self._row_token(r) == token), None)
+        if row_obj is None:
             return
+        key = (token, int(box_id), int(row), int(col))
         if checked:
-            if token in self._solder_state:
+            if key in self._solder_state:
                 return
-            need = float(qty) if qty and qty > 0 else float(row.need)
+            slot = self._find_slot(row_obj, box_id, row, col)
+            if slot is None:
+                self.status.setText("这个库位不在这行里，未扣库存")
+                return
+            need = float(qty) if qty and qty > 0 else float(row_obj.need)
             if need <= 0:
                 self.status.setText("这一行没有用量，未扣库存")
                 return
-            allocations = self._allocate_soldered(row, need)
-            if not allocations:
-                self.status.setText("没有匹配库位，未扣库存")
+            state = self.store.slot_state(box_id, row, col)
+            if state is None:
+                self.status.setText("这个库位已经空了，未扣库存")
                 return
-            changes = []
-            for box, r, c, original, amount in allocations:
-                current = 0.0 if original is None else float(original)
-                changes.append((box, r, c, current - amount))
-            self.store.set_slot_qtys(changes, action="焊接扣减")
-            self._solder_state[token] = allocations
-            self.status.setText(f"已扣库存 {fmt_qty(need)}")
+            original = state["qty"]
+            # 同一行单选：先把这一行之前勾选的库位恢复，再扣这个库位
+            restored = sum(
+                self._restore_soldered(other)
+                for other in [k for k in self._solder_state if k[0] == token]
+            )
+            current = 0.0 if original is None else float(original)
+            self.store.set_slot_qtys(
+                [(box_id, row, col, current - need)], action="焊接扣减"
+            )
+            self._solder_state[key] = (original, need)
+            self.status.setText(
+                f"已从 {self._slot_text(row_obj, box_id, row, col)} 扣库存 "
+                f"{fmt_qty(need)}"
+                + (f"（并恢复 {fmt_qty(restored)}）" if restored else "")
+            )
             self.stockChanged.emit()
             return
 
-        allocations = self._solder_state.pop(token, None)
-        if not allocations:
+        amount = self._restore_soldered(key)
+        if not amount:
             return
-        self.store.set_slot_qtys(
-            [(box, r, c, original) for box, r, c, original, _amount in allocations],
-            action="焊接恢复",
-        )
         self.status.setText(
-            "已恢复库存 "
-            f"{fmt_qty(sum(amount for _, _, _, _, amount in allocations))}"
+            f"已恢复 {self._slot_text(row_obj, box_id, row, col)} 库存 "
+            f"{fmt_qty(amount)}"
         )
         self.stockChanged.emit()
 
-    @staticmethod
-    def _allocate_soldered(
-        row: WeldRow, need: float
-    ) -> list[tuple[int, int, int, float | None, float]]:
-        plan: list[tuple[int, int, int, float | None, float]] = []
-        remaining = float(need)
-        for slot in row.slots:
-            original = slot.qty
-            available = max(0.0, float(original or 0.0))
-            take = min(available, remaining)
-            if take > 0:
-                plan.append((slot.box_id, slot.row, slot.col, original, take))
-                remaining -= take
-            if remaining <= 1e-9:
-                break
-        if remaining > 1e-9 and row.slots:
-            first = row.slots[0]
-            plan.append(
-                (first.box_id, first.row, first.col, first.qty, remaining)
-            )
+    def _restore_soldered(self, key: tuple[str, int, int, int]) -> float:
+        """把某一笔扣减按记录的原数量写回；没有记录返回 0。"""
+        saved = self._solder_state.pop(key, None)
+        if saved is None:
+            return 0.0
+        original, amount = saved
+        self.store.set_slot_qtys(
+            [(key[1], key[2], key[3], original)], action="焊接恢复"
+        )
+        return float(amount)
 
-        merged: dict[tuple[int, int, int], tuple[int, int, int, float | None, float]] = {}
-        for box, r, c, original, amount in plan:
-            key = (box, r, c)
-            if key in merged:
-                prev = merged[key]
-                merged[key] = (box, r, c, prev[3], prev[4] + amount)
-            else:
-                merged[key] = (box, r, c, original, amount)
-        return list(merged.values())
+    @staticmethod
+    def _find_slot(row: WeldRow, box_id: int, r: int, c: int):
+        for slot in row.slots:
+            if slot.box_id == box_id and slot.row == r and slot.col == c:
+                return slot
+        return None
+
+    @classmethod
+    def _slot_text(cls, row: WeldRow, box_id: int, r: int, c: int) -> str:
+        slot = cls._find_slot(row, box_id, r, c)
+        if slot is not None:
+            return f"{slot.label} · {slot.box}"
+        return f"{box_id}:{r},{c}"
 
     def refresh_stock(self) -> None:
         if not self._rows:
@@ -1329,8 +1388,9 @@ class WeldPage(QWidget):
         if row.footprint:
             lines.append("封装（BOM）：" + row.footprint)
         lines.append(f"需求：{row.need} 个")
+        lines.append("勾选库位前的方框：从该库位扣这一行的用量，取消恢复")
         if row.has_check:
-            lines.append("已焊：" + ("是" if row.checked else "否"))
+            lines.append("已焊（立创原生，不改库存）：" + ("是" if row.checked else "否"))
         if slot is not None:
             if row.match_note:
                 lines.append(row.match_note)
