@@ -17,6 +17,7 @@ from .ops import (
     MISSING,
     SLOT_FIELDS,
     OpChange,
+    encode_key,
     same_value,
     stock_key,
 )
@@ -1228,3 +1229,98 @@ class Store(OplogMixin):
         )
         parts = int(self.conn.execute("SELECT COUNT(*) FROM parts").fetchone()[0])
         return {"boxes": boxes, "filled": filled, "parts": parts}
+
+    # ---------------- 手机只读查询（阶段 2） ----------------
+    # 全是 SELECT：给移动端的增量/版本号用，不写任何表，也不改 ops 语义。
+    def db_info(self) -> dict:
+        """库的元信息：schema 版本、本机设备 id、库 uuid。"""
+        return {
+            "schema": int(self._meta_get("schema_version") or 1),
+            "device": self.device.device,
+            "db_uuid": str(getattr(self, "_db_uuid", "")),
+        }
+
+    def clock_watermark(self) -> str:
+        """同步水位 = op_clock 里的最大 HLC（每键只留最大值，水位天然单调）。"""
+        row = self.conn.execute("SELECT MAX(hlc) FROM op_clock").fetchone()
+        return str(row[0]) if row is not None and row[0] else ""
+
+    def clock_oldest(self) -> str:
+        """库里最早的一条时钟记录；游标比它旧说明这份库已经换过。"""
+        row = self.conn.execute("SELECT MIN(hlc) FROM op_clock").fetchone()
+        return str(row[0]) if row is not None and row[0] else ""
+
+    def clock_since(self, since: str, limit: int) -> tuple[list[dict], bool]:
+        """op_clock 里 hlc 严格大于 since 的行，升序；多取一条判断有没有下一页。"""
+        limit = max(1, int(limit))
+        rows = self.conn.execute(
+            "SELECT tbl, key_json, field, hlc FROM op_clock WHERE hlc > ?"
+            " ORDER BY hlc, tbl, key_json, field LIMIT ?",
+            (since or "", limit + 1),
+        ).fetchall()
+        return [dict(row) for row in rows[:limit]], len(rows) > limit
+
+    def clock_fields(self, tbl: str, key: dict) -> dict[str, str]:
+        """某个键的逐字段最新 HLC；field 为 '*' 时是整行墓碑。"""
+        rows = self.conn.execute(
+            "SELECT field, hlc FROM op_clock WHERE tbl=? AND key_json=?",
+            (tbl, encode_key(key)),
+        ).fetchall()
+        return {row["field"]: row["hlc"] for row in rows}
+
+    def box_rev(self, uid: str) -> str:
+        """盒子的状态版本：盒子自身与它所有格位在 op_clock 里的最大 hlc。"""
+        row = self.conn.execute(
+            "SELECT MAX(hlc) FROM op_clock"
+            " WHERE (tbl='boxes' AND key_json LIKE ?)"
+            "    OR (tbl='slots' AND key_json LIKE ?)",
+            (f'{{"uid":"{uid}"%', f'{{"box":"{uid}",%'),
+        ).fetchone()
+        return str(row[0]) if row is not None and row[0] else ""
+
+    def box_revs(self) -> dict[str, str]:
+        """一次扫 op_clock 算所有盒子的 box_rev（列表页用；单个盒子用 box_rev）。"""
+        result: dict[str, str] = {}
+        rows = self.conn.execute(
+            "SELECT tbl, key_json, hlc FROM op_clock WHERE tbl IN ('boxes','slots')"
+        ).fetchall()
+        for row in rows:
+            try:
+                key = json.loads(row["key_json"])
+            except ValueError:
+                continue
+            if not isinstance(key, dict):
+                continue
+            uid = key.get("uid") if row["tbl"] == "boxes" else key.get("box")
+            if not isinstance(uid, str) or not uid:
+                continue
+            if row["hlc"] > result.get(uid, ""):
+                result[uid] = row["hlc"]
+        return result
+
+    def slot_keys(self, box_uid: str) -> list[tuple[int, int]]:
+        """这个盒子在 op_clock 里出现过的格位；盒子被删后靠它补墓碑格位。"""
+        rows = self.conn.execute(
+            "SELECT DISTINCT key_json FROM op_clock"
+            " WHERE tbl='slots' AND key_json LIKE ?",
+            (f'{{"box":"{box_uid}",%',),
+        ).fetchall()
+        cells: set[tuple[int, int]] = set()
+        for row in rows:
+            try:
+                key = json.loads(row["key_json"])
+                cells.add((int(key["row"]), int(key["col"])))
+            except (ValueError, KeyError, TypeError):
+                continue
+        return sorted(cells)
+
+    def ops_since(self, since: str, limit: int) -> tuple[list[dict], bool]:
+        """ops 原始日志，hlc 严格大于 since，按 (hlc, op_id) 升序。"""
+        limit = max(1, int(limit))
+        rows = self.conn.execute(
+            "SELECT op_id, device, seq, hlc, ts_utc, batch, action, tbl, key_json,"
+            " field, kind, old_json, new_json, schema_v"
+            " FROM ops WHERE hlc > ? ORDER BY hlc, op_id LIMIT ?",
+            (since or "", limit + 1),
+        ).fetchall()
+        return [dict(row) for row in rows[:limit]], len(rows) > limit

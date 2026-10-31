@@ -1,9 +1,10 @@
 """手机访问服务的生命周期与线程桥。
 
+- 明文 HTTP 是主路径（契约 §1.1）；TLS 是可选能力，`tls=False` 时不生成证书。
 - 证书在 <数据目录>/tls/，token 在 <数据目录>/mobile_tokens.json。
 - 读：HTTP 线程用独立的只读 Store 连接（WAL + 一把锁），构造在主线程完成。
 - 写：HTTP 线程只往 queue.Queue 里投递意图，由 Qt 主线程的 QTimer 取出执行；
-  阶段 1 没有写接口，handler 留空，但通道先搭好，避免以后有人顺手在 handler 里碰 Store。
+  阶段 2 没有写接口，handler 留空，但通道先搭好，避免以后有人顺手在 handler 里碰 Store。
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import queue
 import sqlite3
 import threading
 from concurrent.futures import Future, TimeoutError as FutureTimeout
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -20,14 +22,23 @@ from typing import Any, Callable
 from PySide6.QtCore import QCoreApplication, QSettings, QTimer
 
 from ..store import Store
+from .api_read import ReadApi
 from .auth import AuthStore
-from .certs import DEFAULT_HOST, CertInfo, ensure_cert, normalize_host
+from .certs import (
+    DEFAULT_HOST,
+    CertInfo,
+    ensure_cert,
+    lan_ipv4_addresses,
+    local_names,
+    normalize_host,
+)
 from .discovery import Discovery
 from .server import APP_NAME, API_VERSION, MobileServer
 
 log = logging.getLogger("stockloc.mobile")
 
-DEFAULT_PORT = 8761
+DEFAULT_PORT = 8761  # HTTPS（可选）
+DEFAULT_PLAIN_PORT = 8760  # 明文 HTTP（主路径）
 PORT_TRIES = 10
 WRITE_QUEUE_SIZE = 64
 
@@ -77,6 +88,18 @@ _READ_METHODS = frozenset(
         "bom_children",
         "stats",
         "stock_log",
+        # 阶段 2：格位详情与增量同步要的只读查询（都在 store.py 里，纯 SELECT）
+        "slot_state",
+        "photo_path",
+        "db_info",
+        "clock_watermark",
+        "clock_oldest",
+        "clock_since",
+        "clock_fields",
+        "box_rev",
+        "box_revs",
+        "slot_keys",
+        "ops_since",
     }
 )
 
@@ -85,7 +108,8 @@ class ReadStore:
     """HTTP 线程专用的只读连接：单锁串行，只暴露白名单里的读方法。"""
 
     def __init__(self, path: str | Path):
-        self._lock = threading.Lock()
+        # RLock：只读事务里会再次调用白名单方法，锁必须可重入。
+        self._lock = threading.RLock()
         self._store = Store(path, check_same_thread=False)
         try:
             mode = self._store.conn.execute("PRAGMA journal_mode=WAL").fetchone()
@@ -104,6 +128,26 @@ class ReadStore:
 
         return call
 
+    @contextmanager
+    def transaction(self):
+        """只读事务：全量快照要「盒子、格位、料号」取同一时刻（契约 §4.4）。
+
+        写连接走 WAL，读事务不会挡住它；这里只保证自己不读到半截状态。
+        """
+        with self._lock:
+            conn = self._store.conn
+            started = not conn.in_transaction
+            if started:
+                conn.execute("BEGIN")
+            try:
+                yield
+            finally:
+                if started:
+                    try:
+                        conn.rollback()  # 只读事务，回滚就是结束
+                    except sqlite3.Error:
+                        pass
+
     def close(self) -> None:
         with self._lock:
             try:
@@ -120,23 +164,30 @@ class MobileApp:
         store: Store,
         *,
         root: str | Path | None = None,
-        port: int = DEFAULT_PORT,
+        port: int | None = None,
         auth: AuthStore | None = None,
         host: str | None = None,
+        tls: bool = True,
     ):
         self.store = store
         self.root = Path(root) if root else Path(store.path).parent
         self.auth = auth or AuthStore(self.root / "mobile_tokens.json")
         self.app_name = APP_NAME
         self.api_version = API_VERSION
-        self._requested_port = int(port)
-        self._port = int(port)
+        # TLS 是可选能力：默认仍按面板现有文案走 HTTPS；tls=False 时只监听明文 HTTP
+        # （Flutter 客户端走这条，见契约 §1.1）。
+        self._tls = bool(tls)
+        self._requested_port = int(
+            (DEFAULT_PORT if self._tls else DEFAULT_PLAIN_PORT) if port is None else port
+        )
+        self._port = self._requested_port
         # 域名来自面板的 QSettings("stockloc","mobile") host，显式传入优先（测试用）。
         self._host = normalize_host(_configured_host() if host is None else host)
         self._discovery = Discovery(self._host)
         self._cert: CertInfo | None = None
         self._server: MobileServer | None = None
         self._read: ReadStore | None = None
+        self.api = ReadApi(self)
         self._queue: queue.Queue[WriteIntent] = queue.Queue(WRITE_QUEUE_SIZE)
         self._qtimer: QTimer | None = None
 
@@ -148,6 +199,20 @@ class MobileApp:
     @property
     def port(self) -> int:
         return self._server.actual_port if self._server is not None else self._port
+
+    @property
+    def tls(self) -> bool:
+        return self._tls
+
+    @property
+    def writes_enabled(self) -> bool:
+        """阶段 2 没有写接口；阶段 3 接上 api_write 后这里改成 True。"""
+        return False
+
+    @property
+    def ocr_enabled(self) -> bool:
+        """识图在阶段 4；未接上时客户端应直接隐藏入口（契约 §3.2）。"""
+        return False
 
     @property
     def host(self) -> str:
@@ -191,9 +256,11 @@ class MobileApp:
 
     @property
     def allowed_hosts(self) -> frozenset[str]:
-        if self._cert is None:
-            return frozenset({"localhost", "127.0.0.1", self._host})
-        return self._cert.allowed_hosts | {self._host}
+        if self._cert is not None:
+            return self._cert.allowed_hosts | {self._host}
+        # 明文模式没有证书的 SAN 可借，按同一份名字表算（域名 + 本机主机名 + 本机 IPv4）。
+        dns, ips = local_names(self._host)
+        return frozenset(dns | ips | {"localhost", "127.0.0.1", self._host})
 
     @property
     def read_store(self) -> ReadStore | None:
@@ -203,7 +270,9 @@ class MobileApp:
         if self.running:
             return self.port
         try:
-            self._cert = ensure_cert(self.root / "tls", host=self._host)
+            self._cert = (
+                ensure_cert(self.root / "tls", host=self._host) if self._tls else None
+            )
             self._read = ReadStore(self.store.path)
 
             last_error: OSError | None = None
@@ -219,8 +288,8 @@ class MobileApp:
                 attempt = MobileServer(
                     self,
                     port=candidate,
-                    cert=self._cert.cert,
-                    key=self._cert.key,
+                    cert=self._cert.cert if self._cert is not None else None,
+                    key=self._cert.key if self._cert is not None else None,
                 )
                 try:
                     # 先把 backend 接上，监听线程启动后的第一个请求就能看到 running=True。
@@ -303,25 +372,32 @@ class MobileApp:
 
     # ---------------- 地址 ----------------
     @property
+    def _scheme(self) -> str:
+        return "https" if self._tls else "http"
+
+    @property
     def primary_url(self) -> str:
         """面板的主地址：域名优先，手机不用记 IP。服务没开时返回空串。"""
         if not self.running:
             return ""
-        return f"https://{self._host}:{self.port}"
+        return f"{self._scheme}://{self._host}:{self.port}"
 
     def addresses(self) -> list[str]:
         """备用地址：按 IP 直连，给不解析 .local 的安卓用。"""
         if not self.running:
             return []
         result: list[str] = []
-        if self._cert is not None:
-            for ip in self._cert.ips:
-                if not ip.startswith("127."):
-                    result.append(f"https://{ip}:{self.port}")
-        result.append(f"https://127.0.0.1:{self.port}")
+        ips = self._cert.ips if self._cert is not None else tuple(lan_ipv4_addresses())
+        for ip in ips:
+            if not ip.startswith("127."):
+                result.append(f"{self._scheme}://{ip}:{self.port}")
+        result.append(f"{self._scheme}://127.0.0.1:{self.port}")
         return result
 
     def cert_download_url(self) -> str:
+        """只有启用 TLS 才有证书可下载；明文模式返回空串。"""
+        if not self._tls:
+            return ""
         base = self.primary_url
         if not base:
             return ""

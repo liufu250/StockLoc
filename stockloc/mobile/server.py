@@ -3,7 +3,8 @@
 只用标准库 ThreadingHTTPServer + ssl，和 weld_page 的本机缩略图服务同一路子。
 规则：
 - 绑 0.0.0.0，但来源必须是回环 / 私有网段，Host 必须在本机白名单里（防 DNS rebinding）。
-- 除 /api/ping、/api/pair、/ 和证书下载外都要求 Authorization: Bearer。
+- 没给证书就监听明文 HTTP（默认主路径）；给了证书才 wrap TLS（可选）。
+- 除 /api/health（别名 /api/ping）、/api/pair、/ 和证书下载外都要求 Authorization: Bearer。
 - 写方法（POST/PUT/DELETE/PATCH，/api/pair 除外）必须带 X-StockLoc-Write: 1。
 - 永远不返回 Access-Control-Allow-*；OPTIONS 一律 405。
 """
@@ -13,22 +14,50 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import re
 import socketserver
 import ssl
 import threading
-from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import __version__
+from . import API_VERSION, APP_NAME
+from .api_read import ApiError, ReadApi
+from . import snapshot as snapshot_api
 
 log = logging.getLogger("stockloc.mobile")
 
-APP_NAME = "库位管家 StockLoc"
-API_VERSION = 1
 MAX_JSON_BODY = 16 * 1024
 WRITE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
+
+# 路由表：(方法, 路径正则, 是否需要 token, handler 后缀)。
+# 顺序有意义：/api/boxes 必须在 /api/boxes/{uid} 前面，带子路径的排在 uid 之前。
+_ROUTES: tuple[tuple[str, re.Pattern[str], bool, str], ...] = (
+    ("GET", re.compile(r"^/api/health$"), False, "health"),
+    ("GET", re.compile(r"^/api/ping$"), False, "health"),
+    ("POST", re.compile(r"^/api/pair$"), False, "pair"),
+    ("GET", re.compile(r"^/api/me$"), True, "me"),
+    ("GET", re.compile(r"^/api/meta$"), True, "meta"),
+    ("GET", re.compile(r"^/api/inventory/search$"), True, "search"),
+    ("GET", re.compile(r"^/api/boxes$"), True, "boxes"),
+    ("GET", re.compile(r"^/api/boxes/(?P<uid>[^/]+)/grid$"), True, "grid"),
+    ("GET", re.compile(r"^/api/boxes/(?P<uid>[^/]+)/thumb\.png$"), True, "thumb"),
+    ("GET", re.compile(r"^/api/boxes/(?P<uid>[^/]+)/photo$"), True, "photo"),
+    ("GET", re.compile(r"^/api/boxes/(?P<uid>[^/]+)$"), True, "box_detail"),
+    (
+        "GET",
+        re.compile(r"^/api/slots/(?P<uid>[^/]+)/(?P<row>[^/]+)/(?P<col>[^/]+)$"),
+        True,
+        "slot",
+    ),
+    ("GET", re.compile(r"^/api/bom/rows$"), True, "bom_rows"),
+    ("GET", re.compile(r"^/api/pending$"), True, "pending"),
+    ("GET", re.compile(r"^/api/changes$"), True, "changes"),
+    ("GET", re.compile(r"^/api/ops$"), True, "ops"),
+    ("GET", re.compile(r"^/api/snapshot$"), True, "snapshot"),
+)
 
 
 class _ThreadingHTTPServer(ThreadingHTTPServer):
@@ -78,23 +107,26 @@ class MobileServer:
     def start(self) -> int:
         if self._httpd is not None:
             return self.actual_port
-        if not self.cert or not self.key:
-            raise RuntimeError("没有证书，无法启动 HTTPS 服务")
         httpd = _ThreadingHTTPServer((self.host, self.port), _Handler)
         httpd.daemon_threads = True
         httpd.backend = self.backend
         # TLS 握手发生在 accept 里；没有超时的话，一个连上不说话的客户端能卡住整个 accept 循环。
         httpd.socket.settimeout(30)
 
-        try:
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-            context.options |= ssl.OP_NO_COMPRESSION
-            context.load_cert_chain(certfile=str(self.cert), keyfile=str(self.key))
-            httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
-        except Exception:
-            httpd.server_close()
-            raise
+        scheme = "http"
+        if self.cert and self.key:
+            try:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
+                context.options |= ssl.OP_NO_COMPRESSION
+                context.load_cert_chain(
+                    certfile=str(self.cert), keyfile=str(self.key)
+                )
+                httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+            except Exception:
+                httpd.server_close()
+                raise
+            scheme = "https"
 
         self._httpd = httpd
         self._thread = threading.Thread(
@@ -104,7 +136,7 @@ class MobileServer:
             daemon=True,
         )
         self._thread.start()
-        log.info("手机访问服务已启动：https://%s:%s", self.host, self.actual_port)
+        log.info("手机访问服务已启动：%s://%s:%s", scheme, self.host, self.actual_port)
         return self.actual_port
 
     def stop(self) -> None:
@@ -181,7 +213,8 @@ class _Handler(BaseHTTPRequestHandler):
             if method == "OPTIONS":
                 return self._error(405, "method_not_allowed", "不支持 OPTIONS")
 
-            path = urlsplit(self.path).path
+            parts = urlsplit(self.path)
+            path = parts.path
             if ".." in path or "\\" in path:
                 return self._error(404, "not_found", "路径不存在")
 
@@ -193,40 +226,37 @@ class _Handler(BaseHTTPRequestHandler):
                         "写请求缺少 X-StockLoc-Write: 1",
                     )
 
-            if path == "/api/ping":
-                if method != "GET":
-                    return self._method_not_allowed()
-                return self._ping()
-            if path == "/api/pair":
-                if method != "POST":
-                    return self._method_not_allowed()
-                return self._pair()
-            if path == "/api/me":
-                if method != "GET":
-                    return self._method_not_allowed()
+            params = {
+                key: values[-1]
+                for key, values in parse_qs(
+                    parts.query, keep_blank_values=True
+                ).items()
+            }
+
+            route = self._match_route(path)
+            if route is None:
+                if path == "/":
+                    if method != "GET":
+                        return self._method_not_allowed()
+                    return self._index()
+                if path in ("/cert.pem", "/cert.crt"):
+                    if method != "GET":
+                        return self._method_not_allowed()
+                    return self._cert(path)
+                return self._error(404, "not_found", "路径不存在")
+
+            allowed, match, need_token, name = route
+            if method != allowed:
+                return self._method_not_allowed()
+            device = None
+            if need_token:
                 device = self._require_token()
                 if device is None:
                     return
-                return self._json(
-                    200,
-                    {
-                        "token_id": device["token_id"],
-                        "device_name": device["name"],
-                        "platform": device["platform"],
-                        "server_name": APP_NAME,
-                        "app_version": __version__,
-                        "api": API_VERSION,
-                    },
-                )
-            if path == "/":
-                if method != "GET":
-                    return self._method_not_allowed()
-                return self._index()
-            if path == "/cert.pem" or path == "/cert.crt":
-                if method != "GET":
-                    return self._method_not_allowed()
-                return self._cert(path)
-            return self._error(404, "not_found", "路径不存在")
+            handler = getattr(self, f"_api_{name}")
+            handler(device, match.groupdict(), params)
+        except ApiError as exc:
+            self._error(exc.status, exc.code, exc.message, exc.detail)
         except BrokenPipeError:
             pass
         except Exception:
@@ -236,22 +266,89 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _match_route(self, path: str):
+        """前缀/正则路由：返回 (方法, match, 是否需要 token, handler 名)。"""
+        for allowed, pattern, need_token, name in _ROUTES:
+            match = pattern.match(path)
+            if match:
+                return allowed, match, need_token, name
+        return None
+
+    @property
+    def api(self) -> ReadApi:
+        return self.backend.api
+
     # ---------------- 接口 ----------------
-    def _ping(self) -> None:
-        configured = bool(self.backend.auth.configured)
+    def _api_pair(self, device, groups, params) -> None:
+        self._pair()
+
+    def _api_health(self, device, groups, params) -> None:
+        self._json(200, self.api.health(tls=self._is_tls()))
+
+    def _api_me(self, device, groups, params) -> None:
         self._json(
             200,
             {
-                "ok": True,
-                "app": APP_NAME,
+                "token_id": device["token_id"],
+                "device_name": device["name"],
+                "platform": device["platform"],
+                "server_name": APP_NAME,
                 "app_version": __version__,
                 "api": API_VERSION,
-                "configured": configured,
-                "needs_pair": not configured,
-                "tls": True,
-                "server_time": _utc_now(),
             },
         )
+
+    def _api_meta(self, device, groups, params) -> None:
+        self._json(200, self.api.meta(device))
+
+    def _api_search(self, device, groups, params) -> None:
+        self._json(200, self.api.search(params))
+
+    def _api_boxes(self, device, groups, params) -> None:
+        self._json(200, self.api.boxes())
+
+    def _api_box_detail(self, device, groups, params) -> None:
+        self._json(200, self.api.box(unquote(groups["uid"])))
+
+    def _api_grid(self, device, groups, params) -> None:
+        self._json(200, self.api.grid(unquote(groups["uid"]), params))
+
+    def _api_thumb(self, device, groups, params) -> None:
+        body, headers = self.api.thumb(unquote(groups["uid"]), params)
+        self._send(200, body, "image/png", headers)
+
+    def _api_photo(self, device, groups, params) -> None:
+        status, body, content_type, headers = self.api.photo(
+            unquote(groups["uid"]), self.headers.get("If-None-Match", "")
+        )
+        self._send(status, body, content_type, headers)
+
+    def _api_slot(self, device, groups, params) -> None:
+        self._json(
+            200,
+            self.api.slot(
+                unquote(groups["uid"]), groups["row"], groups["col"]
+            ),
+        )
+
+    def _api_bom_rows(self, device, groups, params) -> None:
+        self._json(200, self.api.bom_rows(params))
+
+    def _api_pending(self, device, groups, params) -> None:
+        self._json(200, self.api.pending(params))
+
+    def _api_changes(self, device, groups, params) -> None:
+        self._json(200, snapshot_api.changes(self.api, params))
+
+    def _api_ops(self, device, groups, params) -> None:
+        self._json(200, snapshot_api.ops(self.api, params))
+
+    def _api_snapshot(self, device, groups, params) -> None:
+        accept = (self.headers.get("Accept-Encoding") or "").lower()
+        body, headers = snapshot_api.snapshot(
+            self.api, with_gzip="gzip" in accept
+        )
+        self._send(200, body, "application/json; charset=utf-8", headers)
 
     def _pair(self) -> None:
         # 要求 JSON：跨站表单发不出这个 Content-Type，预检又拿不到任何 CORS 头。
@@ -356,10 +453,14 @@ class _Handler(BaseHTTPRequestHandler):
         return host in allowed
 
     # ---------------- 页面与证书 ----------------
+    def _is_tls(self) -> bool:
+        """这条连接是不是 TLS —— 契约 §3.1 要求按连接实际判断，不写死。"""
+        return isinstance(self.connection, ssl.SSLSocket)
+
     def _index(self) -> None:
         tls = "HTTPS"
         detail = ""
-        if isinstance(self.connection, ssl.SSLSocket):
+        if self._is_tls():
             cipher = self.connection.cipher()
             if cipher:
                 tls = f"HTTPS · {cipher[1]}"
@@ -405,9 +506,19 @@ class _Handler(BaseHTTPRequestHandler):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send(status, body, "application/json; charset=utf-8", headers)
 
-    def _error(self, status: int, code: str, message: str) -> None:
+    def _error(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        detail: dict | None = None,
+    ) -> None:
         self.close_connection = True
-        self._json(status, {"error": {"code": code, "message": message}})
+        error: dict = {"code": code, "message": message}
+        # 契约 §1.7：没有 detail 时省略这个键（不是 null）
+        if detail:
+            error["detail"] = detail
+        self._json(status, {"error": error})
 
     def _method_not_allowed(self) -> None:
         self._error(405, "method_not_allowed", "不支持这个请求方法")
@@ -419,30 +530,34 @@ class _Handler(BaseHTTPRequestHandler):
         content_type: str,
         headers: dict | None = None,
     ) -> None:
+        # headers 里的 Cache-Control 是「覆盖」而不是追加：缩略图/照片要自己定缓存策略，
+        # 追加会下发两个互相矛盾的 Cache-Control（契约附录 A 第 3 条）。
+        cache_control = "no-store"
+        extra: dict[str, str] = {}
+        for name, value in (headers or {}).items():
+            if name.lower() == "cache-control":
+                cache_control = value
+            else:
+                extra[name] = value
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
+        if self.close_connection:
+            # 错误分支要关连接（请求体可能没读完）；明确告诉客户端别再复用它。
+            self.send_header("Connection", "close")
         # 这里绝不能出现 Access-Control-Allow-*：写请求靠“自定义头 + 无预检响应”挡住跨站页面。
-        for name, value in (headers or {}).items():
+        for name, value in extra.items():
             self.send_header(name, value)
         self.end_headers()
         try:
-            self.wfile.write(body)
+            if body:
+                self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
-
-
-def _utc_now() -> str:
-    return (
-        datetime.now(timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
 
 
 def _escape(text: str) -> str:
