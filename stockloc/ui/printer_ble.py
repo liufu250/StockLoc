@@ -4,20 +4,93 @@ bleak 的 WinRT 后端不能在 Qt 的 GUI 线程里跑（STA 回调冲突），
 所以扫描/检测/打印都交给一个无 Qt 的子进程 `ble_worker.py`。
 
 打印使用常驻的 `serve` 模式：连接只建立一次，连续打印不再反复连/断。
+分片、流控、断线重连都在 worker 里（见 ble_worker.BlePrinter），
+这里只负责进程生命周期、任务投递和把 worker 的诊断行写进 data/print.log。
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QSettings, QThread, QTimer, Signal
+
+from .ble_worker import PROFILES
 
 WORKER = Path(__file__).with_name("ble_worker.py")
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 _SESSION: "BleSession | None" = None
+
+BLE_CONNECT_TIMEOUT = 20.0
+# 设置里只给三档中文名，具体数字在 ble_worker.PROFILES 里。
+BLE_PROFILE_CHOICES = (
+    ("conservative", "保守（20 字节一片，最不容易断）"),
+    ("balanced", "均衡（按 MTU 分片，默认）"),
+    ("fast", "快速（信号好时最快）"),
+)
+BLE_PROFILE_KEYS = tuple(key for key, _label in BLE_PROFILE_CHOICES)
+
+# worker 打到 stderr 的结构化诊断行前缀（其余 stderr 留着当错误信息）。
+_DIAG_PREFIXES = (
+    "JOB ",
+    "WRITE ",
+    "PROBE ",
+    "RECONNECT ",
+    "CONNECT ",
+    "NOTIFY ",
+    "DRAIN ",
+    "DONE ",
+    "LINK ",
+    "GIVEUP ",
+)
+
+_LOGGER: logging.Logger | None = None
+
+
+def _data_dir() -> Path:
+    """打印日志和 stock.db 放同一个 data 目录，用户能直接把日志发回来。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / "data"
+    return WORKER.parents[2] / "data"
+
+
+def print_logger() -> logging.Logger:
+    """打印诊断日志（data/print.log，512 KB 轮转 2 份）。"""
+    global _LOGGER
+    if _LOGGER is not None:
+        return _LOGGER
+    logger = logging.getLogger("stockloc.print")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    if not logger.handlers:
+        try:
+            path = _data_dir() / "print.log"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handler = RotatingFileHandler(
+                path, maxBytes=512 * 1024, backupCount=2, encoding="utf-8"
+            )
+            handler.setFormatter(
+                logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S")
+            )
+            logger.addHandler(handler)
+        except OSError:
+            pass  # 写不了日志不能影响打印
+    _LOGGER = logger
+    return logger
+
+
+def ble_profile_key() -> str:
+    """设置里的「蓝牙写入参数」档位，认不出的值回落到均衡。"""
+    key = (
+        str(QSettings("stockloc", "label").value("ble_profile", "balanced") or "")
+        .strip()
+        .lower()
+    )
+    return key if key in BLE_PROFILE_KEYS else "balanced"
 
 
 def _worker_command(args: list[str]) -> list[str]:
@@ -104,9 +177,27 @@ def send_ble(
     if not address:
         raise RuntimeError("没有选择打印机")
     try:
-        _run(["send", address, str(timeout)], timeout + 20, payload=payload)
+        _run(
+            ["send", address, str(timeout), ble_profile_key()],
+            timeout + 20,
+            payload=payload,
+        )
     except Exception as exc:  # noqa: BLE001 - 直接把原因给用户
         raise RuntimeError(_clean_error(str(exc))) from exc
+
+
+def _job_budget_ms(payload_len: int) -> int:
+    """父进程的兜底超时。
+
+    正常情况 worker 会用 WRITE fail / RETRY / GIVEUP 自己报错并退出，
+    这里只防「进程活着但不回话」。按最慢 1 KB/s 的写入、本档位的收尾等待、
+    3 次重连（每次 10 秒 + 退避）再留 20 秒余量，
+    免得像以前那样 30 秒一到就把正在写大图的进程杀掉。
+    """
+    profile = PROFILES[ble_profile_key()]
+    write = max(5.0, payload_len / 1000.0)
+    reconnect = profile.retries * (10.0 + 3.4)
+    return int((20.0 + write + profile.drain_timeout + reconnect) * 1000)
 
 
 class BleSession(QObject):
@@ -119,12 +210,7 @@ class BleSession(QObject):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._proc = QProcess(self)
-        self._proc.setProcessChannelMode(QProcess.SeparateChannels)
-        self._proc.readyReadStandardOutput.connect(self._read_stdout)
-        self._proc.readyReadStandardError.connect(self._read_stderr)
-        self._proc.errorOccurred.connect(self._process_error)
-        self._proc.finished.connect(self._process_finished)
+        self._proc: QProcess | None = None
 
         self._address = ""
         self._ready = False
@@ -133,9 +219,11 @@ class BleSession(QObject):
         self._pending: bytes | None = None
         self._stdout = b""
         self._stderr = b""
-        self._stopping = False
+        self._stderr_tail: list[str] = []
+        self._retries = 0
         self._closing = False
         self._manual_disconnected = False
+        self._profile = ""
 
         self._connect_timer = QTimer(self)
         self._connect_timer.setSingleShot(True)
@@ -150,6 +238,7 @@ class BleSession(QObject):
         return (
             self._ready
             and self._address == address
+            and self._proc is not None
             and self._proc.state() == QProcess.Running
         )
 
@@ -192,7 +281,14 @@ class BleSession(QObject):
             self.job_finished.emit(False, "蓝牙未连接，请先在右上角连接")
             return
         if self._job_busy:
+            # 串行投递：同一个 worker 同时只持有一个打印任务。
             self.job_finished.emit(False, "上一张还在打印，请稍候")
+            return
+        if self._profile != ble_profile_key():
+            # 设置里换了写入档位：先停掉旧 worker 再起新的（不会两个进程抢链路）。
+            self._pending = payload
+            self._job_busy = True
+            self._start(address)
             return
         if self.is_ready(address):
             self._write_job(payload)
@@ -220,25 +316,69 @@ class BleSession(QObject):
         self._address = address
         self._ready = False
         self._connecting = True
+        self._retries = 0
         self._stdout = b""
         self._stderr = b""
-        cmd = _worker_command(["serve", address])
+        self._stderr_tail = []
+        profile = ble_profile_key()
+        self._profile = profile
+        proc = self._new_process()
+        self._proc = proc
+        cmd = _worker_command(
+            ["serve", address, str(BLE_CONNECT_TIMEOUT), profile]
+        )
         if not getattr(sys, "frozen", False):
-            self._proc.setWorkingDirectory(str(WORKER.parents[2]))
-        self._proc.start(cmd[0], cmd[1:])
+            proc.setWorkingDirectory(str(WORKER.parents[2]))
+        print_logger().info(
+            "session start address=%s profile=%s", address, profile
+        )
+        proc.start(cmd[0], cmd[1:])
         self._connect_timer.start(25000)
+
+    def _new_process(self) -> QProcess:
+        """每次启动都新建 QProcess。
+
+        旧进程的 finished/errorOccurred 是排队投递的，复用一个 QProcess
+        时它可能在重启之后才送到，把刚起来的新会话当成崩溃再杀一遍，
+        于是两个 worker 抢同一条 BLE 链路。用 sender() 认身份就不会误伤。
+        """
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.SeparateChannels)
+        proc.readyReadStandardOutput.connect(self._read_stdout)
+        proc.readyReadStandardError.connect(self._read_stderr)
+        proc.errorOccurred.connect(self._process_error)
+        proc.finished.connect(self._process_finished)
+        return proc
 
     def _write_job(self, payload: bytes) -> None:
         self._pending = None
         self._job_busy = True
+        self._retries = 0
+        proc = self._proc
+        if proc is None:
+            self._fail("蓝牙进程未启动")
+            return
+        budget = _job_budget_ms(len(payload))
         header = len(payload).to_bytes(4, "big")
-        if self._proc.write(header + payload) < 0:
+        if proc.write(header + payload) < 0:
             self._fail("无法写入蓝牙进程")
             return
-        self._job_timer.start(30000)
+        print_logger().info(
+            "dispatch bytes=%d budget=%dms", len(payload), budget
+        )
+        self._job_timer.start(budget)
+
+    def _sender(self) -> QProcess | None:
+        proc = self.sender()
+        if isinstance(proc, QProcess) and proc is self._proc:
+            return proc
+        return None
 
     def _read_stdout(self) -> None:
-        self._stdout += bytes(self._proc.readAllStandardOutput())
+        proc = self._sender()
+        if proc is None:
+            return
+        self._stdout += bytes(proc.readAllStandardOutput())
         while b"\n" in self._stdout:
             line, self._stdout = self._stdout.split(b"\n", 1)
             text = line.decode("utf-8", "ignore").strip()
@@ -255,17 +395,37 @@ class BleSession(QObject):
                 if self._job_busy:
                     self._job_busy = False
                     self._job_timer.stop()
-                    self.job_finished.emit(True, "已打印")
+                    print_logger().info("job ok retries=%d", self._retries)
+                    self.job_finished.emit(True, self._ok_message())
+            elif text.startswith("RETRY"):
+                # worker 在重连并整张重发；先把次数记下来，打完一起告诉用户。
+                self._retries += 1
+                print_logger().info("worker %s", text)
             elif text.startswith("ERROR"):
                 self._fail(_clean_error(text[5:]))
 
     def _read_stderr(self) -> None:
-        self._stderr += bytes(self._proc.readAllStandardError())
-        if len(self._stderr) > 8192:
-            self._stderr = self._stderr[-8192:]
+        proc = self._sender()
+        if proc is None:
+            return
+        self._stderr += bytes(proc.readAllStandardError())
+        while b"\n" in self._stderr:
+            line, self._stderr = self._stderr.split(b"\n", 1)
+            text = line.decode("utf-8", "ignore").strip()
+            if not text:
+                continue
+            if text.startswith(_DIAG_PREFIXES):
+                print_logger().info("ble %s", text)
+            else:
+                self._stderr_tail = [*self._stderr_tail[-9:], text]
+
+    def _ok_message(self) -> str:
+        if not self._retries:
+            return "已打印"
+        return f"已打印（断线后重连 {self._retries} 次，本张已整张重发）"
 
     def _process_error(self, error) -> None:
-        if self._stopping or self._closing:
+        if self._sender() is None or self._closing:
             return
         if error == QProcess.FailedToStart:
             self._fail(f"无法启动蓝牙子进程：{self._proc.errorString()}")
@@ -277,18 +437,18 @@ class BleSession(QObject):
             self._fail("蓝牙子进程错误")
 
     def _process_finished(self, code, _status) -> None:
-        if self._stopping or self._closing:
+        if self._sender() is None or self._closing:
             return
         if not (self._connecting or self._ready or self._job_busy):
             return
-        message = self._stderr.decode("utf-8", "ignore").strip()
+        message = self._stderr_tail[-1] if self._stderr_tail else ""
         self._fail(message or f"蓝牙进程退出（{code}）")
 
     def _connect_timeout(self) -> None:
         self._fail("蓝牙连接超时（检查电源、广播，或手机汉码是否占用）")
 
     def _job_timeout(self) -> None:
-        self._fail("打印超时（打印机没有返回完成信号）")
+        self._fail("打印超时（链路或打印机没有响应）")
 
     def _fail(self, message: str) -> None:
         was_connecting = self._connecting and not self._ready
@@ -302,21 +462,24 @@ class BleSession(QObject):
         self._pending = None
         self._stop_process()
         clean = _clean_error(message)
+        print_logger().info("fail %s", clean)
         if was_connecting or was_connected:
             self.connect_failed.emit(clean)
         if had_job:
             self.job_finished.emit(False, clean)
 
     def _stop_process(self) -> None:
-        self._stopping = True
-        if self._proc.state() != QProcess.NotRunning:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        if proc.state() != QProcess.NotRunning:
             # 先关 stdin，让 serve 走 finally 里的 client.disconnect()，
             # 否则直接 kill 进程后系统可能还占着 BLE 链路一会儿。
-            self._proc.closeWriteChannel()
-            if not self._proc.waitForFinished(1200):
-                self._proc.kill()
-                self._proc.waitForFinished(300)
-        self._stopping = False
+            proc.closeWriteChannel()
+            if not proc.waitForFinished(1200):
+                proc.kill()
+                proc.waitForFinished(300)
+        proc.deleteLater()
 
 
 def get_ble_session() -> BleSession:

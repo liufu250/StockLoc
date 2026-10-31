@@ -21,7 +21,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..printing import printer_online
-from .printer_ble import BleTask, get_ble_session, scan_ble
+from .printer_ble import (
+    BLE_PROFILE_CHOICES,
+    BleTask,
+    ble_profile_key,
+    get_ble_session,
+    scan_ble,
+)
 
 _BLE_TASKS: set = set()
 
@@ -128,6 +134,16 @@ class PrintSettingsDialog(QDialog):
         self.copies.setValue(int(self.settings.value("copies", 1) or 1))
         self.copies.setFixedWidth(90)
 
+        # 蓝牙写入节奏：只给三个中文档位，具体分片/流控数字在 ble_worker.PROFILES 里。
+        self.ble_profile = QComboBox()
+        self.ble_profile.setMinimumWidth(250)
+        for key, label in BLE_PROFILE_CHOICES:
+            self.ble_profile.addItem(label, key)
+        saved_profile = ble_profile_key()
+        self.ble_profile.setCurrentIndex(
+            max(0, self.ble_profile.findData(saved_profile))
+        )
+
         self.hint = QLabel("")
         self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
@@ -142,6 +158,7 @@ class PrintSettingsDialog(QDialog):
         form.addRow("偏移", offset_row)
         form.addRow("间隙", self.gap)
         form.addRow("份数", self.copies)
+        form.addRow("蓝牙写入", self.ble_profile)
         form.addRow("", self.hint)
         self.form = form
 
@@ -239,10 +256,12 @@ class PrintSettingsDialog(QDialog):
         self.form.setRowVisible(self.bt_box, bt)
         self.form.setRowVisible(self.usb_box, not bt)
         self.form.setRowVisible(self.gap, bt)
+        self.form.setRowVisible(self.ble_profile, bt)
         self.hint.setText(
             (
                 "蓝牙是 BLE；刷新会扫描附近设备，检测会连接并保持链路。\n"
                 "打印机要开机；没电可插 USB 供电（不影响 BLE）。手机汉码先断开。\n"
+                "打印卡顿或中途断连时，先试「保守」，信号好再用「快速」。\n"
                 if bt
                 else "USB 用系统里已安装的打印机；检测看队列状态。\n"
             )
@@ -332,6 +351,9 @@ class PrintSettingsDialog(QDialog):
         self.settings.setValue("offset_y", self.offset_y.value())
         self.settings.setValue("gap", self.gap.value())
         self.settings.setValue("copies", self.copies.value())
+        self.settings.setValue(
+            "ble_profile", str(self.ble_profile.currentData() or "balanced")
+        )
         self.settings.sync()
         from .printer_link import get_printer_link
 
