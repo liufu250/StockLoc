@@ -1,5 +1,11 @@
 """手机访问阶段 1：配对码、token、TLS 服务、启停。"""
 
+try:  # 无头 + 禁弹窗（tests/support.py）：discover 与 py -m tests.xxx 两种跑法都覆盖
+    import tests.support  # noqa: F401
+except ImportError:
+    import support  # noqa: F401
+
+
 import hashlib
 import http.client
 import json

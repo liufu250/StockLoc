@@ -13,6 +13,27 @@ py main.py --demo     # 示例库 data/demo.db（不影响正式数据）
 
 macOS：`python3 main.py`，依赖同样用 `pip install -r requirements.txt`（winrt / qtwebview2 带 `sys_platform == "win32"` 标记会自动跳过，改用 pyobjc 的 Vision 做离线识图、Qt WebEngine 渲染焊接页；API Key 存系统钥匙串）。打包在 Mac 上执行 `bash build/build_macos.sh`，生成 `build/dist-mac/StockLoc.app` 和 `StockLoc-1.0.dmg`；装好后数据在 `~/Library/Application Support/StockLoc/data/`。Windows 上无法交叉打 mac 包。
 
+## 测试
+
+```
+py -m unittest discover -s tests      # 全量，约 3–4 分钟
+py -m tests.test_box_thumb            # 单个模块
+```
+
+测试**一律无头**，跑测试时桌面上不应该出现任何窗口、也不应该弹框等你点「确定」。`tests/support.py` 在任何 Qt 导入之前把 `QT_QPA_PLATFORM` 设成 `offscreen`，并把 `QMessageBox.question` / `information` / `warning` / `critical`、`QMessageBox.exec`、`QDialog.exec`、文件/颜色/输入选择框、`QMenu.exec`、`QApplication.exec` 换成不阻塞的默认返回值（`question` 返回「否」，`exec` 返回 `Rejected`），调用方自然走「取消」分支；这只在测试进程里生效，`stockloc/` 生产代码没有任何测试判断。
+
+- 新写测试模块时，文件最上面（docstring / `from __future__` 之后、其它 import 之前）先放引导，`discover` 和 `py -m tests.xxx` 两种跑法才都会生效：
+
+```
+try:
+    import tests.support  # noqa: F401
+except ImportError:
+    import support  # noqa: F401
+```
+
+- 测试里不要 `show()` 主窗口或任何窗口，也不要依赖对话框的真实返回值（它恒为「取消/否」）。
+- 需要人点、需要看画面的验证（拖拽、右键菜单、真机蓝牙打印、拍照对格等）不要写进自动测试，交给用户单独手动做。
+
 ## 已录入
 
 `贴片元件盒 · 56格`：7 行 × 8 列 = 56 格，从中间分成两区，已录 50 格。单格 2.5 × 2.2 cm（25 × 22 mm）。
