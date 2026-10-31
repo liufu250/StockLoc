@@ -2,7 +2,7 @@ name: stockloc_mobile
 description: "库位管家 StockLoc 手机端（只读 MVP）"
 publish_to: 'none'
 
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: ^3.13.7

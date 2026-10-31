@@ -20,6 +20,7 @@ data/weld_state.json.tmp
 data/photos/
 data/exports/
 data/webview2/
+data/app_dist/
 data/mobile_tokens.json
 data/mobile_tokens.json.tmp
 data/tls/
