@@ -24,7 +24,7 @@ from .ui.bom_page import BomPage
 from .ui.inventory_page import InventoryPage
 from .ui.log_page import StockLogPage
 from .ui.map_page import MapPage
-from .ui.mobile_dialog import show_mobile_dialog
+from .ui.mobile_dialog import autostart_mobile, show_mobile_dialog
 from .ui.online_page import OnlinePage
 from .ui.pending_page import PendingPage
 from .ui.printer_link import PrinterLinkWidget
@@ -127,10 +127,21 @@ class MainWindow(QMainWindow):
         if not store.boxes():
             self.tabs.setCurrentWidget(self.map)
 
+        # 手机访问：上次开关是开的就在窗口显示后自动监听，不拖慢启动、失败不弹窗。
+        # 排在引导教程弹窗之前，免得有模态框挡着迟迟起不来。
+        QTimer.singleShot(0, self._autostart_mobile)
+
         self.tabs.currentChanged.connect(self._maybe_tour)
         QTimer.singleShot(0, lambda: self._maybe_tour(self.tabs.currentIndex()))
 
         QShortcut(QKeySequence.Find, self, activated=self._focus_search)
+
+    def _autostart_mobile(self) -> None:
+        """按上次保存的开关状态恢复手机访问监听，结果只写在状态栏。"""
+        text, error = autostart_mobile(self.store)
+        if text:
+            # 失败那条一直留着，直到下一次数据变动刷新状态栏。
+            self.statusBar().showMessage(text, 0 if error else 8000)
 
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("文件")

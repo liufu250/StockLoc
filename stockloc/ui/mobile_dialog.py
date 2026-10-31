@@ -1,6 +1,7 @@
 """手机访问面板：开关、访问地址、配对码、已配对设备、证书。
 
 开关状态记在 QSettings("stockloc", "mobile")；关闭时服务完全不监听端口。
+开关打开后随程序启动自动监听（见 autostart_mobile），不需要先打开面板。
 面板关掉不影响服务，程序退出时由 QApplication.aboutToQuit 停掉。
 """
 
@@ -53,6 +54,51 @@ QCheckBox#power { font-size: 10.5pt; font-weight: 600; }
 """
 
 
+_SERVICE: MobileApp | None = None
+_QUIT_HOOKED = False
+
+
+def _saved_port() -> int:
+    settings = QSettings("stockloc", "mobile")
+    try:
+        return int(settings.value("port", DEFAULT_PORT) or DEFAULT_PORT)
+    except (TypeError, ValueError):
+        return DEFAULT_PORT
+
+
+def mobile_service(store: Store) -> MobileApp:
+    """进程内唯一的手机访问服务：启动自动监听和面板共用，免得两边抢同一个端口。"""
+    global _SERVICE
+    if _SERVICE is None:
+        _SERVICE = MobileApp(store, root=store.path.parent, port=_saved_port())
+    return _SERVICE
+
+
+def autostart_mobile(store: Store) -> tuple[str, bool]:
+    """程序启动时按上次的开关状态恢复监听，返回 (状态栏提示, 是否失败)。
+
+    失败（端口被占、证书生成失败、防火墙）只返回一行文字，不弹窗、不抛异常，
+    也不改保存的开关：下次启动还会再试，用户打开面板手动开时能看到完整原因。
+    """
+    global _QUIT_HOOKED
+    if not QSettings("stockloc", "mobile").value("enabled", False, type=bool):
+        return "", False
+    service = mobile_service(store)
+    if service.running:
+        return f"手机访问已在监听：{service.primary_url}", False
+    try:
+        service.start()
+    except Exception as exc:  # 自动启动失败不能影响主程序
+        return f"手机访问自动启动失败：{exc}（设置 → 手机访问 里可重试）", True
+
+    # 面板没打开过也要在退出时停服务：释放端口并收回 mDNS 广播。
+    app = QApplication.instance()
+    if app is not None and not _QUIT_HOOKED:
+        app.aboutToQuit.connect(service.stop)
+        _QUIT_HOOKED = True
+    return f"手机访问已监听：{service.primary_url}", False
+
+
 class MobileDialog(QDialog):
     def __init__(self, store: Store, parent: QWidget | None = None):
         super().__init__(parent)
@@ -64,11 +110,8 @@ class MobileDialog(QDialog):
         self.setStyleSheet(CARD_QSS)
 
         self._settings = QSettings("stockloc", "mobile")
-        try:
-            port = int(self._settings.value("port", DEFAULT_PORT) or DEFAULT_PORT)
-        except (TypeError, ValueError):
-            port = DEFAULT_PORT
-        self._service = MobileApp(store, root=store.path.parent, port=port)
+        # 服务实例与启动自动监听共用，避免两边各开一个抢同一个端口。
+        self._service = mobile_service(store)
         self._ticks = 0
 
         # ---- 顶部：开关 ----
@@ -77,7 +120,8 @@ class MobileDialog(QDialog):
         subtitle = QLabel(
             "在同一个 Wi-Fi 下，用手机浏览器打开下面的 HTTPS 域名地址（默认 "
             f"{DEFAULT_HOST}）。电脑会通过 mDNS 广播这个名字；"
-            "解析不了 .local 的手机用备用 IP 地址。服务只在开关打开时监听端口。"
+            "解析不了 .local 的手机用备用 IP 地址。"
+            "开关打开后，服务随程序启动自动监听端口（不用先打开这个面板）。"
         )
         subtitle.setObjectName("hint")
         subtitle.setWordWrap(True)
@@ -436,7 +480,7 @@ class MobileDialog(QDialog):
             )
             color = "#9a5b00"
         elif not self._service.running:
-            text = "mDNS：服务未启动时不广播（打开开关后自动广播）"
+            text = "mDNS：服务未启动时不广播（开关打开后随程序启动广播）"
             color = "#7a8497"
         elif discovery.state == "running":
             ips = "、".join(discovery.ips) or "暂无局域网地址"
