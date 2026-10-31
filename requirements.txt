@@ -15,3 +15,7 @@ pyobjc-framework-Quartz>=10; sys_platform == "darwin"
 
 # 手机访问：生成局域网 HTTPS 自签证书（certs.py）。只用标准库做 HTTPS 服务，不引 Flask。
 cryptography>=42
+
+# 手机访问：mDNS 广播 stockloc.local（discovery.py）。可选依赖——没装时程序照常跑，
+# 只是手机只能用备用 IP，或由用户在路由器里给域名配静态 DNS。
+zeroconf>=0.132

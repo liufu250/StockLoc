@@ -21,24 +21,30 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QListWidget,
-    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from ..mobile.app import DEFAULT_PORT, MobileApp
+from ..mobile.certs import DEFAULT_HOST, normalize_host
 from ..store import Store
 
 CARD_QSS = """
 QFrame#card { background: #ffffff; border: 1px solid #e2e7ef; border-radius: 12px; }
 QLabel#mobileTitle { font-size: 16pt; font-weight: 600; color: #1b2331; }
 QLabel#cardTitle { font-weight: 600; font-size: 10.5pt; color: #1b2331; }
+QLabel#primaryAddr {
+    font-family: "Cascadia Mono", "SF Mono", "Menlo", "Consolas", monospace;
+    font-size: 13.5pt; font-weight: 600; color: #1b2331;
+}
 QLabel#code {
     font-family: "Cascadia Mono", "SF Mono", "Menlo", "Consolas", monospace;
     font-size: 28pt; font-weight: 600; letter-spacing: 4px; color: #1b2331;
@@ -69,8 +75,9 @@ class MobileDialog(QDialog):
         title = QLabel("手机访问")
         title.setObjectName("mobileTitle")
         subtitle = QLabel(
-            "在同一个 Wi-Fi 下，用手机浏览器打开下面的 HTTPS 地址。"
-            "服务只在开关打开时监听端口。"
+            "在同一个 Wi-Fi 下，用手机浏览器打开下面的 HTTPS 域名地址（默认 "
+            f"{DEFAULT_HOST}）。电脑会通过 mDNS 广播这个名字；"
+            "解析不了 .local 的手机用备用 IP 地址。服务只在开关打开时监听端口。"
         )
         subtitle.setObjectName("hint")
         subtitle.setWordWrap(True)
@@ -156,28 +163,70 @@ class MobileDialog(QDialog):
 
     def _address_card(self) -> QFrame:
         frame, box = self._card("访问地址")
+
+        # 主地址：域名，第一行、稍大、一键复制。
+        self.primary_addr = QLabel("服务未启动")
+        self.primary_addr.setObjectName("primaryAddr")
+        self.primary_addr.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.primary_addr.setWordWrap(True)
+        self.copy_addr_btn = QPushButton("复制地址")
+        self.copy_addr_btn.clicked.connect(self._copy_address)
+        primary_row = QHBoxLayout()
+        primary_row.setSpacing(10)
+        primary_row.addWidget(self.primary_addr, 1)
+        primary_row.addWidget(self.copy_addr_btn)
+
+        # mDNS 广播状态：广播中 / 未装 zeroconf / 广播失败。
+        self.mdns_label = QLabel("")
+        self.mdns_label.setObjectName("hint")
+        self.mdns_label.setWordWrap(True)
+
+        # 域名（写进证书 SAN，也写进 mDNS 广播）。
+        self.host_edit = QLineEdit()
+        self.host_edit.setPlaceholderText(DEFAULT_HOST)
+        self.host_edit.setMaximumWidth(260)
+        self.host_edit.returnPressed.connect(self._apply_host)
+        self.apply_host_btn = QPushButton("应用域名")
+        self.apply_host_btn.clicked.connect(self._apply_host)
+        host_row = QHBoxLayout()
+        host_row.setSpacing(8)
+        host_row.addWidget(QLabel("域名："))
+        host_row.addWidget(self.host_edit)
+        host_row.addWidget(self.apply_host_btn)
+        host_row.addStretch(1)
+
+        # 备用 IP：默认折叠，只有安卓解析不了 .local 时才需要。
+        self.fallback_toggle = QToolButton()
+        self.fallback_toggle.setText("备用地址（部分安卓不解析 .local）")
+        self.fallback_toggle.setCheckable(True)
+        self.fallback_toggle.setAutoRaise(True)
+        self.fallback_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.fallback_toggle.setArrowType(Qt.RightArrow)
+        self.fallback_toggle.toggled.connect(self._toggle_fallback)
+
         self.addr_list = QListWidget()
         self.addr_list.setMaximumHeight(86)
         self.addr_list.setSelectionMode(QAbstractItemView.SingleSelection)
-
-        self.copy_addr_btn = QPushButton("复制所选地址")
-        self.copy_addr_btn.clicked.connect(self._copy_address)
-        refresh_btn = QPushButton("刷新")
-        refresh_btn.clicked.connect(self._refresh_addresses)
-        row = QHBoxLayout()
-        row.addWidget(self.copy_addr_btn)
-        row.addWidget(refresh_btn)
-        row.addStretch(1)
+        self.addr_list.setVisible(False)
+        self.addr_list.itemSelectionChanged.connect(self._sync_copy_fallback)
+        self.copy_fallback_btn = QPushButton("复制所选 IP 地址")
+        self.copy_fallback_btn.clicked.connect(self._copy_fallback)
+        self.copy_fallback_btn.setVisible(False)
 
         hint = QLabel(
             "手机和电脑要在同一个局域网；Windows 防火墙第一次询问时只勾「专用网络」。"
-            "换了 Wi-Fi 或 IP 变了，关掉再打开开关会重签证书。"
+            "换 Wi-Fi 或 IP 变了，关掉再打开开关会重签证书；改域名也会重签，"
+            "手机需要重新信任一次证书。"
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
 
+        box.addLayout(primary_row)
+        box.addWidget(self.mdns_label)
+        box.addLayout(host_row)
+        box.addWidget(self.fallback_toggle)
         box.addWidget(self.addr_list)
-        box.addLayout(row)
+        box.addWidget(self.copy_fallback_btn)
         box.addWidget(hint)
         return frame
 
@@ -321,6 +370,7 @@ class MobileDialog(QDialog):
     def _refresh_all(self) -> None:
         self._refresh_status()
         self._refresh_addresses()
+        self._refresh_mdns()
         self._refresh_code()
         self._refresh_devices()
         self._refresh_cert()
@@ -346,28 +396,126 @@ class MobileDialog(QDialog):
         self.status.setStyleSheet(f"color: {color};")
 
     def _refresh_addresses(self) -> None:
+        url = self._service.primary_url
+        self.primary_addr.setText(url or "服务未启动")
+        self.copy_addr_btn.setEnabled(bool(url))
+
         self.addr_list.clear()
         addresses = self._service.addresses()
-        if not addresses:
-            item = QListWidgetItem("服务未启动")
-            item.setFlags(Qt.NoItemFlags)
-            self.addr_list.addItem(item)
-        else:
-            for address in addresses:
-                text = address + ("（本机测试）" if "127.0.0.1" in address else "")
-                self.addr_list.addItem(text)
+        for address in addresses:
+            text = address + ("（本机测试）" if "127.0.0.1" in address else "")
+            self.addr_list.addItem(text)
+        if addresses:
             self.addr_list.setCurrentRow(0)
-        self.copy_addr_btn.setEnabled(bool(addresses))
+        self._sync_copy_fallback()
+
+        # 别在用户正打字时把输入框改掉。
+        if not self.host_edit.hasFocus():
+            self.host_edit.setText(self._service.host)
+
+    def _sync_copy_fallback(self) -> None:
+        has_rows = self.addr_list.count() > 0
+        self.copy_fallback_btn.setEnabled(
+            has_rows and self.addr_list.currentItem() is not None
+        )
+
+    def _toggle_fallback(self, checked: bool) -> None:
+        self.fallback_toggle.setArrowType(Qt.DownArrow if checked else Qt.RightArrow)
+        self.addr_list.setVisible(checked)
+        self.copy_fallback_btn.setVisible(checked)
+
+    def _refresh_mdns(self) -> None:
+        """一行讲清楚手机现在能不能用域名找到这台电脑。"""
+        discovery = self._service.discovery
+        if not discovery.available:
+            text = (
+                "mDNS：未安装 zeroconf，手机解析不了域名。"
+                "请在路由器里给 "
+                f"{self._service.host} 配一条指向本机 IP 的静态 DNS，"
+                "或让手机用下面的备用 IP 地址。"
+            )
+            color = "#9a5b00"
+        elif not self._service.running:
+            text = "mDNS：服务未启动时不广播（打开开关后自动广播）"
+            color = "#7a8497"
+        elif discovery.state == "running":
+            ips = "、".join(discovery.ips) or "暂无局域网地址"
+            text = f"mDNS 广播中：{discovery.host}.local → {ips}"
+            color = "#197a45"
+        elif discovery.state == "error":
+            text = (
+                f"mDNS 广播失败：{discovery.error or '未知原因'}。"
+                "可以先用下面的备用 IP 地址。"
+            )
+            color = "#c62828"
+        else:
+            text = "mDNS：未广播"
+            color = "#7a8497"
+        self.mdns_label.setText(text)
+        self.mdns_label.setStyleSheet(f"color: {color};")
 
     def _copy_address(self) -> None:
+        address = self._service.primary_url
+        if not address:
+            return
+        QApplication.clipboard().setText(address)
+        self._set_status(f"已复制：{address}", ok=True)
+
+    def _copy_fallback(self) -> None:
         item = self.addr_list.currentItem()
         if item is None:
             return
         address = item.text().replace("（本机测试）", "").strip()
-        if not address or address == "服务未启动":
+        if not address:
             return
         QApplication.clipboard().setText(address)
-        self._set_status(f"已复制：{address}", ok=True)
+        self._set_status(f"已复制备用地址：{address}", ok=True)
+
+    def _apply_host(self) -> None:
+        raw = self.host_edit.text()
+        target = normalize_host(raw)
+        self.host_edit.setText(target)
+        if target == self._service.host:
+            if raw.strip().lower().rstrip(".") != target:
+                self._set_status(
+                    f"域名不合法，已回退到 {target}", error=True
+                )
+            else:
+                self._set_status(f"域名未变化：{target}", ok=False)
+            return
+
+        was_running = self._service.running
+        try:
+            _changed, host = self._service.apply_host(target)
+        except Exception as exc:
+            # 重签/重启失败：开关跟着服务的真实状态走，别让界面说谎。
+            self.switch.blockSignals(True)
+            self.switch.setChecked(self._service.running)
+            self.switch.blockSignals(False)
+            self._settings.setValue("enabled", self._service.running)
+            self._settings.setValue("host", self._service.host)
+            self._refresh_all()
+            self._set_status(
+                f"域名已改为 {self._service.host}，但重启服务失败：{exc}", error=True
+            )
+            return
+
+        self._settings.setValue("host", host)
+        self.host_edit.setText(host)
+        self._refresh_all()
+        if was_running:
+            message = (
+                f"访问地址已改成 {self._service.primary_url}\n\n"
+                "证书已经重签，手机需要重新信任一次证书："
+                "先删掉旧的 StockLoc 证书，再重新下载并安装。"
+            )
+        else:
+            message = (
+                f"域名已改成 {host}。\n\n"
+                "下次打开开关会按新域名重签证书，手机需要重新信任一次证书。"
+            )
+        QMessageBox.information(self, "域名已更新", message)
+        self._set_status(f"域名已更新：{host}", ok=True)
 
     def _refresh_code(self) -> None:
         if not self._service.running:
@@ -443,6 +591,7 @@ class MobileDialog(QDialog):
         if not self.isVisible():
             return
         self._refresh_code()
+        self._refresh_mdns()
         self._ticks += 1
         if self._ticks % 2 == 0:
             self._refresh_devices()

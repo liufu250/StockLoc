@@ -13,9 +13,11 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
+from stockloc.mobile import discovery as discovery_module
 from stockloc.mobile.app import MobileApp
 from stockloc.mobile.auth import AuthError, AuthStore
-from stockloc.mobile.certs import ensure_cert
+from stockloc.mobile.certs import DEFAULT_HOST, ensure_cert, normalize_host
+from stockloc.mobile.discovery import Discovery
 from stockloc.store import Store
 
 
@@ -122,6 +124,7 @@ class CertTest(unittest.TestCase):
             self.assertTrue(first.key.exists())
             self.assertIn("127.0.0.1", first.ips)
             self.assertIn("localhost", first.dns)
+            self.assertIn(DEFAULT_HOST, first.dns)
 
             second = ensure_cert(Path(tmp) / "tls")
             self.assertFalse(second.created)
@@ -148,6 +151,190 @@ class CertTest(unittest.TestCase):
                 second = ensure_cert(Path(tmp) / "tls")
             self.assertTrue(second.created)
             self.assertIn("10.9.9.9", second.ips)
+
+
+class HostNameTest(unittest.TestCase):
+    def test_valid_hosts_are_normalized(self):
+        cases = [
+            ("stockloc.local", "stockloc.local"),
+            ("  MyBox.LOCAL.  ", "mybox.local"),
+            ("home.arpa", "home.arpa"),
+            ("stock-loc.internal", "stock-loc.internal"),
+        ]
+        for raw, expected in cases:
+            self.assertEqual(normalize_host(raw), expected, raw)
+
+    def test_invalid_hosts_fall_back_to_default(self):
+        cases = [
+            "",
+            "   ",
+            None,
+            "stockloc",  # 没有点
+            "192.168.1.5",  # 纯 IP 串
+            "10.0.0.1.",
+            "1.2.3",
+            "..",
+            "a..b",
+            "bad_host.local",
+            "-bad.local",
+            "bad-.local",
+            "中文.local",
+            "a" * 64 + ".local",
+            "x" * 260,
+        ]
+        for raw in cases:
+            self.assertEqual(normalize_host(raw), DEFAULT_HOST, raw)
+
+
+def _cert_dns_names(cert_path: Path) -> set[str]:
+    from cryptography import x509
+
+    cert = x509.load_pem_x509_certificate(Path(cert_path).read_bytes())
+    san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    return set(san.get_values_for_type(x509.DNSName))
+
+
+class CertHostTest(unittest.TestCase):
+    def test_cert_follows_configured_host_and_resigns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "tls"
+            first = ensure_cert(base, host="MyBox.LOCAL.")
+            self.assertIn("mybox.local", first.dns)
+            self.assertIn("mybox.local", _cert_dns_names(first.cert))
+
+            # 同一个域名（大小写/结尾点不同）复用证书。
+            self.assertFalse(ensure_cert(base, host="mybox.local").created)
+
+            second = ensure_cert(base, host="other.local")
+            self.assertTrue(second.created)
+            names = _cert_dns_names(second.cert)
+            self.assertIn("other.local", names)
+            self.assertNotIn("mybox.local", names)
+
+            # 非法域名回退默认值，证书跟着回到默认域名。
+            third = ensure_cert(base, host="not a host")
+            self.assertTrue(third.created)
+            self.assertIn(DEFAULT_HOST, _cert_dns_names(third.cert))
+
+
+class _FakeServiceInfo:
+    def __init__(
+        self,
+        type_,
+        name,
+        *,
+        addresses,
+        port,
+        properties,
+        server,
+        host_ttl,
+        other_ttl,
+    ):
+        self.type = type_
+        self.name = name
+        self.addresses = [socket.inet_ntoa(item) for item in addresses]
+        self.port = port
+        self.properties = dict(properties)
+        self.server = server
+        self.host_ttl = host_ttl
+        self.other_ttl = other_ttl
+
+
+class _FakeZeroconf:
+    def __init__(self):
+        self.registered = []
+        self.updated = []
+        self.unregistered = []
+        self.closed = False
+
+    def register_service(self, info, allow_name_change=False):
+        self.registered.append(info)
+
+    def update_service(self, info):
+        self.updated.append(info)
+
+    def unregister_service(self, info):
+        self.unregistered.append(info)
+
+    def close(self):
+        self.closed = True
+
+
+class DiscoveryTest(unittest.TestCase):
+    def test_degrades_without_zeroconf(self):
+        with patch.object(discovery_module, "ZC_AVAILABLE", False):
+            found = Discovery("stockloc.local", ips_provider=lambda: ["10.0.0.5"])
+            self.assertFalse(found.available)
+            self.assertFalse(found.start(8761))
+            self.assertEqual(found.state, "unavailable")
+            self.assertIn("zeroconf", found.error)
+            # 没有依赖时 refresh/stop 也只是空操作，不抛异常。
+            self.assertFalse(found.refresh())
+            found.stop()
+            self.assertEqual(found.state, "unavailable")
+
+    def test_broadcast_registers_updates_and_unregisters(self):
+        ips = ["10.0.0.5"]
+        fake = _FakeZeroconf()
+        with patch.object(discovery_module, "ZC_AVAILABLE", True), patch.object(
+            discovery_module, "ServiceInfo", _FakeServiceInfo
+        ):
+            found = Discovery(
+                "stockloc.local",
+                ips_provider=lambda: list(ips),
+                zc_factory=lambda: fake,
+                poll_interval=3600,
+            )
+            self.assertTrue(found.start(8761))
+            self.assertEqual(found.state, "running")
+            self.assertEqual(len(fake.registered), 1)
+            info = fake.registered[0]
+            self.assertEqual(info.type, "_https._tcp.local.")
+            self.assertEqual(info.name, "StockLoc._https._tcp.local.")
+            self.assertEqual(info.server, "stockloc.local.")
+            self.assertEqual(info.addresses, ["10.0.0.5"])
+            self.assertEqual(info.port, 8761)
+            self.assertEqual(info.properties, {"path": "/", "ver": "1"})
+            self.assertEqual(found.ips, ("10.0.0.5",))
+
+            # IP 变了：同一份记录就地更新，不重复注册。
+            ips[:] = ["10.0.0.9"]
+            self.assertTrue(found.refresh())
+            self.assertEqual(len(fake.updated), 1)
+            self.assertEqual(fake.updated[0].addresses, ["10.0.0.9"])
+
+            # 网卡全掉了：注销记录，等地址回来。
+            ips.clear()
+            self.assertTrue(found.refresh())
+            self.assertEqual(len(fake.unregistered), 1)
+            self.assertEqual(fake.unregistered[0].addresses, ["10.0.0.9"])
+            self.assertEqual(found.state, "running")
+
+            # 地址回来：重新注册。
+            ips.append("10.0.0.7")
+            self.assertTrue(found.refresh())
+            self.assertEqual(len(fake.registered), 2)
+            self.assertEqual(fake.registered[1].addresses, ["10.0.0.7"])
+
+            found.stop()
+            self.assertFalse(found.running)
+            self.assertEqual(found.state, "off")
+            self.assertTrue(fake.closed)
+
+    def test_broadcast_failure_is_reported_not_raised(self):
+        def boom():
+            raise RuntimeError("no network")
+
+        with patch.object(discovery_module, "ZC_AVAILABLE", True), patch.object(
+            discovery_module, "ServiceInfo", _FakeServiceInfo
+        ):
+            found = Discovery(
+                "stockloc.local", ips_provider=lambda: ["10.0.0.5"], zc_factory=boom
+            )
+            self.assertFalse(found.start(8761))
+            self.assertEqual(found.state, "error")
+            self.assertIn("no network", found.error)
+            found.stop()
 
 
 class ServerTest(unittest.TestCase):
@@ -363,6 +550,66 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(response.status, 200)
         finally:
             again.stop()
+
+
+class AppHostTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(Path(self.tmp.name) / "stock.db")
+        self.app = MobileApp(self.store, port=0, host="mybox.local")
+        self.app.start()
+        self.ctx = ssl._create_unverified_context()
+
+    def tearDown(self):
+        self.app.stop()
+        self.store.conn.close()
+
+    def _ping(self, host: str) -> int:
+        request = urllib.request.Request(
+            f"https://127.0.0.1:{self.app.port}/api/ping",
+            headers={"Host": host},
+        )
+        with urllib.request.urlopen(request, context=self.ctx, timeout=8) as response:
+            return response.status
+
+    def test_primary_url_uses_configured_host(self):
+        self.assertEqual(
+            self.app.primary_url, f"https://mybox.local:{self.app.port}"
+        )
+        self.assertEqual(
+            self.app.cert_download_url(),
+            f"https://mybox.local:{self.app.port}/cert.crt",
+        )
+        self.assertIn("mybox.local", self.app.allowed_hosts)
+        self.assertEqual(self._ping("mybox.local"), 200)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._ping("oldname.local")
+        self.assertEqual(ctx.exception.code, 403)
+
+    def test_apply_host_resigns_and_serves_new_name(self):
+        changed, host = self.app.apply_host("Other.LOCAL.")
+        self.assertTrue(changed)
+        self.assertEqual(host, "other.local")
+        self.assertEqual(self.app.host, "other.local")
+        self.assertTrue(self.app.running)
+        self.assertIn("other.local", self.app._cert.dns)
+        self.assertIn("other.local", _cert_dns_names(self.app.cert_path))
+        self.assertNotIn("mybox.local", self.app.allowed_hosts)
+        self.assertEqual(self._ping("other.local"), 200)
+
+        # 同一个域名（写法不同）不重启、不重签。
+        before = self.app.cert_path.read_bytes()
+        changed, host = self.app.apply_host(" other.local ")
+        self.assertFalse(changed)
+        self.assertEqual(host, "other.local")
+        self.assertEqual(self.app.cert_path.read_bytes(), before)
+
+        # 非法输入回退默认域名。
+        changed, host = self.app.apply_host("not a host")
+        self.assertTrue(changed)
+        self.assertEqual(host, DEFAULT_HOST)
+        self.assertIn(DEFAULT_HOST, self.app._cert.dns)
 
 
 if __name__ == "__main__":

@@ -17,11 +17,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QCoreApplication, QTimer
+from PySide6.QtCore import QCoreApplication, QSettings, QTimer
 
 from ..store import Store
 from .auth import AuthStore
-from .certs import CertInfo, ensure_cert
+from .certs import DEFAULT_HOST, CertInfo, ensure_cert, normalize_host
+from .discovery import Discovery
 from .server import APP_NAME, API_VERSION, MobileServer
 
 log = logging.getLogger("stockloc.mobile")
@@ -29,6 +30,15 @@ log = logging.getLogger("stockloc.mobile")
 DEFAULT_PORT = 8761
 PORT_TRIES = 10
 WRITE_QUEUE_SIZE = 64
+
+
+def _configured_host() -> str:
+    """读面板保存的域名；没有、读不到或非法都回退默认值。"""
+    try:
+        value = QSettings("stockloc", "mobile").value("host", DEFAULT_HOST)
+    except Exception:
+        return DEFAULT_HOST
+    return normalize_host(value)
 
 
 class MobileError(Exception):
@@ -112,6 +122,7 @@ class MobileApp:
         root: str | Path | None = None,
         port: int = DEFAULT_PORT,
         auth: AuthStore | None = None,
+        host: str | None = None,
     ):
         self.store = store
         self.root = Path(root) if root else Path(store.path).parent
@@ -120,6 +131,9 @@ class MobileApp:
         self.api_version = API_VERSION
         self._requested_port = int(port)
         self._port = int(port)
+        # 域名来自面板的 QSettings("stockloc","mobile") host，显式传入优先（测试用）。
+        self._host = normalize_host(_configured_host() if host is None else host)
+        self._discovery = Discovery(self._host)
         self._cert: CertInfo | None = None
         self._server: MobileServer | None = None
         self._read: ReadStore | None = None
@@ -136,6 +150,34 @@ class MobileApp:
         return self._server.actual_port if self._server is not None else self._port
 
     @property
+    def host(self) -> str:
+        """面板里配置的域名（不带结尾点）。"""
+        return self._host
+
+    @property
+    def discovery(self) -> Discovery:
+        return self._discovery
+
+    def apply_host(self, text: str) -> tuple[bool, str]:
+        """改域名：返回 (是否变化, 规范化后的域名)。
+
+        运行中会先停服务、重签证书、再按请求端口重新打开；证书换了，手机要重新信任一次。
+        QSettings 的持久化由面板负责（这里不写，免得测试污染真实配置）。
+        """
+        host = normalize_host(text)
+        if host == self._host:
+            return False, host
+        was_running = self.running
+        if was_running:
+            self.stop()
+        self._host = host
+        self._discovery.stop()
+        self._discovery = Discovery(host)
+        if was_running:
+            self.start()
+        return True, host
+
+    @property
     def cert_path(self) -> Path:
         if self._cert is not None:
             return self._cert.cert
@@ -150,8 +192,8 @@ class MobileApp:
     @property
     def allowed_hosts(self) -> frozenset[str]:
         if self._cert is None:
-            return frozenset({"localhost", "127.0.0.1"})
-        return self._cert.allowed_hosts
+            return frozenset({"localhost", "127.0.0.1", self._host})
+        return self._cert.allowed_hosts | {self._host}
 
     @property
     def read_store(self) -> ReadStore | None:
@@ -161,7 +203,7 @@ class MobileApp:
         if self.running:
             return self.port
         try:
-            self._cert = ensure_cert(self.root / "tls")
+            self._cert = ensure_cert(self.root / "tls", host=self._host)
             self._read = ReadStore(self.store.path)
 
             last_error: OSError | None = None
@@ -198,8 +240,11 @@ class MobileApp:
             self._server = server
             self.auth.issue_code()
             self._start_timer()
+            # 广播失败只影响手机能不能用域名找到电脑，不影响服务本身。
+            self._discovery.start(self.port)
         except Exception:
             # 启动失败时别留下没人关的 SQLite 连接 / 半个监听 socket。
+            self._discovery.stop()
             read, self._read = self._read, None
             if read is not None:
                 read.close()
@@ -213,6 +258,7 @@ class MobileApp:
 
     def stop(self) -> None:
         self._stop_timer()
+        self._discovery.stop()
         server, self._server = self._server, None
         if server is not None:
             server.stop()
@@ -256,7 +302,15 @@ class MobileApp:
         return self.auth.paired_count
 
     # ---------------- 地址 ----------------
+    @property
+    def primary_url(self) -> str:
+        """面板的主地址：域名优先，手机不用记 IP。服务没开时返回空串。"""
+        if not self.running:
+            return ""
+        return f"https://{self._host}:{self.port}"
+
     def addresses(self) -> list[str]:
+        """备用地址：按 IP 直连，给不解析 .local 的安卓用。"""
         if not self.running:
             return []
         result: list[str] = []
@@ -268,10 +322,10 @@ class MobileApp:
         return result
 
     def cert_download_url(self) -> str:
-        addresses = self.addresses()
-        if not addresses:
+        base = self.primary_url
+        if not base:
             return ""
-        return addresses[0].rstrip("/") + "/cert.crt"
+        return base.rstrip("/") + "/cert.crt"
 
     # ---------------- 写队列（阶段 2/3 使用） ----------------
     def submit_write(self, fn: Callable[[Store], Any], timeout: float = 3.0) -> Any:

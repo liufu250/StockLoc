@@ -1,7 +1,8 @@
 """局域网 HTTPS 用的自签证书。
 
-证书放 <数据目录>/tls/，SAN 覆盖 localhost、127.0.0.1、本机 IPv4 和机器名（含 .local）。
-换了 Wi-Fi / IP 变化后，已有的证书不再覆盖新地址，ensure_cert 会自动重签。
+证书放 <数据目录>/tls/，SAN 覆盖 localhost、127.0.0.1、本机 IPv4、机器名（含 .local）
+以及面板里配置的域名（默认 stockloc.local，走 mDNS 广播）。
+换了 Wi-Fi / IP 变化、或改了域名后，已有的证书不再覆盖新名字，ensure_cert 会自动重签。
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -21,6 +23,36 @@ log = logging.getLogger("stockloc.mobile")
 CERT_NAME = "cert.pem"
 KEY_NAME = "key.pem"
 VALID_DAYS = 825  # iOS 对服务器证书的上限，留足余量
+
+DEFAULT_HOST = "stockloc.local"
+HOST_MAX_LEN = 253  # DNS 名字总长上限；单个标签另有 63 的检查
+
+
+def normalize_host(text: object) -> str:
+    """把用户输入的域名收敛成证书 SAN / 面板地址能用的形式。
+
+    小写、去首尾空格和结尾点，只允许 [a-z0-9.-]，至少一个点；任何不合法都回退默认值。
+    纯 IP 串（192.168.1.5）会被拒绝：那种情况应该直接用备用 IP 地址。
+    """
+    raw = str(text or "").strip().lower().rstrip(".")
+    if not raw or len(raw) > HOST_MAX_LEN:
+        return DEFAULT_HOST
+    if not re.fullmatch(r"[a-z0-9.-]+", raw):
+        return DEFAULT_HOST
+    if "." not in raw or raw.startswith(".") or ".." in raw:
+        return DEFAULT_HOST
+    labels = raw.split(".")
+    for label in labels:
+        if not label or len(label) > 63 or label.startswith("-") or label.endswith("-"):
+            return DEFAULT_HOST
+    # 纯数字结尾不是合法域名；IPv4 字面量单独识别（ipaddress 不认 1.2.3 这种短串）。
+    if labels[-1].isdigit():
+        return DEFAULT_HOST
+    try:
+        ipaddress.ip_address(raw)
+    except ValueError:
+        return raw
+    return DEFAULT_HOST
 
 
 @dataclass(frozen=True)
@@ -71,12 +103,13 @@ def lan_ipv4_addresses() -> list[str]:
     return sorted(set(result))
 
 
-def local_names() -> tuple[set[str], set[str]]:
-    """证书需要的 DNS 名与 IP。"""
-    host = (socket.gethostname() or "").strip().lower()
-    short = host.split(".")[0] if host else ""
-    dns = {"localhost", "stockloc.local"}
-    for name in (host, short, f"{short}.local" if short else ""):
+def local_names(host: str = DEFAULT_HOST) -> tuple[set[str], set[str]]:
+    """证书需要的 DNS 名与 IP。host 是面板里配置的域名（不带结尾点）。"""
+    host = normalize_host(host)
+    machine = (socket.gethostname() or "").strip().lower()
+    short = machine.split(".")[0] if machine else ""
+    dns = {"localhost", host}
+    for name in (machine, short, f"{short}.local" if short else ""):
         if not name:
             continue
         try:
@@ -93,12 +126,12 @@ def cert_paths(directory: str | Path) -> tuple[Path, Path]:
     return base / CERT_NAME, base / KEY_NAME
 
 
-def ensure_cert(directory: str | Path) -> CertInfo:
-    """有可用的证书就复用，否则生成一张自签证书。"""
+def ensure_cert(directory: str | Path, host: str = DEFAULT_HOST) -> CertInfo:
+    """有可用的证书就复用，否则生成一张自签证书。host 变了（SAN 不再覆盖）会重签。"""
     base = Path(directory)
     base.mkdir(parents=True, exist_ok=True)
     _chmod(base, 0o700)
-    dns, ips = local_names()
+    dns, ips = local_names(host)
     cert_path, key_path = cert_paths(base)
 
     if cert_path.exists() and key_path.exists() and _covers(cert_path, key_path, dns, ips):
