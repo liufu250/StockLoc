@@ -132,6 +132,12 @@ class HealthTest(ApiTestBase):
         self.assertFalse(data["tls"])  # 明文连接就等于 False，不写死
         self.assertTrue(data["needs_pair"] is False)
         self.assertEqual(data["paired"], 1)
+        # 手机靠 server_id 认「还是不是那台电脑」；scheme/port 用来重组地址。
+        self.assertRegex(data["server_id"], r"^[0-9a-f]{16}$")
+        self.assertEqual(data["server_id"], self.app.server_id)
+        self.assertEqual(data["server_name"], self.app.server_name)
+        self.assertEqual(data["port"], self.app.port)
+        self.assertEqual(data["scheme"], "http")
         # 不许泄露任何库存数据
         for key in ("pn", "box", "name", "boxes", "items", "slots"):
             self.assertNotIn(key, data)
@@ -183,6 +189,7 @@ class TlsHealthTest(unittest.TestCase):
                     )
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertTrue(response.json()["tls"])
+                self.assertEqual(response.json()["scheme"], "https")
             finally:
                 app.stop()
                 store.conn.close()

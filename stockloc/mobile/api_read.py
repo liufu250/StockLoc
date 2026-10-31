@@ -226,6 +226,11 @@ class ReadApi:
             "api": API_VERSION,
             "schema": info["schema"],
             "tls": bool(tls),
+            # 手机靠 server_id 判断「还是不是那台电脑」；scheme/port 用于重组地址。
+            "server_id": str(self.app.server_id),
+            "server_name": str(self.app.server_name),
+            "port": int(self.app.port),
+            "scheme": "https" if tls else "http",
             "needs_pair": not configured,
             "paired": int(self.app.paired_count),
             # 阶段 1 的页面用这个字段；保留它不破坏老客户端。

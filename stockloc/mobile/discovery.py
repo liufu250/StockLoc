@@ -1,13 +1,19 @@
-"""局域网域名广播（mDNS / zeroconf）。
+"""局域网服务广播（mDNS / zeroconf）。
 
-手机拿不到主机名就只能输 IP，换 Wi-Fi 后地址还会变。这里用 zeroconf 广播两件事：
-- 主机名 <host>. 的 A 记录，指向本机当前所有局域网 IPv4（默认 stockloc.local）；
-- _https._tcp 服务记录（实例 StockLoc，TXT 带 path=/、ver=1），供服务发现与调试。
+手机扫一次码后要「认对机器、IP 变了还能找回来」，所以广播里必须带一个每台电脑
+独有的标识（server_id，见 identity.py）：
+
+- 服务类型 ``_stockloc._tcp.local.``，实例名 ``StockLoc-<server_id 前 6 位>``。
+  同一网段两台电脑实例名不同，不会互相覆盖；zeroconf 万一还是发现重名，会自己
+  加 ``-2`` 后缀，``Discovery.instance`` / ``name_conflict`` 把这件事实报给面板。
+- TXT：``id=<完整 server_id>``、``name=<电脑显示名，默认主机名>``、
+  ``scheme=http|https``、``ver=1``、``path=/``。
+- SRV 端口 = 服务实际监听端口；A 记录 = 本机当前所有局域网 IPv4。
+- 后台线程每 POLL_INTERVAL 秒比一次 IP 与端口，变了就 ``update_service``。
 
 约定：
 - zeroconf 是可选依赖。没装时 available=False，start() 只把状态记成 unavailable，
-  主程序和服务照常跑，只是手机要靠用户在路由器里配静态 DNS 或直接用 IP。
-- 后台线程每 POLL_INTERVAL 秒看一眼 IP 有没有变，变了重新注册；stop() 干净注销。
+  主程序和服务照常跑，只是手机不能自动发现。
 - 任何异常都只写日志、改状态，绝不往上抛——广播失败不该影响手机访问服务本身。
 """
 
@@ -23,11 +29,13 @@ from .certs import DEFAULT_HOST, lan_ipv4_addresses
 
 log = logging.getLogger("stockloc.mobile")
 
-SERVICE_TYPE = "_https._tcp.local."
-SERVICE_NAME = "StockLoc._https._tcp.local."
+SERVICE_TYPE = "_stockloc._tcp.local."
+INSTANCE_PREFIX = "StockLoc"
+TXT_VER = "1"
 SERVICE_TTL = 120
 HOST_TTL = 120
 POLL_INTERVAL = 5.0
+SCHEMES = ("http", "https")
 
 try:  # 可选依赖：装坏了也当没装，不要让 import 把整个程序拖垮
     from zeroconf import ServiceInfo, Zeroconf
@@ -39,6 +47,16 @@ except Exception:  # ImportError 为主
     ZC_AVAILABLE = False
 
 
+def mdns_instance(server_id: str) -> str:
+    """实例名短标签（不含服务类型）：StockLoc-<前 6 位小写 hex>。"""
+    short = str(server_id or "").strip().lower()[:6]
+    return f"{INSTANCE_PREFIX}-{short}" if short else INSTANCE_PREFIX
+
+
+def mdns_fqdn(server_id: str) -> str:
+    return f"{mdns_instance(server_id)}.{SERVICE_TYPE}"
+
+
 class Discovery:
     """一条 mDNS 广播的生命周期。由 MobileApp 在服务启动/停止时调用。"""
 
@@ -46,11 +64,17 @@ class Discovery:
         self,
         host: str = DEFAULT_HOST,
         *,
+        server_id: str = "",
+        name: str = "",
+        scheme: str = "http",
         ips_provider: Callable[[], list[str]] = lan_ipv4_addresses,
         zc_factory: Callable[[], object] | None = None,
         poll_interval: float = POLL_INTERVAL,
     ):
         self.host = host
+        self.server_id = str(server_id or "").strip().lower()
+        self.name = (name or "").strip() or socket.gethostname() or INSTANCE_PREFIX
+        self.scheme = scheme if scheme in SCHEMES else "http"
         self._ips_provider = ips_provider
         self._zc_factory = zc_factory or Zeroconf
         self._poll_interval = poll_interval
@@ -63,6 +87,10 @@ class Discovery:
         self._port = 0
         self._state = "off"  # off / running / error / unavailable
         self._error = ""
+        # 实例名：请求的名字 vs zeroconf 实际用的名字（重名时它会加 -2）。
+        self._requested_name = mdns_fqdn(self.server_id)
+        self._actual_name = ""
+        self._name_conflict = False
 
     # ---------------- 状态 ----------------
     @property
@@ -89,6 +117,18 @@ class Discovery:
     def port(self) -> int:
         return self._port
 
+    @property
+    def instance(self) -> str:
+        """实际广播的实例名短标签；重名时带 zeroconf 加的 ``-2`` 后缀。"""
+        full = self._actual_name or self._requested_name
+        suffix = "." + SERVICE_TYPE
+        return full[: -len(suffix)] if full.endswith(suffix) else full
+
+    @property
+    def name_conflict(self) -> bool:
+        """zeroconf 有没有因为重名改过实例名。"""
+        return self._name_conflict
+
     # ---------------- 启停 ----------------
     def start(self, port: int = 0) -> bool:
         """开始广播；返回是否真的发出去了。任何失败都记状态并返回 False。"""
@@ -108,6 +148,7 @@ class Discovery:
             info = self._build_info(ips)
             if info is not None:
                 zc.register_service(info, allow_name_change=True)
+                self._note_name(info)
         except Exception as exc:
             log.warning("mDNS 广播启动失败：%s", exc)
             self._release(zc, info)
@@ -132,9 +173,11 @@ class Discovery:
         self._thread = thread
         thread.start()
         log.info(
-            "mDNS 广播已启动：%s.local → %s",
+            "mDNS 广播已启动：%s（%s）→ %s.local:%s",
+            self.instance,
+            self.server_id or "无 server_id",
             self.host,
-            ", ".join(ips) or "（暂无局域网地址）",
+            self._port,
         )
         return True
 
@@ -157,6 +200,8 @@ class Discovery:
             self._info = None
             self._ips = ()
         self._release(zc, info)
+        self._actual_name = ""
+        self._name_conflict = False
         if not ZC_AVAILABLE:
             self._state = "unavailable"
             self._error = "未安装 zeroconf"
@@ -164,14 +209,20 @@ class Discovery:
             self._state = "off"
             self._error = ""
 
+    def set_port(self, port: int) -> bool:
+        """服务换了监听端口：立刻按新端口刷一次 SRV（没在广播就只记下来）。"""
+        self._port = int(port)
+        return self.refresh() if self.running else False
+
     def refresh(self) -> bool:
-        """本机地址变了就重新注册；返回是否发生了更新。"""
+        """本机地址或监听端口变了就重新注册；返回是否发生了更新。"""
         with self._lock:
             zc, old, old_ips = self._zc, self._info, self._ips
         if zc is None:
             return False
         ips = self._collect_ips()
-        if ips == old_ips:
+        # 端口也要比：服务换端口后手机得靠新的 SRV 端口连回来。
+        if ips == old_ips and (old is None or int(old.port) == self._port):
             return False
         try:
             if not ips:
@@ -181,6 +232,8 @@ class Discovery:
                 with self._lock:
                     self._info = None
                     self._ips = ()
+                    self._actual_name = ""
+                    self._name_conflict = False
                 self._state = "running"
                 self._error = ""
                 log.info("mDNS：本机暂无局域网地址，已暂停广播")
@@ -189,6 +242,7 @@ class Discovery:
             info = self._build_info(ips)
             if old is None:
                 zc.register_service(info, allow_name_change=True)
+                self._note_name(info)
             else:
                 update = getattr(zc, "update_service", None)
                 if update is not None:
@@ -196,12 +250,19 @@ class Discovery:
                 else:  # 很老的 zeroconf 没有 update_service
                     zc.unregister_service(old)
                     zc.register_service(info, allow_name_change=True)
+                    self._note_name(info)
             with self._lock:
                 self._info = info
                 self._ips = ips
             self._state = "running"
             self._error = ""
-            log.info("mDNS 地址已更新：%s.local → %s", self.host, ", ".join(ips))
+            log.info(
+                "mDNS 已更新：%s → %s.local:%s (%s)",
+                self.instance,
+                self.host,
+                self._port,
+                ", ".join(ips),
+            )
             return True
         except Exception as exc:
             log.warning("mDNS 重新广播失败：%s", exc)
@@ -236,14 +297,33 @@ class Discovery:
             return None
         return ServiceInfo(
             SERVICE_TYPE,
-            SERVICE_NAME,
+            self._requested_name,
             addresses=[socket.inet_aton(ip) for ip in ips],
             port=self._port,
-            properties={"path": "/", "ver": "1"},
+            properties={
+                "id": self.server_id,
+                "name": self.name,
+                "scheme": self.scheme,
+                "ver": TXT_VER,
+                "path": "/",
+            },
             server=f"{self.host}.",
             host_ttl=HOST_TTL,
             other_ttl=SERVICE_TTL,
         )
+
+    def _note_name(self, info) -> None:
+        """记住 zeroconf 实际用的名字；被改名（重名冲突）时留一行日志。"""
+        actual = str(getattr(info, "name", "") or self._requested_name)
+        was = self._name_conflict
+        self._actual_name = actual
+        self._name_conflict = actual != self._requested_name
+        if self._name_conflict and not was:
+            log.warning(
+                "mDNS 实例名冲突，已改为 %s（原 %s）",
+                self.instance,
+                self._requested_name,
+            )
 
     @staticmethod
     def _release(zc, info) -> None:

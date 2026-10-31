@@ -11,8 +11,10 @@ from __future__ import annotations
 import shutil
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -59,6 +61,79 @@ QLabel#appVersion {
 }
 QCheckBox#power { font-size: 10.5pt; font-weight: 600; }
 """
+
+try:  # 二维码是可选的：没装 segno 时面板降级成只显示文字，不影响其它功能
+    import segno as _segno
+except Exception:  # 装坏了也不能拖垮面板
+    _segno = None
+
+# 面板上的二维码约 200×200：边长不足 200 时放大整倍数，静区固定 8 像素。
+QR_MIN_PIXELS = 200
+QR_QUIET_PX = 8
+PAIR_SCHEME = "stockloc://pair"
+
+
+def _origin(url: str) -> str:
+    """把地址裁成 scheme://host:port：去掉路径、查询与结尾斜杠；不合法返回空串。
+
+    二维码里只能放 origin（手机端会拼 /api/pair），所以带了路径的地址也要裁干净。
+    """
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:  # 端口不是数字 / 超出范围
+        return ""
+    if parts.scheme.lower() not in {"http", "https"}:
+        return ""
+    if "@" in parts.netloc or not parts.hostname or port is None:
+        return ""
+    return f"{parts.scheme.lower()}://{parts.netloc}"
+
+
+def pair_payload(origin: str, code: str) -> str:
+    """扫码载荷：stockloc://pair?host=<urlquote(origin)>&code=<6 位码>&v=1。
+
+    origin 或码不合法时返回空串——调用方据此只显示文字，不画一张错的二维码。
+    """
+    clean = _origin(origin)
+    text = str(code or "").strip()
+    if not clean or not (len(text) == 6 and text.isascii() and text.isdigit()):
+        return ""
+    return f"{PAIR_SCHEME}?host={quote(clean, safe='')}&code={text}&v=1"
+
+
+def pair_qr_image(payload: str) -> QImage | None:
+    """把载荷画成白底黑块的 QImage；没装 segno 或载荷为空时返回 None。
+
+    缩放取整数倍（模块边界对齐像素，扫起来不糊），整张图不小于 QR_MIN_PIXELS。
+    """
+    if _segno is None or not payload:
+        return None
+    try:
+        qr = _segno.make(payload, error="m", micro=False)
+        matrix = qr.matrix
+    except Exception:  # segno 内部出错也只降级，别让面板崩
+        return None
+
+    modules = len(matrix)
+    scale = max(1, -(-(QR_MIN_PIXELS - 2 * QR_QUIET_PX) // modules))
+    side = modules * scale + 2 * QR_QUIET_PX
+    image = QImage(side, side, QImage.Format_RGB32)
+    image.fill(0xFFFFFFFF)
+    for row, cells in enumerate(matrix):
+        for col, dark in enumerate(cells):
+            if not dark:
+                continue
+            x0 = QR_QUIET_PX + col * scale
+            y0 = QR_QUIET_PX + row * scale
+            for y in range(y0, y0 + scale):
+                for x in range(x0, x0 + scale):
+                    image.setPixel(x, y, 0xFF000000)
+    return image
+
 
 
 _SERVICE: MobileApp | None = None
@@ -141,6 +216,10 @@ class MobileDialog(QDialog):
         # 服务实例与启动自动监听共用，避免两边各开一个抢同一个端口。
         self._service = mobile_service(store)
         self._ticks = 0
+        # 二维码状态：payload 给测试与保存按钮看，_qr_key 用来跳过没变化的重复绘制。
+        self.qr_payload = ""
+        self._qr_image: QImage | None = None
+        self._qr_key: tuple[str, bool] | None = None
 
         # ---- 顶部：开关 ----
         title = QLabel("手机访问")
@@ -255,6 +334,12 @@ class MobileDialog(QDialog):
         self.mdns_label.setObjectName("hint")
         self.mdns_label.setWordWrap(True)
 
+        # 这台电脑的身份：手机记住 server_id，两台电脑同网段时靠实例名区分。
+        self.identity_label = QLabel("")
+        self.identity_label.setObjectName("hint")
+        self.identity_label.setWordWrap(True)
+        self.identity_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
         # 域名（写进证书 SAN，也写进 mDNS 广播）。
         self.host_edit = QLineEdit()
         self.host_edit.setPlaceholderText(DEFAULT_HOST)
@@ -293,6 +378,7 @@ class MobileDialog(QDialog):
 
         box.addLayout(primary_row)
         box.addWidget(self.mdns_label)
+        box.addWidget(self.identity_label)
         box.addLayout(host_row)
         box.addWidget(self.fallback_toggle)
         box.addWidget(self.addr_list)
@@ -310,21 +396,52 @@ class MobileDialog(QDialog):
 
         self.refresh_code_btn = QPushButton("换一个")
         self.refresh_code_btn.clicked.connect(self._refresh_code_clicked)
-        code_row = QHBoxLayout()
-        code_row.setSpacing(16)
-        code_row.addWidget(self.code_label)
-        code_row.addStretch(1)
-        code_row.addWidget(self.refresh_code_btn)
+        self.save_qr_btn = QPushButton("保存二维码")
+        self.save_qr_btn.clicked.connect(self._save_qr)
+        self.save_qr_btn.setEnabled(False)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addWidget(self.save_qr_btn)
+        buttons.addWidget(self.refresh_code_btn)
+        buttons.addStretch(1)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(8)
+        text_col.addWidget(self.code_label)
+        text_col.addWidget(self.code_left)
+        text_col.addLayout(buttons)
+        text_col.addStretch(1)
+
+        # 二维码：手机 App 扫码就带上地址和配对码，不用手打。
+        self.qr_label = QLabel()
+        self.qr_label.setAlignment(Qt.AlignCenter)
+        self.qr_label.setVisible(False)
+        self.qr_hint = QLabel("")
+        self.qr_hint.setObjectName("hint")
+        self.qr_hint.setWordWrap(True)
+        self.qr_hint.setMaximumWidth(QR_MIN_PIXELS)
+        self.qr_hint.setAlignment(Qt.AlignCenter)
+        self.qr_hint.setVisible(False)
+        qr_col = QVBoxLayout()
+        qr_col.setSpacing(6)
+        qr_col.addWidget(self.qr_label)
+        qr_col.addWidget(self.qr_hint)
+        qr_col.addStretch(1)
+
+        pair_row = QHBoxLayout()
+        pair_row.setSpacing(18)
+        pair_row.addLayout(text_col, 1)
+        pair_row.addLayout(qr_col)
 
         hint = QLabel(
             "配对码 180 秒内有效，用一次就失效；同一台手机连续输错 5 次会锁 5 分钟。"
-            "手机端配对界面在阶段 2 提供，现在可以用它调用 /api/pair 换取 token。"
+            "手机端也可以直接扫上面的二维码，自动填好地址和配对码。"
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
 
-        box.addLayout(code_row)
-        box.addWidget(self.code_left)
+        box.addLayout(pair_row)
         box.addWidget(hint)
         return frame
 
@@ -555,6 +672,7 @@ class MobileDialog(QDialog):
         self._refresh_status()
         self._refresh_addresses()
         self._refresh_mdns()
+        self._refresh_identity()
         self._refresh_code()
         self._refresh_devices()
         self._refresh_cert()
@@ -638,7 +756,11 @@ class MobileDialog(QDialog):
             color = "#7a8497"
         elif discovery.state == "running":
             ips = "、".join(discovery.ips) or "暂无局域网地址"
-            text = f"mDNS 广播中：{discovery.host}.local → {ips}"
+            host = discovery.host
+            fqdn = host if host.endswith(".local") else f"{host}.local"
+            text = f"mDNS 广播中：{discovery.instance}（{fqdn}:{discovery.port}）→ {ips}"
+            if discovery.name_conflict:
+                text += f"；实例名冲突，已改为 {discovery.instance}"
             color = "#197a45"
         elif discovery.state == "error":
             text = (
@@ -651,6 +773,17 @@ class MobileDialog(QDialog):
             color = "#7a8497"
         self.mdns_label.setText(text)
         self.mdns_label.setStyleSheet(f"color: {color};")
+
+    def _refresh_identity(self) -> None:
+        """这台电脑的身份：手机认 server_id，人认「实例名 · 显示名」。
+
+        两台电脑 + 两台手机时，用户在手机上看到的就是这一行里的 server_id 与
+        实例名；两台电脑的 server_id 不同，手机不会连错。
+        """
+        self.identity_label.setText(
+            f"这台：{self._service.discovery.instance} · {self._service.server_name}"
+            f"（server_id {self._service.server_id}，手机据此认机器）"
+        )
 
     def _copy_address(self) -> None:
         address = self._service.primary_url
@@ -718,19 +851,84 @@ class MobileDialog(QDialog):
         self._set_status(f"域名已更新：{host}", ok=True)
 
     def _refresh_code(self) -> None:
+        code: str | None = None
+        left = 0.0
+        if self._service.running:
+            code, left = self._service.pairing_code()
+
         if not self._service.running:
             self.code_label.setText("— — —")
             self.code_left.setText("启动后生成 6 位一次性配对码")
             self.refresh_code_btn.setEnabled(False)
-            return
-        self.refresh_code_btn.setEnabled(True)
-        code, left = self._service.pairing_code()
-        if not code:
+        elif not code:
             self.code_label.setText("— — —")
             self.code_left.setText("配对码已过期，点「换一个」重新生成")
+            self.refresh_code_btn.setEnabled(True)
+        else:
+            self.code_label.setText(f"{code[:3]} {code[3:]}")
+            self.code_left.setText(f"{int(left) // 60}:{int(left) % 60:02d} 后失效")
+            self.refresh_code_btn.setEnabled(True)
+        self._refresh_qr()
+
+    def _refresh_qr(self) -> None:
+        """按「当前主地址 + 当前配对码」重建二维码。
+
+        码刷新、换域名、换端口、切 HTTP/HTTPS 都会走到这里（都经 _refresh_all）；
+        内容没变就不重画，倒计时每秒喊一次也不会闪。
+        """
+        payload = ""
+        if self._service.running:
+            code, _left = self._service.pairing_code()
+            payload = pair_payload(self._service.primary_url, code or "")
+
+        key = (payload, _segno is not None)
+        if key == self._qr_key:
             return
-        self.code_label.setText(f"{code[:3]} {code[3:]}")
-        self.code_left.setText(f"{int(left) // 60}:{int(left) % 60:02d} 后失效")
+        self._qr_key = key
+        self.qr_payload = payload
+        self._qr_image = pair_qr_image(payload)
+
+        if self._qr_image is None:
+            self.qr_label.clear()
+            self.qr_label.setVisible(False)
+            self.save_qr_btn.setEnabled(False)
+            if _segno is None:
+                text = "未安装 segno，无法显示二维码"
+            elif self._service.running:
+                text = "没有可扫码的配对码"
+            else:
+                text = "服务启动后显示二维码"
+            self.qr_hint.setText(text)
+            self.qr_hint.setVisible(True)
+            return
+
+        self.qr_label.setPixmap(QPixmap.fromImage(self._qr_image))
+        self.qr_label.setVisible(True)
+        self.save_qr_btn.setEnabled(True)
+        self.qr_hint.setText("手机 App 扫码，自动填好地址和配对码")
+        self.qr_hint.setVisible(True)
+
+    def _save_qr(self) -> bool:
+        """把当前二维码存成 PNG；按钮与测试都走这里，写失败只落在状态行。"""
+        if self._qr_image is None:
+            self._set_status("当前没有二维码可保存", error=True)
+            return False
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "保存配对二维码",
+            str(Path.home() / "stockloc-pair.png"),
+            "PNG 图片 (*.png);;所有文件 (*)",
+        )
+        if not target:
+            return False
+        path = Path(target)
+        if path.suffix.lower() != ".png":
+            path = path.with_name(path.name + ".png")
+        if not self._qr_image.save(str(path), "PNG"):
+            self._set_status(f"保存失败：{path}", error=True)
+            return False
+        self._set_status(f"二维码已保存：{path}", ok=True)
+        return True
 
     def _refresh_code_clicked(self) -> None:
         if not self._service.running:

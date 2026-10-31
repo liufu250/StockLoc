@@ -33,6 +33,7 @@ from .certs import (
     normalize_host,
 )
 from .discovery import Discovery
+from .identity import ServerIdentity, load_server_identity
 from .ota import AppDist, DIST_DIR_NAME
 from .server import APP_NAME, API_VERSION, MobileServer
 
@@ -184,7 +185,11 @@ class MobileApp:
         self._port = self._requested_port
         # 域名来自面板的 QSettings("stockloc","mobile") host，显式传入优先（测试用）。
         self._host = normalize_host(_configured_host() if host is None else host)
-        self._discovery = Discovery(self._host)
+        # 这台电脑、这个库在手机眼里的身份：server_id 重启不变，复制 data 目录会换新。
+        self.identity: ServerIdentity = load_server_identity(
+            Path(store.path), store.device.device, clash=bool(store.device.clash)
+        )
+        self._discovery = self._new_discovery()
         self._cert: CertInfo | None = None
         self._server: MobileServer | None = None
         self._read: ReadStore | None = None
@@ -226,6 +231,25 @@ class MobileApp:
     def discovery(self) -> Discovery:
         return self._discovery
 
+    @property
+    def server_id(self) -> str:
+        """手机用它认机器：同一个库重启不变，不同电脑不同（见 identity.py）。"""
+        return self.identity.server_id
+
+    @property
+    def server_name(self) -> str:
+        """广播与 /api/health 里的电脑显示名，默认主机名。"""
+        return self.identity.name
+
+    def _new_discovery(self) -> Discovery:
+        """按当前域名 / 传输方式 / 身份造一条广播；改域名时要重造一份。"""
+        return Discovery(
+            self._host,
+            server_id=self.server_id,
+            name=self.server_name,
+            scheme=self._scheme,
+        )
+
     def apply_host(self, text: str) -> tuple[bool, str]:
         """改域名：返回 (是否变化, 规范化后的域名)。
 
@@ -240,7 +264,7 @@ class MobileApp:
             self.stop()
         self._host = host
         self._discovery.stop()
-        self._discovery = Discovery(host)
+        self._discovery = self._new_discovery()
         if was_running:
             self.start()
         return True, host

@@ -15,6 +15,7 @@ data/stock.db-journal
 data/stock.db-shm
 data/stock.db-wal
 data/device*.json
+data/mobile_server*.json
 data/weld_state.json
 data/weld_state.json.tmp
 data/photos/

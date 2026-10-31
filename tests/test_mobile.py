@@ -287,6 +287,9 @@ class DiscoveryTest(unittest.TestCase):
         ):
             found = Discovery(
                 "stockloc.local",
+                server_id="3f9ac1ab12cd34ef",
+                name="zjw",
+                scheme="https",
                 ips_provider=lambda: list(ips),
                 zc_factory=lambda: fake,
                 poll_interval=3600,
@@ -295,12 +298,23 @@ class DiscoveryTest(unittest.TestCase):
             self.assertEqual(found.state, "running")
             self.assertEqual(len(fake.registered), 1)
             info = fake.registered[0]
-            self.assertEqual(info.type, "_https._tcp.local.")
-            self.assertEqual(info.name, "StockLoc._https._tcp.local.")
+            self.assertEqual(info.type, "_stockloc._tcp.local.")
+            self.assertEqual(info.name, "StockLoc-3f9ac1._stockloc._tcp.local.")
+            self.assertEqual(found.instance, "StockLoc-3f9ac1")
+            self.assertFalse(found.name_conflict)
             self.assertEqual(info.server, "stockloc.local.")
             self.assertEqual(info.addresses, ["10.0.0.5"])
             self.assertEqual(info.port, 8761)
-            self.assertEqual(info.properties, {"path": "/", "ver": "1"})
+            self.assertEqual(
+                info.properties,
+                {
+                    "id": "3f9ac1ab12cd34ef",
+                    "name": "zjw",
+                    "scheme": "https",
+                    "ver": "1",
+                    "path": "/",
+                },
+            )
             self.assertEqual(found.ips, ("10.0.0.5",))
 
             # IP 变了：同一份记录就地更新，不重复注册。
@@ -308,6 +322,12 @@ class DiscoveryTest(unittest.TestCase):
             self.assertTrue(found.refresh())
             self.assertEqual(len(fake.updated), 1)
             self.assertEqual(fake.updated[0].addresses, ["10.0.0.9"])
+
+            # 监听端口变了：同样走 update_service，手机靠新 SRV 端口连回来。
+            self.assertTrue(found.set_port(8763))
+            self.assertEqual(len(fake.registered), 1)
+            self.assertEqual(len(fake.updated), 2)
+            self.assertEqual(fake.updated[1].port, 8763)
 
             # 网卡全掉了：注销记录，等地址回来。
             ips.clear()
