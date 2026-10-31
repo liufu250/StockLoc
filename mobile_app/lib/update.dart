@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
@@ -18,11 +19,15 @@ class UpdateException implements Exception {
 }
 
 /// 下载进度。`total == null` 表示不知道总长度（服务端没给 `Content-Length`）。
+///
+/// [bytesPerSecond] 是两次进度之间的平均速度，界面拿它显示 MB/s，
+/// 让用户能区分「网络慢」和「程序卡」。
 class DownloadProgress {
-  const DownloadProgress(this.received, this.total);
+  const DownloadProgress(this.received, this.total, {this.bytesPerSecond});
 
   final int received;
   final int? total;
+  final double? bytesPerSecond;
 
   double? get fraction {
     final size = total;
@@ -32,9 +37,49 @@ class DownloadProgress {
 
   String get text {
     final size = total;
-    if (size == null || size <= 0) return '已下载 ${formatBytes(received)}';
+    final speed = bytesPerSecond;
+    final speedText =
+        speed != null && speed > 0 ? ' · ${formatBytes(speed.round())}/s' : '';
+    if (size == null || size <= 0) {
+      return '已下载 ${formatBytes(received)}$speedText';
+    }
     return '${formatBytes(received)} / ${formatBytes(size)}'
-        '（${(fraction! * 100).toStringAsFixed(0)}%）';
+        '（${(fraction! * 100).toStringAsFixed(0)}%）$speedText';
+  }
+}
+
+/// 进度回调节流：距上次回调 ≥ [interval] 或新增 ≥ [byteStep] 才放行一次。
+///
+/// 几十 MB 的 APK 会分成上千个 socket 分片；每个分片都 `setState` 会让整页重建上千次，
+/// 界面直接卡住、看起来像下载慢。真正写文件的节奏不受影响。
+class ProgressThrottle {
+  ProgressThrottle({
+    this.interval = const Duration(milliseconds: 200),
+    this.byteStep = 1024 * 1024,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final Duration interval;
+  final int byteStep;
+  final DateTime Function() _clock;
+
+  DateTime? _lastAt;
+  int _lastBytes = 0;
+
+  bool shouldEmit(int received, {bool force = false}) {
+    final now = _clock();
+    final lastAt = _lastAt;
+    if (force || lastAt == null) {
+      _lastAt = now;
+      _lastBytes = received;
+      return true;
+    }
+    final byTime = now.difference(lastAt) >= interval;
+    final byBytes = received - _lastBytes >= byteStep;
+    if (!byTime && !byBytes) return false;
+    _lastAt = now;
+    _lastBytes = received;
+    return true;
   }
 }
 
@@ -51,23 +96,39 @@ Future<void> verifyApkSha256(File apk, String expected) async {
   throw UpdateException('sha256', '下载的安装包校验不通过（sha256 对不上），已删除，请点「重试」重新下载。');
 }
 
-/// 下载 APK 到应用缓存目录的 `updates/`。
+/// 写文件时的缓冲区大小：攒够 256 KB 再落盘，减少几十 MB 下载里的系统调用次数。
+const int kDownloadWriteBuffer = 256 * 1024;
+
+/// OTA 安装包目录：**应用私有目录（ApplicationSupport）**下的 `updates/`。
+///
+/// 不能用 `getTemporaryDirectory()`（cache）：Android 存储紧张时会清 cache，
+/// 用户重进 App 就发现包没了、又要重新下载。support 目录不会被系统随意清理。
+/// 对应 `android/app/src/main/res/xml/file_paths.xml` 的 `<files-path>`。
+Future<Directory> defaultUpdatesDirectory() async {
+  final support = await getApplicationSupportDirectory();
+  final dir = Directory('${support.path}/updates');
+  if (!dir.existsSync()) await dir.create(recursive: true);
+  return dir;
+}
+
+/// 下载 APK 到应用私有目录的 `updates/`。
 ///
 /// 断了不删文件：字节留在 `xxx.apk.part`，下次带 `Range` 接着下；
 /// 服务端不支持 Range 就自动从零重来。
 class ApkDownloader {
-  ApkDownloader(this.api, {Future<Directory> Function()? directory})
-    : _directory = directory ?? _cacheUpdatesDir;
+  ApkDownloader(
+    this.api, {
+    Future<Directory> Function()? directory,
+    ProgressThrottle? throttle,
+    DateTime Function()? clock,
+  })  : _directory = directory ?? defaultUpdatesDirectory,
+        _throttle = throttle ?? ProgressThrottle(),
+        _clock = clock ?? DateTime.now;
 
   final ApiClient api;
   final Future<Directory> Function() _directory;
-
-  static Future<Directory> _cacheUpdatesDir() async {
-    final cache = await getTemporaryDirectory();
-    final dir = Directory('${cache.path}/updates');
-    if (!dir.existsSync()) await dir.create(recursive: true);
-    return dir;
-  }
+  final ProgressThrottle _throttle;
+  final DateTime Function() _clock;
 
   /// 下载完成后的文件路径（`stockloc-<version_code>.apk`）。
   Future<File> target(AppRelease release) async =>
@@ -99,26 +160,49 @@ class ApkDownloader {
         ? received + length
         : (release.size > 0 ? release.size : null);
 
-    final sink = part.openWrite(
+    final raf = await part.open(
       mode: append ? FileMode.append : FileMode.write,
     );
+    // 顺序写：攒进 buffer，够 256 KB 才写一次磁盘；写入是 await 的，不会乱序。
+    final buffer = BytesBuilder(copy: false);
+
+    var lastAt = _clock();
+    var lastBytes = received;
+
+    void report({bool force = false}) {
+      if (!_throttle.shouldEmit(received, force: force)) return;
+      final now = _clock();
+      final seconds = now.difference(lastAt).inMicroseconds / 1000000.0;
+      final speed = seconds > 0 ? (received - lastBytes) / seconds : null;
+      lastAt = now;
+      lastBytes = received;
+      onProgress?.call(
+        DownloadProgress(received, total, bytesPerSecond: speed),
+      );
+    }
+
     Future<void> closeQuietly() async {
       try {
-        await sink.close();
+        await raf.close();
       } catch (_) {
         // 关闭失败的根因（磁盘满/断网）下面已经报过了
       }
     }
 
-    onProgress?.call(DownloadProgress(received, total));
+    report(force: true);
     try {
       await for (final chunk in response.stream) {
-        sink.add(chunk);
+        buffer.add(chunk);
         received += chunk.length;
-        onProgress?.call(DownloadProgress(received, total));
+        if (buffer.length >= kDownloadWriteBuffer) {
+          await raf.writeFrom(buffer.takeBytes());
+        }
+        report();
       }
-      await sink.flush();
-      await sink.close();
+      if (buffer.length > 0) await raf.writeFrom(buffer.takeBytes());
+      await raf.flush();
+      await raf.close();
+      report(force: true);
     } on ApiException {
       await closeQuietly();
       rethrow;
@@ -132,7 +216,9 @@ class ApkDownloader {
     } catch (error) {
       await closeQuietly();
       throw UpdateException(
-          'interrupted', '下载中断（$error）。已下载的部分留在缓存里，点「重试」继续。');
+        'interrupted',
+        '下载中断（$error）。已下载的部分留在应用目录里，点「重试」继续。',
+      );
     }
 
     if (release.size > 0 && received != release.size) {
