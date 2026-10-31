@@ -20,7 +20,7 @@ class ApkInstaller {
   Future<void> openInstallSettings() async =>
       _channel.invokeMethod<void>('openSettings');
 
-  /// 交给系统安装器。open_filex 用 FileProvider 把缓存目录里的 APK 变成
+  /// 交给系统安装器。open_filex 用 FileProvider 把应用私有目录里的 APK 变成
   /// `content://…` 再发 `ACTION_VIEW`（`application/vnd.android.package-archive`），
   /// 直接 `file://` 会在 Android 7.0+ 撞 `FileUriExposedException`。
   Future<void> install(File apk) async {
@@ -30,7 +30,7 @@ class ApkInstaller {
     );
     if (result.type == ResultType.done) return;
     throw UpdateException('open_failed', switch (result.type) {
-      ResultType.fileNotFound => '安装包不见了（缓存可能被系统清理了），请重新下载。',
+      ResultType.fileNotFound => '安装包不见了（可能被系统清理了），请重新下载。',
       ResultType.noAppToOpen => '手机上没有能安装 APK 的组件，请在文件管理器里手动打开。',
       ResultType.permissionDenied => '系统不允许读取这个安装包，请重新下载。',
       _ => '打不开安装包：${result.message}',

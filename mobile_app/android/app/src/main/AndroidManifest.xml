@@ -46,9 +46,9 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- OTA 安装包放在应用缓存目录的 updates/ 下。open_filex 按
-             "${applicationId}.fileProvider.com.crazecoder.openfile" 取 content:// URI，
-             所以先把它自带的那份 provider 去掉，换成下面这份只放开 updates/ 的配置
+        <!-- OTA 安装包放在应用私有目录 files/updates/ 下（getApplicationSupportDirectory）。
+             open_filex 按 "${applicationId}.fileProvider.com.crazecoder.openfile" 取 content:// URI，
+             所以先把它自带的那份 provider 去掉，换成下面这份只放开 files/updates/ 的配置
              （不共享外部存储，也不需要存储权限）。 -->
         <provider
             android:name="com.crazecoder.openfile.FileProvider"

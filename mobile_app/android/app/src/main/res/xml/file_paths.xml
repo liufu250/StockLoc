@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FileProvider 能对外授权的路径：只放开 OTA 下载目录（应用缓存下的 updates/）。
-     安装包走 content:// 交给系统安装器，不用外部存储、不要存储权限。 -->
+<!-- FileProvider 能对外授权的路径：只放开 OTA 下载目录
+     （应用私有目录 files/updates/，对应 Dart 的 getApplicationSupportDirectory()）。
+     安装包走 content:// 交给系统安装器，不用外部存储、不要存储权限。
+     注意用 files-path 而不是 cache-path：cache 会被系统在存储紧张时清掉。 -->
 <paths>
-    <cache-path name="updates" path="updates/"/>
+    <files-path name="updates" path="updates/"/>
 </paths>

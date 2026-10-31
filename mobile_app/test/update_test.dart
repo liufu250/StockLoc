@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:stockloc_mobile/api.dart';
 import 'package:stockloc_mobile/models.dart';
 import 'package:stockloc_mobile/update.dart';
@@ -34,6 +35,59 @@ AppRelease releaseOf(List<int> bytes, {int versionCode = 2, String? sha}) =>
       publishedAt: '2026-10-31T12:00:00Z',
       downloadUrl: '/api/app/download/$versionCode',
     );
+
+/// 假路径提供者：Windows 上测试跑不到 Android 插件，只能替换平台实现，
+/// 用来验证 OTA 目录确实取的是 ApplicationSupport 而不是 cache。
+class _FakePathProvider extends PathProviderPlatform {
+  _FakePathProvider({required this.support, required this.cache});
+
+  final String support;
+  final String cache;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => support;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => support;
+
+  @override
+  Future<String?> getApplicationCachePath() async => cache;
+
+  @override
+  Future<String?> getTemporaryPath() async => cache;
+
+  @override
+  Future<String?> getLibraryPath() async => support;
+
+  @override
+  Future<String?> getDownloadsPath() async => support;
+}
+
+/// 按小块吐字节的假客户端：模拟服务端按 256 KB / TCP 分片发流。
+class _ChunkedClient extends http.BaseClient {
+  _ChunkedClient(this.chunks, {required this.contentLength, this.onChunk});
+
+  final List<List<int>> chunks;
+  final int contentLength;
+  final void Function()? onChunk;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    Stream<List<int>> body() async* {
+      for (final chunk in chunks) {
+        onChunk?.call();
+        yield chunk;
+      }
+    }
+
+    return http.StreamedResponse(
+      body(),
+      200,
+      contentLength: contentLength,
+      request: request,
+    );
+  }
+}
 
 void main() {
   const base = 'http://192.168.1.5:8760';
@@ -184,7 +238,9 @@ void main() {
       expect(progress.last.fraction, 1.0);
       expect(
         progress.last.text,
-        '${formatBytes(bytes.length)} / ${formatBytes(bytes.length)}（100%）',
+        startsWith(
+          '${formatBytes(bytes.length)} / ${formatBytes(bytes.length)}（100%）',
+        ),
       );
     });
 
@@ -312,6 +368,112 @@ void main() {
         ),
       );
       expect(File('${dir.path}/stockloc-2.apk.part').existsSync(), isTrue);
+    });
+  });
+
+  group('进度节流与速度', () {
+    test('200ms 内多次回调只放行一次；到 200ms 或攒够 1MB 才再放行', () {
+      var now = DateTime(2026, 1, 1, 12);
+      final throttle = ProgressThrottle(clock: () => now);
+
+      expect(throttle.shouldEmit(0), isTrue);
+      for (var i = 1; i < 200; i++) {
+        now = now.add(const Duration(milliseconds: 1));
+        expect(throttle.shouldEmit(i * 1024), isFalse,
+            reason: '第 $i 次回调离上次不到 200ms，也不到 1MB');
+      }
+      now = now.add(const Duration(milliseconds: 10));
+      expect(throttle.shouldEmit(300 * 1024), isTrue);
+    });
+
+    test('字节数攒够 1MB 也放行（网速很快时界面不会几秒不动）', () {
+      var now = DateTime(2026, 1, 1, 12);
+      final throttle = ProgressThrottle(clock: () => now);
+      expect(throttle.shouldEmit(0), isTrue);
+
+      now = now.add(const Duration(milliseconds: 10));
+      expect(throttle.shouldEmit(512 * 1024), isFalse);
+      expect(throttle.shouldEmit(1024 * 1024), isTrue);
+    });
+
+    test('进度文案带实时速度（MB/s）', () {
+      const progress = DownloadProgress(
+        2 * 1024 * 1024,
+        4 * 1024 * 1024,
+        bytesPerSecond: 3.5 * 1024 * 1024,
+      );
+      expect(progress.text, contains('3.5 MB/s'));
+      expect(progress.text, contains('50%'));
+    });
+
+    test('8KB 分片：下载回调被节流，不是每片一次（对照：不节流每片都回调）', () async {
+      final dir = await Directory.systemTemp.createTemp('stockloc_throttle');
+      addTearDown(() => dir.delete(recursive: true));
+
+      const chunkSize = 8 * 1024;
+      const chunkCount = 1024; // 8 MB
+      final bytes =
+          List<int>.generate(chunkSize * chunkCount, (i) => i % 256);
+      final chunks = [
+        for (var i = 0; i < chunkCount; i++)
+          bytes.sublist(i * chunkSize, (i + 1) * chunkSize),
+      ];
+      final release = releaseOf(bytes);
+      var now = DateTime(2026, 1, 1, 12);
+
+      Future<List<DownloadProgress>> run(ProgressThrottle? throttle) async {
+        final progress = <DownloadProgress>[];
+        final api = ApiClient(
+          baseUrl: base,
+          token: 'TOK',
+          client: _ChunkedClient(
+            chunks,
+            contentLength: bytes.length,
+            onChunk: () => now = now.add(const Duration(milliseconds: 1)),
+          ),
+        );
+        final file = await ApkDownloader(
+          api,
+          directory: () async => dir,
+          throttle: throttle,
+          clock: () => now,
+        ).download(release, onProgress: progress.add);
+        expect(file.readAsBytesSync(), bytes);
+        return progress;
+      }
+
+      final throttled = await run(null);
+      // 1024 个分片，按 200ms / 1MB 节流：放行次数远小于分片数
+      expect(throttled.length, lessThan(100));
+      expect(throttled.length, greaterThan(2));
+      expect(throttled.last.received, bytes.length);
+      expect(throttled.any((p) => p.bytesPerSecond != null), isTrue);
+
+      final raw = await run(
+        ProgressThrottle(
+          interval: Duration.zero,
+          byteStep: 1,
+          clock: () => now,
+        ),
+      );
+      // 对照组：每个分片都回调（就是「下载时整页重建上千次」的来源）
+      expect(raw.length, greaterThan(chunkCount));
+    });
+
+    test('OTA 目录在 ApplicationSupport 下，不是会被系统清理的 cache', () async {
+      final root = await Directory.systemTemp.createTemp('stockloc_paths');
+      addTearDown(() => root.delete(recursive: true));
+      final original = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _FakePathProvider(
+        support: '${root.path}/support',
+        cache: '${root.path}/cache',
+      );
+      addTearDown(() => PathProviderPlatform.instance = original);
+
+      final dir = await defaultUpdatesDirectory();
+      expect(dir.path, '${root.path}/support/updates');
+      expect(dir.path, isNot(contains('cache')));
+      expect(dir.existsSync(), isTrue);
     });
   });
 }

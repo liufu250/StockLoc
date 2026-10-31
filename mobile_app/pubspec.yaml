@@ -2,7 +2,7 @@ name: stockloc_mobile
 description: "库位管家 StockLoc 手机端（只读 MVP）"
 publish_to: 'none'
 
-version: 1.0.3+4
+version: 1.0.4+5
 
 environment:
   sdk: ^3.13.7
@@ -14,7 +14,7 @@ dependencies:
   flutter_secure_storage: ^9.2.4
   cached_network_image: ^3.4.1
   package_info_plus: ^8.3.1
-  path_provider: ^2.1.6 # OTA：把安装包下到应用缓存目录（不用外部存储权限）
+  path_provider: ^2.1.6 # OTA：把安装包下到应用私有目录 ApplicationSupport（不用外部存储权限）
   crypto: ^3.0.7 # OTA：算下载好的 APK 的 sha256，和接口返回比对
   open_filex: ^5.0.0 # OTA：用 FileProvider 把 APK 交给系统安装器（ACTION_VIEW）
   mobile_scanner: ^7.4.2 # 扫码配对：扫电脑面板上的二维码，自动填地址与配对码
@@ -24,6 +24,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  path_provider_platform_interface: ^2.1.3 # 测试里替换路径提供者，验证 OTA 目录落在 ApplicationSupport
 
 flutter:
   uses-material-design: true

@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -9,12 +7,19 @@ import '../models.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../update.dart';
+import '../update_store.dart';
 import '../widgets.dart';
+
+/// 安装流程的状态机：没有在装 / 等用户在系统设置里授权 / 已拉起安装器。
+enum _InstallStage { none, awaitingPermission, launched }
 
 /// 设置：服务器地址、连接状态、版本与更新（OTA）、解除配对。
 /// 连接状态用 `/api/health` 探活（契约 §3.1）。
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.store});
+
+  /// 测试用：替换待安装包的存取（默认落在 ApplicationSupport/updates）。
+  final PendingUpdateStore? store;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -26,18 +31,25 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   /// OTA：检查/下载/安装的临时状态都留在这个页面上，离开再回来也不丢。
   bool _checking = false;
   bool _downloading = false;
-  bool _installLaunched = false;
+  bool _installing = false;
   AppRelease? _release;
   DownloadProgress? _progress;
-  File? _apk;
-  File? _waitingApk;
+  PendingApk? _pending;
+
+  /// 安装状态机：只有真的离开过 App，返回时才按这个状态继续。
+  _InstallStage _stage = _InstallStage.none;
+  bool _leftApp = false;
   String? _hint;
   String? _error;
+
+  late final PendingUpdateStore _store;
 
   @override
   void initState() {
     super.initState();
+    _store = widget.store ?? PendingUpdateStore();
     WidgetsBinding.instance.addObserver(this);
+    _restorePending();
   }
 
   @override
@@ -46,19 +58,52 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     super.dispose();
   }
 
+  /// App 启动时先看本地有没有下好的包：有就直接显示「安装更新」，不再下载。
+  Future<void> _restorePending() async {
+    final result = await _store.load();
+    if (!mounted) return;
+    final apk = result.apk;
+    if (apk == null) {
+      if (result.issue != null) setState(() => _error = result.issue);
+      return;
+    }
+    final app = AppScope.read(context);
+    if (apk.record.versionCode <= app.versionCode) {
+      // 这一版已经装上了，只是记录没来得及清
+      await _store.discard(apk.record);
+      return;
+    }
+    setState(() {
+      _pending = apk;
+      _hint = '安装包已经下载好了（${apk.record.versionName}），'
+          '点「安装更新」直接安装，不用重新下载。';
+    });
+  }
+
   /// 从系统安装器 / 授权页回来：先接着装（刚授权完），再看装没装上。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) return;
-    final waiting = _waitingApk;
-    if (waiting != null) {
-      _waitingApk = null;
-      _install(waiting);
+    if (state != AppLifecycleState.resumed) {
+      // 有的机型 startActivity 之后会立刻发一次 resumed，没真的离开过就忽略。
+      if (_stage != _InstallStage.none) _leftApp = true;
       return;
     }
-    if (!_installLaunched) return;
-    _installLaunched = false;
-    _afterInstallerReturn();
+    if (!_leftApp) return;
+    _leftApp = false;
+    final stage = _stage;
+    _stage = _InstallStage.none;
+    switch (stage) {
+      case _InstallStage.awaitingPermission:
+        // 从「允许安装未知应用」设置页回来：授权了就接着装。
+        final apk = _pending;
+        if (apk != null) _install(apk, fromResume: true);
+        break;
+      case _InstallStage.launched:
+        _afterInstallerReturn();
+        break;
+      case _InstallStage.none:
+        break;
+    }
   }
 
   String _time(DateTime? time) {
@@ -75,8 +120,6 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
       _checking = true;
       _error = null;
       _hint = null;
-      _release = null;
-      _apk = null;
     });
     try {
       final release = await api.latestAppRelease();
@@ -87,10 +130,14 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         return;
       }
       if (!release.isNewerThan(app.versionCode)) {
+        await _discardInstalledPending(app.versionCode);
+        if (!mounted) return;
         setState(() => _hint = '已是最新版本（${release.versionName}）。');
         return;
       }
       setState(() => _release = release);
+      // 本地已经下过同一个包（sha256 对得上）就直接复用，不再下载。
+      if (await _reusePending(release) && mounted) return;
       if (await _confirmUpdate(release) && mounted) await _download(release);
     } on ApiException catch (error) {
       if (!mounted) return;
@@ -99,6 +146,35 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         _error = friendlyError(error);
       });
     }
+  }
+
+  /// 已经装上这一版时，把过期的待安装记录清掉。
+  Future<void> _discardInstalledPending(int versionCode) async {
+    final pending = _pending;
+    if (pending != null && pending.record.versionCode <= versionCode) {
+      await _store.discard(pending.record);
+      if (mounted) setState(() => _pending = null);
+    }
+  }
+
+  /// 本地包和电脑上最新发布的是同一个 → 直接给「安装更新」。返回是否命中。
+  Future<bool> _reusePending(AppRelease release) async {
+    final found = await findReusableApk(_store, release);
+    if (!mounted) return false;
+    final apk = found.apk;
+    if (apk == null) {
+      setState(() {
+        _pending = null;
+        if (found.issue != null) _error = found.issue;
+      });
+      return false;
+    }
+    setState(() {
+      _pending = apk;
+      _error = null;
+      _hint = '安装包已经下载好了，点下面的「安装更新」直接装，不用重新下载。';
+    });
+    return true;
   }
 
   Future<bool> _confirmUpdate(AppRelease release) async {
@@ -125,7 +201,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
               ),
               const SizedBox(height: 10),
               const Text(
-                '下载完会先校验文件，再交给系统安装器。',
+                '下载完会先校验文件，再自动打开系统安装器。',
                 style: TextStyle(fontSize: 12, color: AppColors.placeholder),
               ),
             ],
@@ -156,18 +232,34 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
       _progress = null;
     });
     try {
+      // 进度回调在下载器里已经按 200ms / 1MB 节流，不会每个分片都重建整页。
       final apk = await ApkDownloader(api).download(
         release,
         onProgress: (progress) {
           if (mounted) setState(() => _progress = progress);
         },
       );
+      final sha = release.sha256.trim().isNotEmpty
+          ? release.sha256.trim().toLowerCase()
+          : await sha256OfFile(apk);
+      final record = PendingUpdate(
+        versionCode: release.versionCode,
+        versionName: release.versionName,
+        path: apk.path,
+        size: apk.lengthSync(),
+        sha256: sha,
+        downloadedAt: DateTime.now().toIso8601String(),
+      );
+      // 先落盘记录，再拉起安装器：就算安装器把进程换掉，重进也知道包在哪。
+      await _store.write(record);
       if (!mounted) return;
       setState(() {
         _downloading = false;
-        _apk = apk;
+        _progress = null;
+        _pending = PendingApk(record, apk);
+        _hint = '下载完成，正在打开系统安装器…';
       });
-      await _install(apk);
+      await _install(_pending!);
     } on ApiException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -180,46 +272,130 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         _downloading = false;
         _error = error.message;
       });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _error = '下载失败（$error）。';
+      });
     }
   }
 
-  /// 装之前先确认「安装未知应用」开着；没开就跳系统设置，回来后接着装。
-  Future<void> _install(File apk) async {
+  /// 装之前先复核文件、再确认「安装未知应用」开着；没开就跳系统设置，回来后接着装。
+  Future<void> _install(PendingApk apk, {bool fromResume = false}) async {
+    if (_installing || _downloading) return;
     setState(() {
+      _installing = true;
       _error = null;
       _hint = null;
     });
+    if (!apk.file.existsSync()) {
+      await _dropPending(apk, '安装包没了（可能被系统清理了），请重新下载。');
+      return;
+    }
+    try {
+      await verifyApkSha256(apk.file, apk.record.sha256);
+    } on UpdateException catch (error) {
+      await _dropPending(apk, error.message);
+      return;
+    }
+
     final installer = ApkInstaller();
-    final allowed = await installer.canInstallPackages();
+    final bool allowed;
+    try {
+      allowed = await installer.canInstallPackages();
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _error = '问不到「安装未知应用」权限（${error.message}）。'
+            '请到系统设置 → 应用 → 库位管家 → 安装未知应用里打开开关，再点「安装更新」。';
+      });
+      return;
+    }
     if (!mounted) return;
     if (!allowed) {
-      _waitingApk = apk;
-      setState(() => _hint = '请在打开的设置页里打开「允许安装未知应用」，返回后会自动继续安装。');
+      _stage = _InstallStage.awaitingPermission;
+      _leftApp = false;
+      setState(() {
+        _installing = false;
+        _hint = fromResume
+            ? '还没有打开「允许安装未知应用」。点「安装更新」会再带你过去，打开开关后返回即可。'
+            : '请在打开的设置页里打开「允许安装未知应用」，返回后会自动继续安装。';
+      });
+      if (fromResume) return;
       try {
         await installer.openInstallSettings();
       } on PlatformException {
         if (!mounted) return;
-        setState(() => _error = '打不开系统设置页。请自己到「设置 → 应用 → 库位管家 → '
-            '安装未知应用」打开开关，再回来点「安装更新」。');
+        _stage = _InstallStage.none;
+        setState(() {
+          _error = '打不开系统设置页。请自己到「设置 → 应用 → 库位管家 → 安装未知应用」'
+              '打开开关，再回来点「安装更新」。';
+        });
       }
       return;
     }
+
     try {
-      await installer.install(apk);
-      _installLaunched = true;
-    } on UpdateException catch (error) {
+      await installer.install(apk.file);
       if (!mounted) return;
-      setState(() => _error = error.message);
+      setState(() {
+        _installing = false;
+        _stage = _InstallStage.launched;
+        _leftApp = false;
+        _hint = '已打开系统安装器，按提示完成安装；装好后 App 会自动重启。';
+      });
+    } on UpdateException catch (error) {
+      if (!apk.file.existsSync()) {
+        await _dropPending(apk, '安装包没了（可能被系统清理了），请重新下载。');
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _error = error.message;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _stage = _InstallStage.none;
+        _error = '打不开系统安装器（$error）。安装包还在，可以再点「安装更新」。';
+      });
     }
+  }
+
+  Future<void> _dropPending(PendingApk apk, String message) async {
+    await _store.discard(apk.record);
+    if (!mounted) return;
+    setState(() {
+      _pending = null;
+      _installing = false;
+      _stage = _InstallStage.none;
+      _leftApp = false;
+      _error = message;
+    });
   }
 
   /// 能回到这里，说明这次没装成（装成了 App 进程会被替换）。
   void _afterInstallerReturn() {
     if (!mounted) return;
     final app = AppScope.read(context);
-    setState(() => _hint = '还没装上？本机仍是 ${app.versionName}。'
-        '如果系统提示「应用未安装」，多半是新包和手机上的旧版本签名不一样：'
-        '请先卸载旧版本再安装（卸载会清掉配对信息，装好后需要重新配对）。');
+    final target = _release?.versionCode ?? _pending?.record.versionCode ?? 0;
+    if (target > 0 && app.versionCode >= target) {
+      final pending = _pending;
+      if (pending != null) _store.discard(pending.record);
+      setState(() {
+        _pending = null;
+        _hint = '已经更新到 ${app.versionName}。';
+      });
+      return;
+    }
+    setState(() => _error = '安装没有完成（可能被系统拦截或签名不一致）。'
+        '本机仍是 ${app.versionName}，安装包还在，可以再点「安装更新」重试；'
+        '如果系统提示「应用未安装」，多半是新旧版本签名不一致，'
+        '需要先卸载旧版本（会清掉配对信息）。');
   }
 
   Future<void> _confirmUnpair() async {
@@ -256,17 +432,18 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     }
   }
 
-  /// 主按钮：检查更新 → 下载并安装 → 安装更新。
+  /// 主按钮：检查更新 → 下载并安装 → 安装更新（已下载时始终保留这个兜底按钮）。
   String get _updateLabel {
     if (_downloading) return '下载中…';
-    if (_apk != null) return '安装更新';
-    if (_release != null) return '下载并安装';
+    if (_installing) return '准备安装…';
+    if (_pending != null) return '安装更新（${_pending!.record.versionName}）';
+    if (_release != null) return '下载并安装 ${_release!.versionName}';
     return _checking ? '检查中…' : '检查更新';
   }
 
   VoidCallback? get _updateAction {
-    if (_downloading || _checking) return null;
-    if (_apk != null) return () => _install(_apk!);
+    if (_downloading || _checking || _installing) return null;
+    if (_pending != null) return () => _install(_pending!);
     if (_release != null) return () => _download(_release!);
     return _checkUpdate;
   }
@@ -371,7 +548,15 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                   '下载中',
                   style: TextStyle(fontSize: 12, color: AppColors.accent),
                 )
-              : null,
+              : _pending != null
+                  ? Text(
+                      '待安装 ${_pending!.record.versionName}',
+                      style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.ok),
+                    )
+                  : null,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -432,7 +617,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                 onPressed: _updateAction,
                 child: Text(_updateLabel),
               ),
-              if (_release != null && !_downloading)
+              if ((_release != null || _pending != null) && !_downloading)
                 Padding(
                   padding: const EdgeInsets.only(top: 4),
                   child: TextButton(
