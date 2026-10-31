@@ -12,3 +12,6 @@ winrt-Windows.Storage>=3.2; sys_platform == "win32"
 winrt-Windows.Globalization>=3.2; sys_platform == "win32"
 pyobjc-framework-Vision>=10; sys_platform == "darwin"
 pyobjc-framework-Quartz>=10; sys_platform == "darwin"
+
+# 手机访问：生成局域网 HTTPS 自签证书（certs.py）。只用标准库做 HTTPS 服务，不引 Flask。
+cryptography>=42

@@ -24,6 +24,7 @@ from .ui.bom_page import BomPage
 from .ui.inventory_page import InventoryPage
 from .ui.log_page import StockLogPage
 from .ui.map_page import MapPage
+from .ui.mobile_dialog import show_mobile_dialog
 from .ui.online_page import OnlinePage
 from .ui.pending_page import PendingPage
 from .ui.printer_link import PrinterLinkWidget
@@ -157,6 +158,10 @@ class MainWindow(QMainWindow):
         ai_action = QAction("AI 识图…", self)
         ai_action.triggered.connect(self._ai_settings)
         settings_menu.addAction(ai_action)
+
+        mobile_action = QAction("手机访问…", self)
+        mobile_action.triggered.connect(lambda: show_mobile_dialog(self))
+        settings_menu.addAction(mobile_action)
 
         help_menu = self.menuBar().addMenu("帮助")
         tour_all = QAction("引导教程（按操作顺序）", self)

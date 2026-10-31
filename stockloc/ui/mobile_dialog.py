@@ -1,0 +1,551 @@
+"""手机访问面板：开关、访问地址、配对码、已配对设备、证书。
+
+开关状态记在 QSettings("stockloc", "mobile")；关闭时服务完全不监听端口。
+面板关掉不影响服务，程序退出时由 QApplication.aboutToQuit 停掉。
+"""
+
+from __future__ import annotations
+
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..mobile.app import DEFAULT_PORT, MobileApp
+from ..store import Store
+
+CARD_QSS = """
+QFrame#card { background: #ffffff; border: 1px solid #e2e7ef; border-radius: 12px; }
+QLabel#mobileTitle { font-size: 16pt; font-weight: 600; color: #1b2331; }
+QLabel#cardTitle { font-weight: 600; font-size: 10.5pt; color: #1b2331; }
+QLabel#code {
+    font-family: "Cascadia Mono", "SF Mono", "Menlo", "Consolas", monospace;
+    font-size: 28pt; font-weight: 600; letter-spacing: 4px; color: #1b2331;
+}
+QCheckBox#power { font-size: 10.5pt; font-weight: 600; }
+"""
+
+
+class MobileDialog(QDialog):
+    def __init__(self, store: Store, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.store = store
+        self.setWindowTitle("手机访问")
+        self.setWindowModality(Qt.NonModal)
+        self.setMinimumSize(720, 560)
+        self.resize(780, 820)
+        self.setStyleSheet(CARD_QSS)
+
+        self._settings = QSettings("stockloc", "mobile")
+        try:
+            port = int(self._settings.value("port", DEFAULT_PORT) or DEFAULT_PORT)
+        except (TypeError, ValueError):
+            port = DEFAULT_PORT
+        self._service = MobileApp(store, root=store.path.parent, port=port)
+        self._ticks = 0
+
+        # ---- 顶部：开关 ----
+        title = QLabel("手机访问")
+        title.setObjectName("mobileTitle")
+        subtitle = QLabel(
+            "在同一个 Wi-Fi 下，用手机浏览器打开下面的 HTTPS 地址。"
+            "服务只在开关打开时监听端口。"
+        )
+        subtitle.setObjectName("hint")
+        subtitle.setWordWrap(True)
+
+        self.switch = QCheckBox("启用手机访问（HTTPS）")
+        self.switch.setObjectName("power")
+        title_row = QHBoxLayout()
+        title_row.setSpacing(12)
+        title_row.addWidget(title)
+        title_row.addStretch(1)
+        title_row.addWidget(self.switch)
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+
+        # ---- 滚动内容 ----
+        content = QWidget()
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 0, 6, 0)
+        body.setSpacing(12)
+        body.addWidget(self._address_card())
+        body.addWidget(self._pair_card())
+        body.addWidget(self._device_card())
+        body.addWidget(self._cert_card())
+        body.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(content)
+
+        # ---- 底部 ----
+        self.close_btn = QPushButton("关闭")
+        self.close_btn.clicked.connect(self.close)
+        footer_hint = QLabel("关闭这个窗口不会停止服务；退出程序时会自动停止并释放端口。")
+        footer_hint.setObjectName("hint")
+        footer_hint.setWordWrap(True)
+        footer = QHBoxLayout()
+        footer.addWidget(footer_hint, 1)
+        footer.addWidget(self.close_btn)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(12)
+        layout.addLayout(title_row)
+        layout.addWidget(subtitle)
+        layout.addWidget(self.status)
+        layout.addWidget(scroll, 1)
+        layout.addLayout(footer)
+
+        # ---- 事件 ----
+        self.switch.toggled.connect(self._on_toggle)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._on_quit)
+
+        saved = self._settings.value("enabled", False, type=bool)
+        self.switch.blockSignals(True)
+        self.switch.setChecked(bool(saved))
+        self.switch.blockSignals(False)
+        self._refresh_all()
+        if saved:
+            # 等窗口显示后再启动，失败只写在状态行里，不弹模态框。
+            QTimer.singleShot(0, self._start_service)
+
+    # ---------------- 卡片 ----------------
+    def _card(self, title: str) -> tuple[QFrame, QVBoxLayout]:
+        frame = QFrame()
+        frame.setObjectName("card")
+        box = QVBoxLayout(frame)
+        box.setContentsMargins(14, 12, 14, 12)
+        box.setSpacing(8)
+        label = QLabel(title)
+        label.setObjectName("cardTitle")
+        box.addWidget(label)
+        return frame, box
+
+    def _address_card(self) -> QFrame:
+        frame, box = self._card("访问地址")
+        self.addr_list = QListWidget()
+        self.addr_list.setMaximumHeight(86)
+        self.addr_list.setSelectionMode(QAbstractItemView.SingleSelection)
+
+        self.copy_addr_btn = QPushButton("复制所选地址")
+        self.copy_addr_btn.clicked.connect(self._copy_address)
+        refresh_btn = QPushButton("刷新")
+        refresh_btn.clicked.connect(self._refresh_addresses)
+        row = QHBoxLayout()
+        row.addWidget(self.copy_addr_btn)
+        row.addWidget(refresh_btn)
+        row.addStretch(1)
+
+        hint = QLabel(
+            "手机和电脑要在同一个局域网；Windows 防火墙第一次询问时只勾「专用网络」。"
+            "换了 Wi-Fi 或 IP 变了，关掉再打开开关会重签证书。"
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+
+        box.addWidget(self.addr_list)
+        box.addLayout(row)
+        box.addWidget(hint)
+        return frame
+
+    def _pair_card(self) -> QFrame:
+        frame, box = self._card("配对码")
+        self.code_label = QLabel("— — —")
+        self.code_label.setObjectName("code")
+        self.code_left = QLabel("启动后生成 6 位一次性配对码")
+        self.code_left.setObjectName("hint")
+        self.code_left.setWordWrap(True)
+
+        self.refresh_code_btn = QPushButton("换一个")
+        self.refresh_code_btn.clicked.connect(self._refresh_code_clicked)
+        code_row = QHBoxLayout()
+        code_row.setSpacing(16)
+        code_row.addWidget(self.code_label)
+        code_row.addStretch(1)
+        code_row.addWidget(self.refresh_code_btn)
+
+        hint = QLabel(
+            "配对码 180 秒内有效，用一次就失效；同一台手机连续输错 5 次会锁 5 分钟。"
+            "手机端配对界面在阶段 2 提供，现在可以用它调用 /api/pair 换取 token。"
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+
+        box.addLayout(code_row)
+        box.addWidget(self.code_left)
+        box.addWidget(hint)
+        return frame
+
+    def _device_card(self) -> QFrame:
+        frame, box = self._card("已配对设备")
+        self.devices_table = QTableWidget(0, 4)
+        self.devices_table.setHorizontalHeaderLabels(["设备", "平台", "最后使用", "IP"])
+        self.devices_table.verticalHeader().setVisible(False)
+        self.devices_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.devices_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.devices_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.devices_table.setMinimumHeight(112)
+        header = self.devices_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.devices_table.itemSelectionChanged.connect(self._sync_revoke_buttons)
+
+        self.devices_hint = QLabel("还没有配对设备。")
+        self.devices_hint.setObjectName("hint")
+
+        self.revoke_btn = QPushButton("吊销所选")
+        self.revoke_btn.clicked.connect(self._revoke_selected)
+        self.revoke_all_btn = QPushButton("全部吊销")
+        self.revoke_all_btn.setObjectName("danger")
+        self.revoke_all_btn.clicked.connect(self._revoke_all)
+
+        row = QHBoxLayout()
+        row.addWidget(self.devices_hint, 1)
+        row.addWidget(self.revoke_btn)
+        row.addWidget(self.revoke_all_btn)
+
+        box.addWidget(self.devices_table)
+        box.addLayout(row)
+        return frame
+
+    def _cert_card(self) -> QFrame:
+        frame, box = self._card("证书")
+        self.cert_url_label = QLabel("启动后显示证书下载地址")
+        self.cert_url_label.setObjectName("hint")
+        self.cert_url_label.setWordWrap(True)
+        self.cert_url_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
+        self.cert_path_label = QLabel("")
+        self.cert_path_label.setObjectName("hint")
+        self.cert_path_label.setWordWrap(True)
+        self.cert_path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
+        self.copy_cert_btn = QPushButton("复制证书地址")
+        self.copy_cert_btn.clicked.connect(self._copy_cert_url)
+        self.export_cert_btn = QPushButton("导出证书…")
+        self.export_cert_btn.clicked.connect(self._export_cert)
+        row = QHBoxLayout()
+        row.addWidget(self.copy_cert_btn)
+        row.addWidget(self.export_cert_btn)
+        row.addStretch(1)
+
+        steps = QLabel(
+            "iOS / iPadOS：Safari 打开证书地址 → 允许下载描述文件 → 设置 → 已下载描述文件 → 安装；"
+            "再到 设置 → 通用 → 关于本机 → 证书信任设置，对本证书打开「完全信任」。\n"
+            "Android：Chrome 打开证书地址下载 .crt → 设置 → 安全 → 加密与凭据 → 安装证书 → "
+            "CA 证书 → 选择下载的文件（不同机型菜单名略有差异）。\n"
+            "装好后用上面的 https 地址打开。第一次仍可能提示证书警告，确认证书名称后再继续。"
+        )
+        steps.setObjectName("hint")
+        steps.setWordWrap(True)
+        steps.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
+        box.addWidget(self.cert_url_label)
+        box.addWidget(self.cert_path_label)
+        box.addLayout(row)
+        box.addWidget(steps)
+        return frame
+
+    # ---------------- 开关 ----------------
+    def _on_toggle(self, checked: bool) -> None:
+        if checked:
+            self._start_service()
+        else:
+            self._stop_service()
+
+    def _start_service(self) -> None:
+        if self._service.running:
+            self._refresh_all()
+            return
+        try:
+            self._service.start()
+        except Exception as exc:
+            self.switch.blockSignals(True)
+            self.switch.setChecked(False)
+            self.switch.blockSignals(False)
+            self._settings.setValue("enabled", False)
+            self._refresh_all()
+            self._set_status(f"启动失败：{exc}", error=True)
+            return
+
+        self._settings.setValue("enabled", True)
+        self._settings.setValue("port", self._service.port)
+        self._timer.start()
+        self._refresh_all()
+
+    def _stop_service(self) -> None:
+        self._service.stop()
+        self._settings.setValue("enabled", False)
+        self._timer.stop()
+        self._refresh_all()
+
+    def _on_quit(self) -> None:
+        self._service.stop()
+
+    # ---------------- 刷新 ----------------
+    def _refresh_all(self) -> None:
+        self._refresh_status()
+        self._refresh_addresses()
+        self._refresh_code()
+        self._refresh_devices()
+        self._refresh_cert()
+
+    def _refresh_status(self) -> None:
+        if self._service.running:
+            self._set_status(
+                f"运行中 · 端口 {self._service.port} · "
+                f"已配对 {self._service.paired_count} 台设备",
+                ok=True,
+            )
+        else:
+            self._set_status("未启动 · 不会监听任何端口", ok=False)
+
+    def _set_status(self, text: str, *, ok: bool = False, error: bool = False) -> None:
+        self.status.setText(text)
+        if error:
+            color = "#c62828"
+        elif ok:
+            color = "#197a45"
+        else:
+            color = "#7a8497"
+        self.status.setStyleSheet(f"color: {color};")
+
+    def _refresh_addresses(self) -> None:
+        self.addr_list.clear()
+        addresses = self._service.addresses()
+        if not addresses:
+            item = QListWidgetItem("服务未启动")
+            item.setFlags(Qt.NoItemFlags)
+            self.addr_list.addItem(item)
+        else:
+            for address in addresses:
+                text = address + ("（本机测试）" if "127.0.0.1" in address else "")
+                self.addr_list.addItem(text)
+            self.addr_list.setCurrentRow(0)
+        self.copy_addr_btn.setEnabled(bool(addresses))
+
+    def _copy_address(self) -> None:
+        item = self.addr_list.currentItem()
+        if item is None:
+            return
+        address = item.text().replace("（本机测试）", "").strip()
+        if not address or address == "服务未启动":
+            return
+        QApplication.clipboard().setText(address)
+        self._set_status(f"已复制：{address}", ok=True)
+
+    def _refresh_code(self) -> None:
+        if not self._service.running:
+            self.code_label.setText("— — —")
+            self.code_left.setText("启动后生成 6 位一次性配对码")
+            self.refresh_code_btn.setEnabled(False)
+            return
+        self.refresh_code_btn.setEnabled(True)
+        code, left = self._service.pairing_code()
+        if not code:
+            self.code_label.setText("— — —")
+            self.code_left.setText("配对码已过期，点「换一个」重新生成")
+            return
+        self.code_label.setText(f"{code[:3]} {code[3:]}")
+        self.code_left.setText(f"{int(left) // 60}:{int(left) % 60:02d} 后失效")
+
+    def _refresh_code_clicked(self) -> None:
+        if not self._service.running:
+            return
+        self._service.refresh_pairing_code()
+        self._refresh_code()
+        self._set_status("已生成新的配对码", ok=True)
+
+    def _refresh_devices(self) -> None:
+        selected = None
+        row = self.devices_table.currentRow()
+        if row >= 0:
+            item = self.devices_table.item(row, 0)
+            if item is not None:
+                selected = item.data(Qt.UserRole)
+
+        devices = [d for d in self._service.devices() if not d.get("revoked")]
+        self.devices_table.setRowCount(0)
+        for index, device in enumerate(devices):
+            self.devices_table.insertRow(index)
+            first = QTableWidgetItem(device.get("name") or "未命名设备")
+            first.setData(Qt.UserRole, device.get("token_id", ""))
+            self.devices_table.setItem(index, 0, first)
+            self.devices_table.setItem(
+                index, 1, QTableWidgetItem(device.get("platform") or "—")
+            )
+            self.devices_table.setItem(
+                index, 2, QTableWidgetItem(_fmt_time(device.get("last_seen", "")))
+            )
+            self.devices_table.setItem(
+                index, 3, QTableWidgetItem(device.get("last_ip") or "—")
+            )
+            if selected and device.get("token_id") == selected:
+                self.devices_table.selectRow(index)
+
+        if devices:
+            self.devices_hint.setText(f"共 {len(devices)} 台。吊销后该 token 立即失效。")
+        else:
+            self.devices_hint.setText("还没有配对设备。")
+        self._sync_revoke_buttons()
+
+    def _sync_revoke_buttons(self) -> None:
+        has_rows = self.devices_table.rowCount() > 0
+        has_selection = self.devices_table.currentRow() >= 0
+        self.revoke_btn.setEnabled(has_rows and has_selection)
+        self.revoke_all_btn.setEnabled(has_rows)
+
+    def _refresh_cert(self) -> None:
+        running = self._service.running
+        url = self._service.cert_download_url() if running else ""
+        self.cert_url_label.setText(url or "启动后显示证书下载地址")
+        path = self._service.cert_path
+        self.cert_path_label.setText(f"证书文件：{path}")
+        self.copy_cert_btn.setEnabled(bool(url))
+        self.export_cert_btn.setEnabled(path.exists())
+
+    def _tick(self) -> None:
+        if not self.isVisible():
+            return
+        self._refresh_code()
+        self._ticks += 1
+        if self._ticks % 2 == 0:
+            self._refresh_devices()
+
+    # ---------------- 设备操作 ----------------
+    def _selected_token_id(self) -> str:
+        row = self.devices_table.currentRow()
+        if row < 0:
+            return ""
+        item = self.devices_table.item(row, 0)
+        return str(item.data(Qt.UserRole) or "") if item is not None else ""
+
+    def _revoke_selected(self) -> None:
+        token_id = self._selected_token_id()
+        if not token_id:
+            return
+        row = self.devices_table.currentRow()
+        item = self.devices_table.item(row, 0)
+        name = item.text() if item is not None else "这台设备"
+        answer = QMessageBox.question(
+            self,
+            "吊销设备",
+            f"吊销「{name}」？这台手机会立刻掉线，需要重新配对。",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self._service.revoke(token_id)
+        self._refresh_devices()
+
+    def _revoke_all(self) -> None:
+        active = [d for d in self._service.devices() if not d.get("revoked")]
+        if not active:
+            return
+        answer = QMessageBox.question(
+            self,
+            "全部吊销",
+            f"吊销全部 {len(active)} 台设备？每台手机都需要重新配对。",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        count = self._service.revoke_all()
+        self._set_status(f"已吊销 {count} 台设备", ok=True)
+        self._refresh_devices()
+
+    # ---------------- 证书 ----------------
+    def _copy_cert_url(self) -> None:
+        url = self._service.cert_download_url()
+        if not url:
+            return
+        QApplication.clipboard().setText(url)
+        self._set_status(f"已复制证书地址：{url}", ok=True)
+
+    def _export_cert(self) -> None:
+        source = self._service.cert_path
+        if not source.exists():
+            QMessageBox.information(self, "没有证书", "先打开开关生成证书。")
+            return
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出证书",
+            str(Path.home() / "stockloc-cert.pem"),
+            "证书 (*.pem *.crt);;所有文件 (*)",
+        )
+        if not target:
+            return
+        try:
+            shutil.copyfile(source, target)
+        except OSError as exc:
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
+        self._set_status(f"证书已导出：{target}", ok=True)
+
+    def closeEvent(self, event) -> None:
+        # 只隐藏窗口；开关仍然有效，服务继续跑。
+        super().closeEvent(event)
+
+
+_DIALOG: MobileDialog | None = None
+
+
+def show_mobile_dialog(parent: QWidget) -> MobileDialog:
+    """菜单入口：复用同一个面板，避免重复创建服务。"""
+    global _DIALOG
+    store = getattr(parent, "store", None)
+    if store is None:
+        raise RuntimeError("手机访问面板需要主窗口的 Store")
+    if _DIALOG is None:
+        _DIALOG = MobileDialog(store, parent)
+    _DIALOG.show()
+    _DIALOG.raise_()
+    _DIALOG.activateWindow()
+    return _DIALOG
+
+
+def _fmt_time(text: str) -> str:
+    if not text:
+        return "—"
+    try:
+        value = datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone()
+    except ValueError:
+        return text
+    return value.strftime("%Y-%m-%d %H:%M")

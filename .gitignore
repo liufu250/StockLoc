@@ -18,6 +18,9 @@ data/weld_state.json.tmp
 data/photos/
 data/exports/
 data/webview2/
+data/mobile_tokens.json
+data/mobile_tokens.json.tmp
+data/tls/
 lceda_out/
 
 # 编辑器 / 系统
