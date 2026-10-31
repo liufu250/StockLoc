@@ -173,6 +173,7 @@ SCRAPE_JS = r"""
 
 INJECT_JS = r"""
 (function (entries) {
+  var COLW = __COLW__ || 260;  // 「元件位置」列宽，PC 端存在 QSettings 的 col_width
   function clean(s) { return (s || "").replace(/\s+/g, " ").trim(); }
   function ours(c) { return !!(c && c.classList && c.classList.contains("stockloc-loc")); }
   function text(c) { return clean(c.innerText || c.textContent); }
@@ -400,19 +401,404 @@ INJECT_JS = r"""
         hcell.classList.add("stockloc-native-weld");
       }
     }
-    // 结构规则兜底：React 重渲染会换掉节点，class 丢了列也不该闪一下
+    // 结构规则兜底：React 重渲染会换掉节点，class 丢了列也不该闪一下。
+    // 这里用 visibility 而不是 display:none：display:none 的单元格不参与固定布局的
+    // 列分配，后面每一列都会左移一格，和 <colgroup> 对不上。
     var style = doc.getElementById("stockloc-hide-weld");
     var css = "#resizeTable tr>*:nth-child(" + (col + 1) + ")," +
       "#founded tr>*:nth-child(" + (col + 1) + "){" +
-      "display:none!important;width:0!important;min-width:0!important;" +
+      "visibility:hidden!important;width:0!important;min-width:0!important;" +
       "max-width:0!important;padding:0!important;border:0!important;" +
-      "overflow:hidden!important;}";
+      "overflow:hidden!important;line-height:0!important;}";
     if (!style) {
       style = doc.createElement("style");
       style.id = "stockloc-hide-weld";
       (doc.head || doc.documentElement).appendChild(style);
     }
     if (style.textContent !== css) style.textContent = css;
+  }
+
+  // ---------------- 列宽接管 ----------------
+  // 立创的 BOM 表是 table-layout:fixed + 自己的 <colgroup>，列宽由它算；
+  // 我们是运行时插一列，不写 <col> 就等于让 N+1 个单元格去分 N 个 <col>：
+  // 每一列都错位一格，最后一列被挤出表外。所以这里自己写满显式 px 的 <col>，
+  // 表头表 #resizeTable 和表体表 #founded 用同一份宽度，拖动只改我们那列。
+  var FAIL_LIMIT = 3;      // 连续纠正失败这么多次就降级，不再折腾表格
+  var GRIP_MAX = 720;      // 手柄拖动上限，和 Python 端夹取范围一致
+
+  function num(v) {
+    var n = parseFloat(v);
+    return isFinite(n) ? n : 0;
+  }
+  function nativeCols(table) {
+    var group = table ? table.querySelector("colgroup") : null;
+    if (!group) return [];
+    return Array.prototype.filter.call(group.children, function (c) {
+      return c.tagName === "COL" && !(c.classList && c.classList.contains("stockloc-col"));
+    });
+  }
+  function nativeWidths(table) {
+    var cols = nativeCols(table);
+    if (!cols.length) return null;
+    return cols.map(function (c) {
+      var w = num(c.getAttribute("width"));
+      if (!(w > 0)) w = num(c.style.width);
+      if (!(w > 0)) w = c.getBoundingClientRect().width;
+      return Math.max(0, Math.round(w));
+    });
+  }
+  function weldIndex(doc) {
+    // 原生「已焊接」列在第几列：表体和表头都是它开头，藏起来时宽度记 0
+    var body = doc.getElementById("founded");
+    var trs = body ? body.querySelectorAll("tr") : [];
+    for (var i = 0; i < trs.length; i++) {
+      var cb = nativeBox(trs[i]);
+      var td = cb && cb.parentNode;
+      if (!td) continue;
+      var idx = Array.prototype.indexOf.call(td.parentNode.children, td);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  }
+  function setCol(col, px) {
+    var v = px + "px";
+    if (col.style.width !== v) col.style.width = v;
+    if (col.getAttribute("width") !== String(px)) col.setAttribute("width", String(px));
+  }
+  function applyTable(doc, table, st) {
+    var group = table.querySelector("colgroup");
+    if (!group) {
+      group = doc.createElement("colgroup");
+      table.insertBefore(group, table.firstChild);
+    }
+    // 我们的列永远紧跟被藏起来的「已焊接」列
+    var ours = group.querySelector("col.stockloc-col");
+    if (!ours) {
+      ours = doc.createElement("col");
+      ours.className = "stockloc-col";
+    }
+    if (group.children[1] !== ours) {
+      group.insertBefore(ours, group.children[1] || null);
+    }
+    var cols = nativeCols(table);
+    for (var i = 0; i < cols.length; i++) {
+      setCol(cols[i], i === st.weld ? 0 : (st.base[i] || 0));
+    }
+    setCol(ours, st.width);
+    var total = st.width;
+    for (var j = 0; j < st.base.length; j++) {
+      if (j !== st.weld) total += st.base[j] || 0;
+    }
+    // 显式写表宽：table-layout:fixed 下宽度大于列和会把多出来的空间再摊回各列，
+    // 两张表的容器宽又不一样，写死才能保证表头表体逐列对齐
+    var want = total + "px";
+    if (table.style.width !== want) table.style.width = want;
+    table.style.setProperty("table-layout", "fixed", "important");
+  }
+  function fixLayout(doc, st) {
+    if (st.degraded || st.applying) return;
+    // 立创自己（用户拖它的列头）改了原生列宽：跟着它走，我们只补自己那列
+    var seen = nativeWidths(st.head) || nativeWidths(st.body);
+    if (seen && seen.length === st.base.length) st.base = seen;
+    st.applying = true;   // 自己改 DOM 时不响应自己的 mutation
+    try {
+      applyTable(doc, st.head, st);
+      if (st.body) applyTable(doc, st.body, st);
+    } finally {
+      st.applying = false;
+    }
+    st.fixAt = Date.now();
+    if (st.obs) st.obs.takeRecords();
+    scheduleCheck(doc, st);
+  }
+  function scheduleCheck(doc, st) {
+    var view = doc.defaultView || window;
+    if (st.timer) view.clearTimeout(st.timer);
+    st.timer = view.setTimeout(function () { verifyLayout(doc, st); }, 120);
+  }
+  function colStripOk(st) {
+    var tables = [st.head, st.body];
+    for (var i = 0; i < tables.length; i++) {
+      var t = tables[i];
+      if (!t) continue;
+      var group = t.querySelector("colgroup");
+      var ours = group && group.querySelector("col.stockloc-col");
+      if (!ours || group.children[1] !== ours) return false;
+    }
+    return true;
+  }
+  function strike(doc, st) {
+    // 只有「刚改完就又被盖掉」才算抢不过；隔了很久才丢的（用户点勾选让 React
+    // 重渲染整张表）重新计数，不然正常用着用着就被降级了
+    var now = Date.now();
+    if (now - (st.fixAt || 0) > 600) st.fails = 0;
+    st.fails += 1;
+    if (st.fails < FAIL_LIMIT) return false;
+    degradeLayout(doc, st);
+    return true;
+  }
+  function verifyLayout(doc, st) {
+    st.timer = 0;
+    if (st.degraded || st.applying) return;
+    var bad = 0;
+    if (!colStripOk(st)) bad++;
+    if (!bad) {
+      var group = st.head.querySelector("colgroup");
+      var ours = group && group.querySelector("col.stockloc-col");
+      if (!ours || Math.abs(num(ours.style.width) - st.width) > 0.5) bad++;
+    }
+    if (!bad) {
+      if (Date.now() - (st.fixAt || 0) > 600) st.fails = 0;
+      return;
+    }
+    if (strike(doc, st)) return;
+    fixLayout(doc, st);
+  }
+  function watchLayout(doc, st) {
+    var view = doc.defaultView || window;
+    if (!view.MutationObserver || st.obs) return;
+    st.obs = new view.MutationObserver(function () {
+      if (st.applying || st.degraded || st.pending) return;
+      st.pending = true;
+      view.requestAnimationFrame(function () {
+        st.pending = false;
+        if (st.applying || st.degraded) return;
+        if (!colStripOk(st) && strike(doc, st)) return;
+        fixLayout(doc, st);
+      });
+    });
+    var opts = { childList: true, subtree: true, attributes: true, attributeFilter: ["width", "style"] };
+    st.obs.observe(st.head, opts);
+    if (st.body) st.obs.observe(st.body, opts);
+  }
+  function colLayout(doc, width) {
+    var head = doc.getElementById("resizeTable");
+    var body = doc.getElementById("founded");
+    if (!head || !body) return null;
+    var st = doc.__stocklocCols;
+    if (!st) {
+      st = {
+        head: head, body: body, base: nativeWidths(head) || nativeWidths(body) || [],
+        weld: weldIndex(doc), width: width, fails: 0, fixAt: 0, applying: false,
+        degraded: !!doc.__stocklocInline, obs: null, pending: false, timer: 0
+      };
+      doc.__stocklocCols = st;
+      watchLayout(doc, st);
+    }
+    if (st.head !== head || st.body !== body) {
+      st.head = head;
+      st.body = body;
+      st.base = nativeWidths(head) || nativeWidths(body) || st.base;
+    }
+    if (width > 0) st.width = width;
+    if (!st.degraded && st.base.length) fixLayout(doc, st);
+    return st;
+  }
+  function headIndexByName(doc, name) {
+    var row = doc.querySelector("#resizeTable thead tr") || doc.querySelector("#resizeTable tr");
+    if (!row) return -1;
+    for (var i = 0; i < row.children.length; i++) {
+      if (clean(row.children[i].innerText || row.children[i].textContent) === name) return i;
+    }
+    return -1;
+  }
+  function degradeLayout(doc, st) {
+    // 连续纠正失败：不再和立创抢表格，把库位信息挪到「参数」列的第二行小字
+    if (st.degraded) return;
+    st.degraded = true;
+    doc.__stocklocInline = true;
+    if (st.obs) { st.obs.disconnect(); st.obs = null; }
+    if (st.timer) (doc.defaultView || window).clearTimeout(st.timer);
+    var param = headIndexByName(doc, "参数");
+    var rows = st.body.querySelectorAll("tr");
+    for (var i = 0; i < rows.length; i++) {
+      var tr = rows[i];
+      var cell = tr.querySelector("td.stockloc-loc");
+      if (!cell) continue;
+      var target = param >= 0 ? tr.children[param] : null;
+      if (target) {
+        var span = doc.createElement("span");
+        span.className = "stockloc-loc stockloc-inline";
+        span.setAttribute("data-stockloc-sig", cell.getAttribute("data-stockloc-sig") || "");
+        while (cell.firstChild) span.appendChild(cell.firstChild);
+        target.appendChild(span);
+      }
+      if (cell.parentNode) cell.parentNode.removeChild(cell);
+    }
+    var head = st.head;
+    var nhead = head.querySelector("th.stockloc-loc");
+    if (nhead && nhead.parentNode) nhead.parentNode.removeChild(nhead);
+    var oursCols = doc.querySelectorAll("col.stockloc-col");
+    for (var j = 0; j < oursCols.length; j++) {
+      if (oursCols[j].parentNode) oursCols[j].parentNode.removeChild(oursCols[j]);
+    }
+    var tables = [st.head, st.body];
+    for (var k = 0; k < tables.length; k++) {
+      var t = tables[k];
+      if (!t) continue;
+      t.style.removeProperty("width");
+      t.style.removeProperty("table-layout");
+      var cols = nativeCols(t);
+      for (var m = 0; m < cols.length; m++) {
+        setCol(cols[m], m === st.weld ? 0 : (st.base[m] || 0));
+      }
+    }
+  }
+  function bindGrip(doc, th, st) {
+    if (!th || !st) return;
+    var grip = th.querySelector(".stockloc-grip");
+    if (!grip) {
+      grip = doc.createElement("div");
+      grip.className = "stockloc-grip";
+      grip.title = "拖动调整「元件位置」列宽，双击恢复默认";
+      th.appendChild(grip);
+    }
+    function persist() {
+      var api = null;
+      try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
+      if (api && api.colWidth) api.colWidth(st.width);
+    }
+    grip.onmousedown = function (event) {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      var view = doc.defaultView || window;
+      var startX = event.clientX;
+      var startW = st.width;
+      var moved = false;
+      grip.classList.add("stockloc-grip-drag");
+      if (doc.body) doc.body.style.cursor = "col-resize";
+      function onMove(e) {
+        var w = Math.round(startW + (e.clientX - startX));
+        if (w < 120) w = 120;
+        if (w > GRIP_MAX) w = GRIP_MAX;
+        if (w !== st.width) {
+          st.width = w;      // 拖动时只改内存里的宽度，松手才写盘
+          moved = true;
+          fixLayout(doc, st);
+        }
+      }
+      function onUp() {
+        view.removeEventListener("mousemove", onMove, true);
+        view.removeEventListener("mouseup", onUp, true);
+        grip.classList.remove("stockloc-grip-drag");
+        if (doc.body) doc.body.style.cursor = "";
+        if (moved) persist();
+      }
+      view.addEventListener("mousemove", onMove, true);
+      view.addEventListener("mouseup", onUp, true);
+    };
+    grip.ondblclick = function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      st.width = 260;
+      fixLayout(doc, st);
+      persist();
+    };
+  }
+  function renderLoc(doc, cell, tr, info, slots, picked, qty) {
+    var previousList = cell.querySelector(".stockloc-loc-list");
+    var previousScroll = previousList ? previousList.scrollTop : 0;
+    while (cell.firstChild) cell.removeChild(cell.firstChild);
+
+    var list = doc.createElement("div");
+    list.className = "stockloc-loc-list";
+    if (slots.length) {
+      for (var si = 0; si < slots.length; si++) {
+        var slot = slots[si];
+        var item = doc.createElement("span");
+        item.className = "stockloc-loc-item";
+        if (info.matched) {
+          var pick = doc.createElement("input");
+          pick.type = "checkbox";
+          pick.className = "stockloc-pick";
+          pick.checked = !!picked && picked[0] === slot.box &&
+            picked[1] === slot.row && picked[2] === slot.col;
+          pick.title = "已焊接：勾选就从该库位扣这一行的用量，取消勾选恢复";
+          bindPick(pick, info.token, slot);
+          item.appendChild(pick);
+        }
+        var itemText = doc.createElement("span");
+        itemText.className = "stockloc-loc-text";
+        itemText.textContent = slot.text;
+        itemText.style.color = info.matched ? "#2f6fed" : "#c62828";
+        itemText.style.cursor = info.matched ? "pointer" : "default";
+        if (info.matched) {
+          bindLocate(itemText, slot);
+          bindThumb(itemText, doc, slotThumb(slot, slot.tip), true);
+        }
+        item.appendChild(itemText);
+        list.appendChild(item);
+      }
+      if (tr) tr.title = "";
+      cell.title = "";
+    } else {
+      var markItem = doc.createElement("span");
+      markItem.className = "stockloc-loc-item";
+      if (info && info.token) {
+        // 元件库没有对应元件：留一个自己的框，只表示「这颗焊了」，不碰库存
+        var mark = doc.createElement("input");
+        mark.type = "checkbox";
+        mark.className = "stockloc-weld";
+        mark.checked = !!info.welded;
+        mark.title = "已焊接：元件库没有对应元件，勾选只标记这一行焊了，不扣库存";
+        bindWeld(mark, info.token);
+        markItem.appendChild(mark);
+      }
+      var sugg = (info && info.suggestions) ? info.suggestions : [];
+      if (sugg.length) {
+        // 没匹配上但有相近库存：列出来给用户点，点了才算这一行用这个库位
+        var sugHead = doc.createElement("span");
+        sugHead.className = "stockloc-loc-text";
+        sugHead.textContent = "候选：";
+        sugHead.style.color = "#8b6b1f";
+        markItem.appendChild(sugHead);
+        list.appendChild(markItem);
+        for (var gi = 0; gi < sugg.length; gi++) {
+          var sug = sugg[gi];
+          var sugItem = doc.createElement("span");
+          sugItem.className = "stockloc-loc-item stockloc-sug";
+          var sugLink = doc.createElement("span");
+          sugLink.className = "stockloc-loc-text";
+          sugLink.textContent = sug.text;
+          sugLink.style.color = "#a86400";
+          sugLink.style.cursor = "pointer";
+          sugLink.title = (sug.tip ? sug.tip + "\n" : "") +
+            (sug.why ? sug.why + "\n" : "") +
+            "点一下＝这一行就用这个库位（不扣库存，勾选才扣）";
+          bindUse(sugLink, info.token, sug);
+          bindThumb(sugLink, doc, slotThumb(sug, sug.tip), true);
+          sugItem.appendChild(sugLink);
+          list.appendChild(sugItem);
+        }
+        var sugNote = doc.createElement("span");
+        sugNote.className = "stockloc-sug-note";
+        sugNote.textContent = "仅供参考，点一下确认";
+        list.appendChild(sugNote);
+        cell.title = "没有匹配到本机库位；下面是相近库存，仅供参考";
+        if (tr) tr.title = "";
+        unbindThumb(cell);
+      } else {
+        var none = doc.createElement("span");
+        none.className = "stockloc-loc-text";
+        none.textContent = "—";
+        none.style.color = "#8b95a7";
+        markItem.appendChild(none);
+        list.appendChild(markItem);
+        cell.title = "没有匹配到本机库位";
+        if (tr) tr.title = "";
+        unbindThumb(cell);
+      }
+    }
+    cell.appendChild(list);
+    if (previousScroll) list.scrollTop = previousScroll;
+
+    if (qty) {
+      var qtyLine = doc.createElement("span");
+      qtyLine.className = "stockloc-qty";
+      qtyLine.textContent = "用量 " + qty;
+      cell.appendChild(qtyLine);
+    }
   }
   var byKey = {};
   var byRef = {};
@@ -436,26 +822,30 @@ INJECT_JS = r"""
         nstyle.id = "stockloc-native-style";
         (doc.head || doc.documentElement).appendChild(nstyle);
       }
-      // 第 1 列是立创原生「已焊接」，已经藏掉了（见 hideNativeWeld），
-      // 它空出来的 7% 给「元件位置」，其余列宽度保持原样。
+      // 列宽由 colLayout() 写满 <col> 接管（见上面「列宽接管」），这里只管
+      // 单元格的溢出、粘性首列和行高对齐。别写 width:100%：它会把表撑成容器宽，
+      // 再和固定列宽打架。
       var nativeCss =
-          "#resizeTable,#founded{table-layout:fixed!important;width:100%!important;min-width:0!important;max-width:100%!important;}" +
-          "#resizeTable th,#founded td{min-width:0!important;max-width:100%!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}" +
-          "#resizeTable th:nth-child(1),#founded td:nth-child(1){width:0;}" +
-          "#resizeTable th:nth-child(2),#founded td:nth-child(2){width:23%;}" +
-          "#resizeTable th:nth-child(3),#founded td:nth-child(3){width:13%;}" +
-          "#resizeTable th:nth-child(4),#founded td:nth-child(4){width:14%;}" +
-          "#resizeTable th:nth-child(5),#founded td:nth-child(5){width:13%;}" +
-          "#resizeTable th:nth-child(6),#founded td:nth-child(6){width:13%;}" +
-          "#resizeTable th:nth-child(7),#founded td:nth-child(7){width:8%;}" +
-          "#resizeTable th:nth-child(8),#founded td:nth-child(8){width:8%;}" +
-          "#resizeTable th:nth-child(9),#founded td:nth-child(9){width:8%;}" +
-          "#resizeTable th.stockloc-loc,#founded td.stockloc-loc,table th.stockloc-loc,table td.stockloc-loc{" +
-          "overflow:hidden!important;text-overflow:clip!important;white-space:normal!important;" +
-          "vertical-align:top;padding:3px 4px!important;font-size:10px;}" +
-          ".stockloc-loc-list{max-height:120px;overflow-y:auto;overflow-x:hidden;}" +
+          "#resizeTable,#founded{min-width:0!important;}" +
+          "#resizeTable th,#founded td{min-width:0!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}" +
+          // 首列固定：横向滚动时「元件位置」一直贴在左边；背景要写死，不然下面几列的字会透上来
+          "th.stockloc-loc{position:sticky!important;left:0;z-index:5;background:#f2f2f2!important;" +
+          "box-sizing:border-box;height:22px;line-height:22px;padding:0 10px!important;" +
+          "font-weight:600;color:#333;white-space:nowrap!important;overflow:hidden!important;" +
+          "text-overflow:ellipsis!important;box-shadow:1px 0 0 #dfe4ee;}" +
+          "td.stockloc-loc{position:sticky!important;left:0;z-index:4;background:#fff!important;" +
+          "box-sizing:border-box;padding:0 10px!important;font-size:10px;vertical-align:middle;" +
+          "white-space:normal!important;overflow:hidden!important;overflow-wrap:anywhere;" +
+          "box-shadow:1px 0 0 #eef1f6;}" +
+          ".stockloc-grip{position:absolute;top:0;right:0;width:6px;height:100%;" +
+          "cursor:col-resize;z-index:6;}" +
+          ".stockloc-grip::after{content:'';position:absolute;top:6px;bottom:6px;right:1px;" +
+          "width:1px;background:#c9d2e3;}" +
+          ".stockloc-grip:hover::after,.stockloc-grip-drag::after{background:#2f6fed;width:2px;}" +
+          // 行高不跟着库位条数涨：列表在格子里自己滚
+          ".stockloc-loc-list{max-height:52px;overflow-y:auto;overflow-x:hidden;}" +
           ".stockloc-loc-item{display:flex;align-items:flex-start;gap:4px;max-width:100%;" +
-          "white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.35;" +
+          "white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;" +
           "font-size:10px;font-weight:600;}" +
           ".stockloc-loc-item:hover{text-decoration:underline;}" +
           ".stockloc-loc-text{flex:1 1 auto;min-width:0;overflow-wrap:anywhere;word-break:break-word;}" +
@@ -483,8 +873,18 @@ INJECT_JS = r"""
           ".stockloc-sug .stockloc-loc-text{font-weight:600;}" +
           ".stockloc-sug-note{display:block;max-width:100%;margin-top:1px;font-size:9px;" +
           "line-height:1.25;color:#b08a3e;white-space:normal;}" +
+          // 降级：库位信息塞进「参数」列第二行的小字
+          ".stockloc-inline{display:block;margin-top:2px;font-size:9px;line-height:1.25;" +
+          "color:#55607a;white-space:normal;overflow-wrap:anywhere;word-break:break-word;" +
+          "max-height:40px;overflow:hidden;}" +
+          ".stockloc-inline .stockloc-loc-list{max-height:26px;}" +
+          ".stockloc-inline .stockloc-loc-item{font-size:9px;font-weight:500;line-height:1.25;}" +
           "td.stockloc-loc{font-weight:600;}";
       if (nstyle.textContent !== nativeCss) nstyle.textContent = nativeCss;
+      // 接管列宽：表头表 #resizeTable 和表体表 #founded 写同一份 <col>
+      var layout = colLayout(doc, COLW);
+      var inlineMode = !!(layout && layout.degraded);
+      var inlineParam = inlineMode ? headIndexByName(doc, "参数") : -1;
       var nativeHeads = [];
       var qtyIndex = -1;
       var topIndex = -1;
@@ -509,14 +909,15 @@ INJECT_JS = r"""
             break;
           }
         }
-        var nhead = hrow.querySelector(".stockloc-loc");
-        if (!nhead) {
+        var nhead = inlineMode ? null : hrow.querySelector("th.stockloc-loc");
+        if (!inlineMode && !nhead) {
           nhead = doc.createElement("th");
           nhead.className = "stockloc-loc";
           nhead.textContent = "元件位置";
           nhead.title = "本机元件位置和盒子；双击跳到库位图";
           hrow.insertBefore(nhead, hrow.children[1] || null);
         }
+        if (nhead) bindGrip(doc, nhead, layout);
         topIndex = -1;
         bottomIndex = -1;
         for (var hci2 = 0; hci2 < hrow.children.length; hci2++) {
@@ -570,12 +971,26 @@ INJECT_JS = r"""
           ntr.setAttribute("data-stockloc-qty", rowQty);
         }
 
-        var locCell = ntr.querySelector("td.stockloc-loc");
-        if (!locCell) {
+        var locCell = inlineMode ? null : ntr.querySelector("td.stockloc-loc");
+        if (!inlineMode && !locCell) {
           locCell = doc.createElement("td");
           locCell.className = "stockloc-loc";
           ntr.insertBefore(locCell, ntr.children[1] || null);
         }
+        var inlineCell = null;
+        if (inlineMode) {
+          // 降级：库位信息写进「参数」列的第二行小字
+          inlineCell = ntr.querySelector("span.stockloc-inline");
+          if (!inlineCell) {
+            var paramCell = inlineParam >= 0 ? ntr.children[inlineParam] : null;
+            if (paramCell) {
+              inlineCell = doc.createElement("span");
+              inlineCell.className = "stockloc-loc stockloc-inline";
+              paramCell.appendChild(inlineCell);
+            }
+          }
+        }
+        var cell = locCell || inlineCell;
 
         var topCell = topIndex >= 0 ? ntr.children[topIndex] : null;
         var bottomCell = bottomIndex >= 0 ? ntr.children[bottomIndex] : null;
@@ -608,113 +1023,14 @@ INJECT_JS = r"""
         var locSig = slotSig + "\u001e" + (qtyMatch ? qtyMatch[1] : "") + "\u001e" +
           (ninfo && ninfo.matched ? "1" : "0") + "\u001e" + pickSig + "\u001e" +
           (ninfo && ninfo.welded ? "1" : "0") + "\u001e" + sugSig;
-        if (locCell.getAttribute("data-stockloc-sig") !== locSig) {
-          var previousList = locCell.querySelector(".stockloc-loc-list");
-          var previousScroll = previousList ? previousList.scrollTop : 0;
-          while (locCell.firstChild) locCell.removeChild(locCell.firstChild);
-
-          var list = doc.createElement("div");
-          list.className = "stockloc-loc-list";
-          if (slots.length) {
-            for (var si = 0; si < slots.length; si++) {
-              var slot = slots[si];
-              var item = doc.createElement("span");
-              item.className = "stockloc-loc-item";
-              if (ninfo.matched) {
-                var pick = doc.createElement("input");
-                pick.type = "checkbox";
-                pick.className = "stockloc-pick";
-                pick.checked = !!picked && picked[0] === slot.box &&
-                  picked[1] === slot.row && picked[2] === slot.col;
-                pick.title = "已焊接：勾选就从该库位扣这一行的用量，取消勾选恢复";
-                bindPick(pick, rowToken, slot);
-                item.appendChild(pick);
-              }
-              var itemText = doc.createElement("span");
-              itemText.className = "stockloc-loc-text";
-              itemText.textContent = slot.text;
-              itemText.style.color = ninfo.matched ? "#2f6fed" : "#c62828";
-              itemText.style.cursor = ninfo.matched ? "pointer" : "default";
-              if (ninfo.matched) {
-                bindLocate(itemText, slot);
-                bindThumb(itemText, doc, slotThumb(slot, slot.tip), true);
-              }
-              item.appendChild(itemText);
-              list.appendChild(item);
-            }
-            ntr.title = "";
-            locCell.title = "";
-          } else {
-            var markItem = doc.createElement("span");
-            markItem.className = "stockloc-loc-item";
-            if (ninfo && rowToken) {
-              // 元件库没有对应元件：留一个自己的框，只表示「这颗焊了」，不碰库存
-              var mark = doc.createElement("input");
-              mark.type = "checkbox";
-              mark.className = "stockloc-weld";
-              mark.checked = !!ninfo.welded;
-              mark.title = "已焊接：元件库没有对应元件，勾选只标记这一行焊了，不扣库存";
-              bindWeld(mark, rowToken);
-              markItem.appendChild(mark);
-            }
-            if (suggestions.length) {
-              // 没匹配上但有相近库存：列出来给用户点，点了才算这一行用这个库位
-              var sugHead = doc.createElement("span");
-              sugHead.className = "stockloc-loc-text";
-              sugHead.textContent = "候选：";
-              sugHead.style.color = "#8b6b1f";
-              markItem.appendChild(sugHead);
-              list.appendChild(markItem);
-              for (var gi = 0; gi < suggestions.length; gi++) {
-                var sug = suggestions[gi];
-                var sugItem = doc.createElement("span");
-                sugItem.className = "stockloc-loc-item stockloc-sug";
-                var sugLink = doc.createElement("span");
-                sugLink.className = "stockloc-loc-text";
-                sugLink.textContent = sug.text;
-                sugLink.style.color = "#a86400";
-                sugLink.style.cursor = "pointer";
-                sugLink.title = (sug.tip ? sug.tip + "\n" : "") +
-                  (sug.why ? sug.why + "\n" : "") +
-                  "点一下＝这一行就用这个库位（不扣库存，勾选才扣）";
-                bindUse(sugLink, rowToken, sug);
-                bindThumb(sugLink, doc, slotThumb(sug, sug.tip), true);
-                sugItem.appendChild(sugLink);
-                list.appendChild(sugItem);
-              }
-              var sugNote = doc.createElement("span");
-              sugNote.className = "stockloc-sug-note";
-              sugNote.textContent = "仅供参考，点一下确认";
-              list.appendChild(sugNote);
-              locCell.title = "没有匹配到本机库位；下面是相近库存，仅供参考";
-              ntr.title = "";
-              unbindThumb(locCell);
-            } else {
-              var none = doc.createElement("span");
-              none.className = "stockloc-loc-text";
-              none.textContent = "—";
-              none.style.color = "#8b95a7";
-              markItem.appendChild(none);
-              list.appendChild(markItem);
-              locCell.title = "没有匹配到本机库位";
-              ntr.title = "";
-              unbindThumb(locCell);
-            }
-          }
-          locCell.appendChild(list);
-          if (previousScroll) list.scrollTop = previousScroll;
-
-          if (qtyMatch) {
-            var qtyLine = doc.createElement("span");
-            qtyLine.className = "stockloc-qty";
-            qtyLine.textContent = "用量 " + qtyMatch[1];
-            locCell.appendChild(qtyLine);
-          }
-          locCell.setAttribute("data-stockloc-sig", locSig);
+        if (cell && cell.getAttribute("data-stockloc-sig") !== locSig) {
+          renderLoc(doc, cell, ntr, ninfo || { token: rowToken }, slots, picked,
+            qtyMatch ? qtyMatch[1] : "");
+          cell.setAttribute("data-stockloc-sig", locSig);
         }
       }
       hideNativeWeld(doc, nativeBody);
-      return true;
+      return doc.__stocklocInline ? "inline" : true;
     }
     var table = findTable(doc);
     if (!table) continue;
@@ -917,6 +1233,9 @@ CHANNEL_JS2 = r"""
     },
     weldUse: function (token, box, row, col) {
       window.qtwebview2.api.weldUse(token, box, row, col);
+    },
+    colWidth: function (width) {
+      window.qtwebview2.api.colWidth(width);
     }
   };
   return true;
@@ -984,6 +1303,7 @@ FOOTER_TEXT = (
     "立创原生的「已焊接」列已经藏起来，它的「隐藏已焊接 / 仅显示已焊接」和 3D 高亮都跟着我们的框走。"
     "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，"
     "图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。"
+    "「元件位置」列宽可以拖表头右缘改，双击那一小条恢复默认，宽度会记住。"
     "勾选进度按板子记在数据库同目录的 weld_state.json 里，重开程序或重载后自动恢复，"
     "不会重复扣库存；「开始下一块板」清空本板勾选，已扣的库存保留。"
     "3D 绘图默认走 GPU。"
@@ -1012,6 +1332,42 @@ NO_WEB_TEXT = (
 )
 
 HAVE_WEBVIEW = QWebEngineView is not None or QtWebView2Widget is not None
+
+# 「元件位置」列宽：默认 260，用户拖表头手柄时改，存在 QSettings("stockloc","weld")/col_width
+COL_WIDTH_DEFAULT = 260
+COL_WIDTH_MIN = 120
+COL_WIDTH_MAX = 720
+
+INLINE_FOOTER_TEXT = (
+    "立创表格的列宽改不动（它每次重渲染都盖回来），已把库位信息改放到「参数」列第二行的小字里；"
+    "勾选框和「用量」照旧可用。"
+)
+
+
+def clamp_col_width(value) -> int:
+    """列宽夹到可用范围；读不出数字时回默认值。"""
+    try:
+        width = int(round(float(value)))
+    except (TypeError, ValueError):
+        return COL_WIDTH_DEFAULT
+    return max(COL_WIDTH_MIN, min(COL_WIDTH_MAX, width))
+
+
+def col_width_plan(native, width, weld_index: int = 0) -> list[int]:
+    """立创原生列宽 → 注入后的完整列宽表（顺序与 DOM 一致）。
+
+    立创的 BOM 表是 table-layout:fixed + 自己的 <colgroup>；我们插了一列就必须
+    自己写满 <col>，否则 N+1 个单元格去分 N 个 <col>：整排左移一格、最后一列被挤出表外。
+    规则（注入的 JS 里是同一份）：被藏起来的原生「已焊接」列宽 0，我们的列紧跟
+    其后，其余原生列沿用原宽度。列数恒为 len(native)+1，宽度和就是表宽。
+    """
+    widths = [max(0, int(w)) for w in native]
+    if not widths:
+        return [clamp_col_width(width)]
+    plan = list(widths)
+    plan[weld_index] = 0
+    plan.insert(weld_index + 1, clamp_col_width(width))
+    return plan
 
 
 def _load_qwebchannel_js() -> str:
@@ -1054,6 +1410,11 @@ class WeldBridge(QObject):
     def weldUse(self, token: str, box_id: int, row: int, col: int) -> None:
         self.page.use_suggested_slot(token, int(box_id), int(row), int(col))
 
+    @Slot(int)
+    def colWidth(self, width: int) -> None:
+        """焊接页拖「元件位置」表头手柄后，把列宽存到 PC 端设置里。"""
+        self.page.set_col_width(int(width))
+
 
 class WeldPage(QWidget):
     locateRequested = Signal(int, int, int)
@@ -1088,6 +1449,7 @@ class WeldPage(QWidget):
         self._inject_fail = 0
         self._settings = QSettings("stockloc", "weld")
         self._last_path = self._settings.value("html", "", str)
+        self._col_width = clamp_col_width(self._settings.value("col_width", COL_WIDTH_DEFAULT))
         self._httpd: http.server.ThreadingHTTPServer | None = None
         self._http_thread: threading.Thread | None = None
         self._thumbs: ThumbService | None = None
@@ -1351,6 +1713,7 @@ class WeldPage(QWidget):
                     "weldPick": self._bridge.weldPick,
                     "weldMark": self._bridge.weldMark,
                     "weldUse": self._bridge.weldUse,
+                    "colWidth": self._bridge.colWidth,
                 },
             )
         except Exception:
@@ -1812,13 +2175,19 @@ class WeldPage(QWidget):
             )
         js = INJECT_JS.replace(
             "__ENTRIES__", json.dumps(entries, ensure_ascii=True)
-        )
+        ).replace("__COLW__", str(self._col_width))
         gen = self._gen
         self._run_js(js, lambda ok: self._inject_done(gen, ok))
 
     def _inject_done(self, gen: int, ok) -> None:
         if gen != self._gen:
             # 换板/重载后才回来的旧回调：别拿旧的勾选状态去点原生框
+            return
+        if ok == "inline":
+            # 立创不让我们接管列宽：库位信息降到「参数」列第二行小字
+            self._inject_fail = 0
+            self.footer.setText(INLINE_FOOTER_TEXT)
+            self._restore_welded()
             return
         if ok:
             self._inject_fail = 0
@@ -1831,6 +2200,11 @@ class WeldPage(QWidget):
                 "没有找到 BOM 表，元件位置列无法注入；"
                 "请确认打开的 HTML 里左侧有 BOM 列表。"
             )
+
+    def set_col_width(self, width: int) -> None:
+        """保存「元件位置」列宽（拖表头手柄 / 双击恢复默认时由页面回调）。"""
+        self._col_width = clamp_col_width(width)
+        self._settings.setValue("col_width", self._col_width)
 
     def set_slot_pick(
         self,
