@@ -1,0 +1,27 @@
+{
+ "api": 1,
+ "cursor": "o1",
+ "has_more": false,
+ "total_estimate": 1,
+ "items": [
+  {
+   "pn": "100nF",
+   "name": "",
+   "name_major": "其他",
+   "name_minor": "",
+   "name_text": "其他",
+   "qty": null,
+   "unit": "",
+   "spec": "0805",
+   "voltage": "50V",
+   "lcsc": "",
+   "note": "",
+   "box_uid": "f2de966ed81d4027ace1f8a9d10d576a",
+   "box_name": "贴片元件盒 · 56格",
+   "row": 1,
+   "col": 2,
+   "label": "1-7",
+   "cell_number": 11
+  }
+ ]
+}

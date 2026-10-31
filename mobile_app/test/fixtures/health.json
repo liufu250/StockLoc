@@ -1,0 +1,12 @@
+{
+ "ok": true,
+ "app": "库位管家 StockLoc",
+ "app_version": "0.1.0",
+ "api": 1,
+ "schema": 2,
+ "tls": false,
+ "needs_pair": true,
+ "paired": 0,
+ "configured": false,
+ "server_time": "2026-10-31T04:36:17Z"
+}

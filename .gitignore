@@ -30,3 +30,12 @@ lceda_out/
 .idea/
 Thumbs.db
 .DS_Store
+
+# Flutter 手机端（mobile_app/）
+mobile_app/build/
+mobile_app/.dart_tool/
+mobile_app/.idea/
+mobile_app/android/.gradle/
+mobile_app/android/local.properties
+*.iml
+*.apk

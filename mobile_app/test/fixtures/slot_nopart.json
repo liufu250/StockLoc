@@ -1,0 +1,40 @@
+{
+ "api": 1,
+ "box_uid": "f2de966ed81d4027ace1f8a9d10d576a",
+ "row": 1,
+ "col": 2,
+ "label": "1-7",
+ "cell_number": 11,
+ "box_rev": "1793421375919-0000-e770a85cb25b",
+ "writable": false,
+ "cell": {
+  "pn": "100nF",
+  "qty": null,
+  "note": "",
+  "spec": "0805",
+  "voltage": "50V"
+ },
+ "part": null,
+ "same_pn": [],
+ "pending": [
+  {
+   "pn": "22uF 0805",
+   "base_pn": "22uF",
+   "spec": "0805",
+   "name": "贴片电容",
+   "qty": 10.0,
+   "voltage": "25V",
+   "lcsc": "C45783"
+  }
+ ],
+ "base": {
+  "hlc": {
+   "pn": null,
+   "qty": null,
+   "note": null,
+   "spec": null,
+   "voltage": null,
+   "*": "1793421375919-0000-e770a85cb25b"
+  }
+ }
+}

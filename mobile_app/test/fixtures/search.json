@@ -1,0 +1,46 @@
+{
+ "api": 1,
+ "cursor": "o2",
+ "has_more": false,
+ "total_estimate": 2,
+ "items": [
+  {
+   "pn": "10K",
+   "name": "贴片电阻",
+   "name_major": "电阻",
+   "name_minor": "贴片电阻",
+   "name_text": "电阻 › 贴片电阻",
+   "qty": 50.0,
+   "unit": "个",
+   "spec": "0805",
+   "voltage": "50V",
+   "lcsc": "C25804",
+   "note": "",
+   "box_uid": "a9a29edd47f44b59b7bc73c42fbb80aa",
+   "box_name": "电阻盒 · 28格",
+   "row": 3,
+   "col": 1,
+   "label": "23",
+   "cell_number": 23
+  },
+  {
+   "pn": "10K",
+   "name": "贴片电阻",
+   "name_major": "电阻",
+   "name_minor": "贴片电阻",
+   "name_text": "电阻 › 贴片电阻",
+   "qty": 100.0,
+   "unit": "个",
+   "spec": "0805",
+   "voltage": "50V",
+   "lcsc": "C25804",
+   "note": "",
+   "box_uid": "f2de966ed81d4027ace1f8a9d10d576a",
+   "box_name": "贴片元件盒 · 56格",
+   "row": 0,
+   "col": 6,
+   "label": "2-3",
+   "cell_number": 7
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只访问局域网里的 PC 服务，走明文 HTTP（契约 §8.3）。
+  Android 9（API 28）起 cleartextTrafficPermitted 默认 false，
+  不放开就会拿到 "Cleartext HTTP traffic not permitted"，表现是「连不上」。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system"/>
+        </trust-anchors>
+    </base-config>
+</network-security-config>

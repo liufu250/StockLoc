@@ -1,0 +1,43 @@
+{
+ "api": 1,
+ "cursor": "o0",
+ "has_more": false,
+ "boxes": [
+  {
+   "uid": "a9a29edd47f44b59b7bc73c42fbb80aa",
+   "name": "电阻盒 · 28格",
+   "rows": 4,
+   "cols": 7,
+   "blocks": 1,
+   "block_width": 7,
+   "cell_w": 25.0,
+   "cell_h": 22.0,
+   "note": "",
+   "filled": 1,
+   "empty": 27,
+   "cells": 28,
+   "has_photo": false,
+   "photo_url": null,
+   "box_rev": "1793421375911-0000-e770a85cb25b",
+   "thumb_url": "/api/boxes/a9a29edd47f44b59b7bc73c42fbb80aa/thumb.png"
+  },
+  {
+   "uid": "f2de966ed81d4027ace1f8a9d10d576a",
+   "name": "贴片元件盒 · 56格",
+   "rows": 7,
+   "cols": 8,
+   "blocks": 2,
+   "block_width": 4,
+   "cell_w": 25.0,
+   "cell_h": 22.0,
+   "note": "工作台左侧",
+   "filled": 3,
+   "empty": 53,
+   "cells": 56,
+   "has_photo": false,
+   "photo_url": null,
+   "box_rev": "1793421375919-0000-e770a85cb25b",
+   "thumb_url": "/api/boxes/f2de966ed81d4027ace1f8a9d10d576a/thumb.png"
+  }
+ ]
+}

@@ -1,0 +1,6 @@
+{
+ "error": {
+  "code": "unauthorized",
+  "message": "需要有效的配对 token"
+ }
+}

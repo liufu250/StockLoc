@@ -1,0 +1,12 @@
+{
+ "token": "TESTTOKEN_TESTTOKEN_TESTTOKEN_TESTTOKEN_12345",
+ "token_id": "3f9a1c2e",
+ "server": {
+  "name": "库位管家 StockLoc",
+  "api": 1,
+  "app_version": "0.1.0"
+ },
+ "device": {
+  "name": "Pixel 8"
+ }
+}

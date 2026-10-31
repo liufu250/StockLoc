@@ -1,0 +1,63 @@
+{
+ "api": 1,
+ "box_uid": "f2de966ed81d4027ace1f8a9d10d576a",
+ "row": 0,
+ "col": 6,
+ "label": "2-3",
+ "cell_number": 7,
+ "box_rev": "1793421375919-0000-e770a85cb25b",
+ "writable": false,
+ "cell": {
+  "pn": "10K",
+  "qty": 100.0,
+  "note": "",
+  "spec": "0805",
+  "voltage": "50V"
+ },
+ "part": {
+  "pn": "10K",
+  "name": "贴片电阻",
+  "name_major": "电阻",
+  "name_minor": "贴片电阻",
+  "name_text": "电阻 › 贴片电阻",
+  "spec": "0805",
+  "voltage": "50V",
+  "unit": "个",
+  "note": "",
+  "lcsc": "C25804",
+  "dielectric": "",
+  "tolerance": "1%",
+  "link": ""
+ },
+ "same_pn": [
+  {
+   "box_uid": "a9a29edd47f44b59b7bc73c42fbb80aa",
+   "box_name": "电阻盒 · 28格",
+   "row": 3,
+   "col": 1,
+   "label": "23",
+   "qty": 50.0
+  }
+ ],
+ "pending": [
+  {
+   "pn": "22uF 0805",
+   "base_pn": "22uF",
+   "spec": "0805",
+   "name": "贴片电容",
+   "qty": 10.0,
+   "voltage": "25V",
+   "lcsc": "C45783"
+  }
+ ],
+ "base": {
+  "hlc": {
+   "pn": null,
+   "qty": null,
+   "note": null,
+   "spec": null,
+   "voltage": null,
+   "*": "1793421375883-0000-e770a85cb25b"
+  }
+ }
+}
