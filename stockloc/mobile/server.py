@@ -29,7 +29,8 @@ from . import snapshot as snapshot_api
 
 log = logging.getLogger("stockloc.mobile")
 
-MAX_JSON_BODY = 16 * 1024
+MAX_JSON_BODY = 16 * 1024  # /api/pair
+MAX_WRITE_BODY = 64 * 1024  # 写接口（契约 §6）
 WRITE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
 # 路由表：(方法, 路径正则, 是否需要 token, handler 后缀)。
@@ -52,8 +53,27 @@ _ROUTES: tuple[tuple[str, re.Pattern[str], bool, str], ...] = (
         True,
         "slot",
     ),
+    # 写接口（契约 §6）：同一个路径按方法分派，_match_route 会优先取方法匹配的那条。
+    (
+        "PATCH",
+        re.compile(r"^/api/slots/(?P<uid>[^/]+)/(?P<row>[^/]+)/(?P<col>[^/]+)$"),
+        True,
+        "slot_patch",
+    ),
+    (
+        "DELETE",
+        re.compile(r"^/api/slots/(?P<uid>[^/]+)/(?P<row>[^/]+)/(?P<col>[^/]+)$"),
+        True,
+        "slot_delete",
+    ),
     ("GET", re.compile(r"^/api/bom/rows$"), True, "bom_rows"),
     ("GET", re.compile(r"^/api/pending$"), True, "pending"),
+    ("POST", re.compile(r"^/api/pending$"), True, "pending_add"),
+    ("PATCH", re.compile(r"^/api/pending/(?P<pid>[^/]+)$"), True, "pending_patch"),
+    ("DELETE", re.compile(r"^/api/pending/(?P<pid>[^/]+)$"), True, "pending_delete"),
+    ("POST", re.compile(r"^/api/stock-in/commit$"), True, "stock_in"),
+    ("GET", re.compile(r"^/api/stock-log$"), True, "stock_log"),
+    ("POST", re.compile(r"^/api/stock-log/undo$"), True, "stock_log_undo"),
     ("GET", re.compile(r"^/api/changes$"), True, "changes"),
     ("GET", re.compile(r"^/api/ops$"), True, "ops"),
     ("GET", re.compile(r"^/api/snapshot$"), True, "snapshot"),
@@ -241,7 +261,7 @@ class _Handler(BaseHTTPRequestHandler):
                 ).items()
             }
 
-            route = self._match_route(path)
+            route = self._match_route(path, method)
             if route is None:
                 if path == "/":
                     if method != "GET":
@@ -274,13 +294,22 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-    def _match_route(self, path: str):
-        """前缀/正则路由：返回 (方法, match, 是否需要 token, handler 名)。"""
+    def _match_route(self, path: str, method: str):
+        """前缀/正则路由：返回 (方法, match, 是否需要 token, handler 名)。
+
+        同一路径有多条（GET 格位 / PATCH 格位 / DELETE 格位）时，优先取方法
+        匹配的那条；都不匹配就返回第一条，让调用方回 405。
+        """
+        fallback = None
         for allowed, pattern, need_token, name in _ROUTES:
             match = pattern.match(path)
-            if match:
+            if not match:
+                continue
+            if allowed == method:
                 return allowed, match, need_token, name
-        return None
+            if fallback is None:
+                fallback = (allowed, match, need_token, name)
+        return fallback
 
     @property
     def api(self) -> ReadApi:
@@ -344,6 +373,77 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _api_pending(self, device, groups, params) -> None:
         self._json(200, self.api.pending(params))
+
+    # ---------------- 写接口（契约 §6） ----------------
+    @property
+    def writes(self):
+        return self.backend.write_api
+
+    def _api_slot_patch(self, device, groups, params) -> None:
+        payload = self._read_json()
+        self._json(
+            200,
+            self.writes.patch_slot(
+                unquote(groups["uid"]), groups["row"], groups["col"], payload
+            ),
+        )
+
+    def _api_slot_delete(self, device, groups, params) -> None:
+        payload = self._read_json()
+        self._json(
+            200,
+            self.writes.delete_slot(
+                unquote(groups["uid"]), groups["row"], groups["col"], payload
+            ),
+        )
+
+    def _api_pending_add(self, device, groups, params) -> None:
+        self._json(200, self.writes.add_pending(self._read_json()))
+
+    def _api_pending_patch(self, device, groups, params) -> None:
+        payload = self._read_json()
+        self._json(
+            200, self.writes.patch_pending(unquote(groups["pid"]), payload)
+        )
+
+    def _api_pending_delete(self, device, groups, params) -> None:
+        payload = self._read_json()
+        self._json(
+            200, self.writes.delete_pending(unquote(groups["pid"]), payload)
+        )
+
+    def _api_stock_in(self, device, groups, params) -> None:
+        self._json(200, self.writes.stock_in_commit(self._read_json()))
+
+    def _api_stock_log(self, device, groups, params) -> None:
+        self._json(200, self.api.stock_log(params))
+
+    def _api_stock_log_undo(self, device, groups, params) -> None:
+        self._json(200, self.writes.undo_stock_log(self._read_json()))
+
+    def _read_json(self) -> dict:
+        """写请求体：必须 application/json，上限 64 KiB（契约 §1.10）。"""
+        ctype = (self.headers.get("Content-Type") or "").lower()
+        if not ctype.startswith("application/json"):
+            raise ApiError(
+                415, "unsupported_media", "写请求要用 application/json"
+            )
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            raise ApiError(400, "bad_request", "Content-Length 不对") from None
+        if length <= 0:
+            raise ApiError(400, "bad_request", "缺少请求体")
+        if length > MAX_WRITE_BODY:
+            raise ApiError(413, "too_large", "请求体太大")
+        raw = self.rfile.read(length)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ApiError(400, "bad_request", "JSON 解析失败") from None
+        if not isinstance(payload, dict):
+            raise ApiError(400, "bad_request", "请求体必须是 JSON 对象")
+        return payload
 
     def _api_changes(self, device, groups, params) -> None:
         self._json(200, snapshot_api.changes(self.api, params))

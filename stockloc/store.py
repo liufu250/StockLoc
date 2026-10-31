@@ -1165,6 +1165,19 @@ class Store(OplogMixin):
             prev_ts = ts
         return rows
 
+    def stock_batches_for_ops(self, op_ids: Iterable[str]) -> list[str]:
+        """op_id → stock_log.batch（手机端「按 op 撤销」用；老日志没有 op_id 的忽略）。"""
+        wanted = [str(op_id) for op_id in op_ids if str(op_id)]
+        if not wanted:
+            return []
+        marks = ",".join("?" * len(wanted))
+        rows = self.conn.execute(
+            f"SELECT DISTINCT batch FROM stock_log"
+            f" WHERE op_id IN ({marks}) AND batch<>''",
+            wanted,
+        ).fetchall()
+        return [row["batch"] for row in rows]
+
     def undo_stock_batch(self, batch: str) -> tuple[int, int]:
         """按批撤销，返回 (已恢复, 跳过)。"""
         return self.undo_stock_batches([batch])

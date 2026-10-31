@@ -3,8 +3,8 @@
 - 明文 HTTP 是主路径（契约 §1.1）；TLS 是可选能力，`tls=False` 时不生成证书。
 - 证书在 <数据目录>/tls/，token 在 <数据目录>/mobile_tokens.json。
 - 读：HTTP 线程用独立的只读 Store 连接（WAL + 一把锁），构造在主线程完成。
-- 写：HTTP 线程只往 queue.Queue 里投递意图，由 Qt 主线程的 QTimer 取出执行；
-  阶段 2 没有写接口，handler 留空，但通道先搭好，避免以后有人顺手在 handler 里碰 Store。
+- 写：HTTP 线程只往 queue.Queue 里投递意图，由 Qt 主线程的 QTimer 取出执行
+  （`api_write.py` 的写接口全部走 `submit_write`，HTTP 线程不碰 Store）。
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from PySide6.QtCore import QCoreApplication, QSettings, QTimer
 
 from ..store import Store
 from .api_read import ReadApi
+from .api_write import WriteApi
 from .auth import AuthStore
 from .certs import (
     DEFAULT_HOST,
@@ -34,6 +35,7 @@ from .certs import (
 )
 from .discovery import Discovery
 from .identity import ServerIdentity, load_server_identity
+from .intents import INTENT_DIR, INTENT_FILE, IntentLog
 from .ota import AppDist, DIST_DIR_NAME
 from .server import APP_NAME, API_VERSION, MobileServer
 
@@ -194,6 +196,11 @@ class MobileApp:
         self._server: MobileServer | None = None
         self._read: ReadStore | None = None
         self.api = ReadApi(self)
+        # 幂等日志：<数据目录>/mobile/intents.jsonl，重启后仍然有效（契约 §6.7）。
+        self.intents = IntentLog(self.root / INTENT_DIR / INTENT_FILE)
+        self.write_api = WriteApi(self)
+        # 写成功后在主线程回调一次，给 UI 留一个「手机改过了，刷新一下」的挂点。
+        self.on_write: Callable[[], None] | None = None
         # 手机 App 的 OTA 仓库：data/app_dist/（发布由面板写入，这里只负责定位与启动时重建）
         self.dist = AppDist(self.root / DIST_DIR_NAME)
         self._queue: queue.Queue[WriteIntent] = queue.Queue(WRITE_QUEUE_SIZE)
@@ -214,8 +221,9 @@ class MobileApp:
 
     @property
     def writes_enabled(self) -> bool:
-        """阶段 2 没有写接口；阶段 3 接上 api_write 后这里改成 True。"""
-        return False
+        """阶段 3 起写接口已接上（api_write.py）：/api/meta 的 features.write 与
+        `/api/slots` 的 writable 都按它如实返回。"""
+        return True
 
     @property
     def ocr_enabled(self) -> bool:
@@ -368,6 +376,10 @@ class MobileApp:
         if read is not None:
             read.close()
         self._discard_queue()
+        try:
+            self.intents.close()  # 顺手压实一次幂等日志（不影响已写入的记录）
+        except Exception:
+            log.debug("压实幂等日志失败", exc_info=True)
         log.info("手机访问已停止")
 
     def _discard_queue(self) -> None:
@@ -466,6 +478,17 @@ class MobileApp:
                 item.future.set_exception(exc)
             else:
                 item.future.set_result(result)
+                self._notify_write()
+
+    def _notify_write(self) -> None:
+        """写成功后在主线程通知一次 UI；回调自己抛错不能影响写请求的结果。"""
+        hook = self.on_write
+        if hook is None:
+            return
+        try:
+            hook()
+        except Exception:
+            log.debug("手机写入后的刷新回调失败", exc_info=True)
 
     def _start_timer(self) -> None:
         if QCoreApplication.instance() is None:

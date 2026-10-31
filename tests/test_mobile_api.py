@@ -168,7 +168,7 @@ class HealthTest(ApiTestBase):
         self.assertEqual(data["device"]["name"], "Pixel 8")
         self.assertEqual(data["limits"]["search_limit_max"], 200)
         self.assertIsInstance(data["features"], dict)
-        self.assertFalse(data["features"]["write"])  # 阶段 2 没有写接口
+        self.assertTrue(data["features"]["write"])  # 阶段 3 起写接口已接上
 
 
 class TlsHealthTest(unittest.TestCase):
@@ -208,6 +208,7 @@ class AuthTest(ApiTestBase):
             f"/api/slots/{self.uid_a}/0/6",
             "/api/bom/rows",
             "/api/pending",
+            "/api/stock-log",
             "/api/changes",
             "/api/ops",
             "/api/snapshot",
@@ -574,7 +575,7 @@ class SlotTest(ApiTestBase):
         self.assertEqual(data["box_uid"], self.uid_a)
         self.assertEqual(data["label"], cell_label(0, 6, 8, 2))
         self.assertEqual(data["cell_number"], 7)
-        self.assertFalse(data["writable"])  # 阶段 2 只读
+        self.assertTrue(data["writable"])  # 写接口已接上（契约 §6）
         self.assertEqual(
             data["cell"],
             {"pn": "10K", "qty": 90, "note": "", "spec": "0805", "voltage": "50V"},

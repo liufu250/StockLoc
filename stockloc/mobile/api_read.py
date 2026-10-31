@@ -39,6 +39,10 @@ PENDING_LIMIT_DEFAULT = 500
 PENDING_LIMIT_MAX = 2000
 BOM_LIMIT_DEFAULT = 2000
 BOM_LIMIT_MAX = 5000
+STOCK_LOG_LIMIT_DEFAULT = 100
+STOCK_LOG_LIMIT_MAX = 500
+# 偏移游标要「读到这里」才能判断 has_more：一次最多从库里取这么多行，避免无限翻页。
+STOCK_LOG_PAGE_MAX = 5000
 SAME_PN_MAX = 20
 
 THUMB_W_DEFAULT = 320
@@ -615,6 +619,24 @@ class ReadApi:
             "items": items,
         }
 
+    # ---------------- 变动记录 ----------------
+    def stock_log(self, params: dict) -> dict:
+        """GET /api/stock-log（契约 §6.6）：新的在前，游标是偏移量 o<offset>。"""
+        limit = int_param(
+            params, "limit", STOCK_LOG_LIMIT_DEFAULT, 1, STOCK_LOG_LIMIT_MAX
+        )
+        offset = offset_param(params)
+        read = self.read
+        rows = read.stock_log("", min(offset + limit + 1, STOCK_LOG_PAGE_MAX))
+        page = rows[offset : offset + limit]
+        uids = {box.id: box.uid for box in read.boxes()}
+        return {
+            "api": API_VERSION,
+            "cursor": f"o{offset + len(page)}",
+            "has_more": len(rows) > offset + limit,
+            "items": [_log_entry(row, uids) for row in page],
+        }
+
     # ---------------- BOM ----------------
     def bom_rows(self, params: dict) -> dict:
         limit = int_param(params, "limit", BOM_LIMIT_DEFAULT, 1, BOM_LIMIT_MAX)
@@ -643,6 +665,32 @@ class ReadApi:
 
 
 # ---------------- 小工具 ----------------
+def _log_entry(row: dict, uids: dict[int, str]) -> dict:
+    """一条库存变动记录；can_undo 与 store.undo_stock_batches 的可回滚条件一致。"""
+    return {
+        "id": int(row["id"]),
+        "ts": row["ts"],
+        "action": row["action"],
+        "batch": row["batch"],
+        "box_uid": uids.get(int(row["box_id"]), ""),
+        "box": row["box"],
+        "row": int(row["row"]),
+        "col": int(row["col"]),
+        "label": row["label"],
+        "pn": row["pn"],
+        "name": row["name"],
+        "old_qty": row["old_qty"],
+        "new_qty": row["new_qty"],
+        "old_pn": row["old_pn"],
+        "undone": bool(row["undone"]),
+        "device": row["device"],
+        "op_id": row["op_id"],
+        "can_undo": bool(row["batch"])
+        and not row["undone"]
+        and bool(row["before_json"] or row["after_json"]),
+    }
+
+
 def _pending_part(parts: dict, pn: str, base_pn: str) -> dict:
     """待入库的料号可能带封装后缀：先按拆出来的 base_pn 找档案（与桌面一致），
     再退回完整 pn（档案可能就是以带后缀的料号建的）。"""

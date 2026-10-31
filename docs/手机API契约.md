@@ -129,7 +129,7 @@ https://<host>:8761         ← 可选（启用 TLS 时）
 | `412` | **前置条件缺失**：写请求没有给出该字段的 `base.hlc` | 客户端 bug 或老版本 App；重新 `GET` 格位详情再提交 |
 | `413` | 请求体/照片太大 | 提示压缩或降低分辨率 |
 | `415` | 媒体类型不支持（非 JPEG/PNG、非 `application/json`） | 提示换格式 |
-| `422` | **语义校验失败**：行列越界、数量非法、`confirm` 缺失、`ai_not_configured`、`nothing_to_write` | 显示 `message`，不重试 |
+| `422` | **语义校验失败**：行列越界、数量非法、`confirm` 缺失（仅识图）、`ai_not_configured`、`nothing_to_write` | 显示 `message`，不重试 |
 | `429` | `pair_locked` / `rate_limited` / `busy` | 读 `Retry-After`（秒）后重试；`busy` 说明写队列满，**且本条可能已生效**，必须用同一 `intent_id` 重发（§6.5） |
 | `500` | 未捕获异常 | 提示 + 上报日志正文（不含 token） |
 | `503` | 服务已关闭（`not_running`）/ 写队列超时（`busy`） | 同 `429 busy` |
@@ -146,6 +146,7 @@ https://<host>:8761         ← 可选（启用 TLS 时）
 | HTTP | `code` | 触发 |
 | --- | --- | --- |
 | 400 | `bad_request` | JSON 解析失败、字段缺失、`Content-Length` 不对 |
+| 400 | `intent_required` | 写请求缺 `intent_id` 或格式不对（8~64 位字母数字与 `._:-`） |
 | 401 | `unauthorized` | 无/错/已吊销 token（带 `WWW-Authenticate: Bearer`） |
 | 401 | `pair_invalid` / `pair_expired` | 配对码错 / 过期 |
 | 403 | `forbidden_peer` / `forbidden_host` | 来源不是私有网段 / `Host` 不在白名单 |
@@ -162,7 +163,7 @@ https://<host>:8761         ← 可选（启用 TLS 时）
 | 413 | `too_large` | 请求体 / 照片超限 |
 | 415 | `unsupported_media` | 非 JPEG/PNG、非 `application/json` |
 | 422 | `validation` | 行列越界、`delta` 为 0、字段名不在白名单 |
-| 422 | `confirm_required` | 清空格位或识图写入缺 `confirm` |
+| 422 | `confirm_required` | 识图写入缺 `confirm`（格位清空不需要，见 §6.4） |
 | 422 | `nothing_to_write` | 识图写入没有任何 `write: true` |
 | 422 | `ai_not_configured` | `engine=ai` 但 PC 未配 AI（`load_ai_settings`） |
 | 429 | `pair_locked` / `rate_limited` / `busy` | 试错锁定 / 限速 / 写队列满 |
@@ -743,9 +744,10 @@ App 必须能在「PC 不在」时查本地缓存。所以客户端要有一份*
 | --- | --- |
 | 搜索、看盒子列表、看库位图、看格位详情、看料号档案 | AI 识图 / 本地 OCR（算力在 PC） |
 | 改单格的数量/备注/料号/规格/耐压（进发件箱） | 建盒 / 删盒 / 改盒子行列（会级联删格位） |
-| 对已缓存格位做焊接扣减（进发件箱） | BOM 导入/清空、待入库编辑、打印 |
-| 拍照存本地（进 `outbox_photos`，回网自动上传） | 拍照后立刻识别（必须等回网 + 用户确认） |
-| 看待入库列表（只读） | 待入库增删改 |
+| 清空格位、待入库增删改、入库结果提交（进发件箱） | BOM 导入/清空、打印 |
+| 对已缓存格位做焊接扣减（进发件箱） | 拍照后立刻识别（必须等回网 + 用户确认） |
+| 拍照存本地（进 `outbox_photos`，回网自动上传） | 撤销变动记录（`/api/stock-log/undo` 要在线，且要让用户看到服务端当前值） |
+| 看待入库列表 | — |
 
 ---
 
@@ -879,64 +881,98 @@ App 必须能在「PC 不在」时查本地缓存。所以客户端要有一份*
 
 ## 6. 写入（阶段 3）
 
-权限标记 `T+W`（token + `X-StockLoc-Write: 1`）。清空格位额外要 `confirm`（`T+W+C`）。
+权限标记 `T+W` = 有效 token + `X-StockLoc-Write: 1`。**所有**写请求都是
+`Content-Type: application/json`、带幂等键 `intent_id`；改/删格位还要带
+`base.hlc` 字段级前置校验。
 
-### 6.1 单一写入口
+### 6.1 单写入口与执行顺序
 
-`Store` 是全库唯一写入口，写请求走 `MobileApp.submit_write`（`app.py`）投递到 Qt 主线程的 `QTimer(50ms)` 里串行执行，最多等 3 s，超时 → `503 busy`。
+`Store` 是全库唯一写入口。所有写接口都走 `MobileApp.submit_write`
+（`app.py`）投递到 Qt 主线程的写队列（`QTimer(50ms)` 串行取出，见
+`stockloc/mobile/api_write.py`）。HTTP 线程只做「读请求体 + 校验格式」，
+**不碰 Store**；同一 `intent_id` 的幂等判定与写库发生在同一个串行步骤里，
+所以并发重试不会写两次。
 
 含义（客户端必须知道）：
 
-- 写入是**串行**的，约 20 次/秒上限。离线回放 50 条 ≈ 2.5 s，**不要并行发**，并行只会把队列塞满拿 503。
-- `503 busy` 时**本条可能已经生效**（投递成功、执行超时）。所以重试必须用**同一个 `intent_id`**，见 §6.5。
+- 写入是**串行**的，约 20 次/秒上限。离线回放 50 条 ≈ 2.5 s，**不要并行发**。
+- 单条写请求最多等 3 s；超时 → `503 busy`，**本条可能已经生效**。所以重试必须用
+  **同一个 `intent_id`**，见 §6.8。
+- 广播的是「允许写」这个事实（`/api/meta` 的 `features.write`、
+  `/api/slots` 的 `writable` 都是 `true`）。
 
-### 6.2 `PATCH /api/slots/{box_uid}/{row}/{col}`（T+W，清空需 +C）
+一次 `PATCH` 的固定顺序：
 
-单格保存。**只提交你真正改了的字段。**
+1. 鉴权（401）→ `X-StockLoc-Write: 1`（403）→ `Content-Type`（415）→ 请求体大小（413）→ JSON（400）。
+2. 校验 `set` 白名单/类型、`intent_id`（400）、`action`（≤40 字）。
+3. 投递写队列；命中 `intent_id` → 直接回放首次响应（§6.8），不写库。
+4. 解析 `box_uid` → 盒子不存在 404；行列越界 422。
+5. `base.hlc` 逐字段比对 `op_clock`：缺字段 412，对不上 409。
+6. 读当前整行原始值 → `merged = 当前值 + set`（`pn=""` 走删除）。
+7. 先写料号档案字段（`name/name_minor/unit/lcsc/link`），再 `Store.set_slot`
+   （`pn` 为空时它内部走 `clear_slot`，op 是 `kind='del'`），最后
+   `Store.log_stock` 记账。`_record_slot_changes` 逐字段 diff，**只有真正变了的
+   字段产生 op**。
+8. 记录 `intent_id → 响应体`，返回。
+
+### 6.2 通用约定
+
+| 字段 | 说明 |
+| --- | --- |
+| `intent_id` | 必填。8~64 位 `[A-Za-z0-9._:-]`，客户端为**每次用户动作**生成一个 uuid4，重试复用同一个。缺失 → `400 intent_required` |
+| `base.hlc` | `PATCH` / `DELETE` 必带。`{字段名: 客户端上次读到的 HLC}`，没记录过给 `null`。**要写的每个字段都必须出现这个键**（值可以是 `null`）。缺 → `412`，对不上 → `409` |
+| `action` | 可选，≤40 字，进 `ops.action` 与 `stock_log.action`；不填时按接口给默认值（「手机编辑格位」等） |
+| 响应 | 一律 `200` + `applied: true` + `replayed: false/true` + `intent_id` + `cursor`（当前 HLC 水位）；回放时 `cursor` 取最新值，其余字段是首次结果 |
+
+`base.hlc` 的键从 `GET /api/slots/{box_uid}/{row}/{col}` 的 `base.hlc` 原样带回
+即可（它给了 5 个格位字段 + 整行墓碑 `*`）。
+
+### 6.3 `PATCH /api/slots/{box_uid}/{row}/{col}`（T+W）
+
+单格**字段级**保存。只提交你真正改了的字段。
 
 ```json
 {"set": {"qty": 80},
  "base": {"hlc": {"qty": "000001761800000130-0000-a1b2c3d4e5f6"}},
- "intent_id": "9f2c4a1e8b…",
- "action": "手机改数量",
- "note": ""}
+ "intent_id": "9f2c4a1e8b7d4c0fa1b2c3d4e5f60718",
+ "action": "手机改数量"}
 ```
 
-| 字段 | 说明 |
-| --- | --- |
-| `set` | 要改的字段。**白名单**：`pn`、`qty`、`note`、`spec`、`voltage`。其它键 → `422 validation`。空对象 → `422 validation` |
-| `base.hlc` | 每个 `set` 里的字段**都要**出现（值 = 客户端上次读到的 HLC，没记录过就 `null`）。缺任何一个 → `412 precondition_required` |
-| `intent_id` | 客户端生成的 uuid4，**幂等键**，7 天内有效 |
-| `action` | 可选，进 `ops.action` 的变更说明，≤ 40 字 |
-| `confirm` | 仅当 `set.pn == ""`（清空）时必填 `true`，否则 `422 confirm_required` |
+`set` 白名单（其它键 → `422 validation`；空对象也 → `422`）：
 
-服务端行为（**必须按这个顺序**）：
-
-1. 把 `box_uid` 解析成内部 `box_id`（`boxes.uid` 唯一）。
-2. 校验行列范围（`0 <= row < rows`，`0 <= col < cols`），越界 → `422`。
-3. `intent_id` 命中幂等日志 → 直接返回首次结果（`"replayed": true`），**不写库**。
-4. 逐字段比较 `base.hlc[字段]` 与 `op_clock(tbl='slots', key={box,row,col}, field)`：
-   - 客户端给 `null`、服务端也没有 → 通过。
-   - 客户端给 `null`、服务端有 → `409 conflict_stale`（`detail.current_hlc`）。
-   - 客户端给了、服务端没有 → 通过（客户端见过一条已被压实掉的记录，无害）。
-   - 都给了且不同 → `409 conflict_stale`。
-5. 读当前整行原始值（**含 `pn` 为空的行**）→ `merged = {**current, **set}`。
-6. `Store.set_slot(box_id, row, col, pn=merged.pn, qty=merged.qty, note=…, spec=…, voltage=…)`。
-   - `pn` 为空 → 内部走 `clear_slot`，op 是 `kind='del'`。
-   - `_record_slot_changes` 会逐字段 diff，**只有真正变了的字段产生 op**。
-7. `emit dataChanged`，PC 界面立刻刷新。
+| 字段 | 写到哪 | 说明 |
+| --- | --- | --- |
+| `pn` | `slots.pn` | **`""` 等价删格**（与 `Store.set_slot` 语义一致）；此时 `set` 里的档案字段会被 `422` 拒绝 |
+| `qty` | `slots.qty` | 数字或 `null`（`null` = 数量未知）；`|qty| ≤ 1e9` |
+| `note` / `spec` / `voltage` | 同名列 | **格位级**，不写料号档案 |
+| `name` / `name_minor` | `parts.name` | 两者是同一个字段；同时给且不一致 → `422` |
+| `name_major` | 只校验 | 大类由小类（`name`）推出，不落库；给了且与推出的值不一致 → `422`（`detail.derived` 给正确值） |
+| `unit` / `lcsc` / `link` | 同名料号档案列 | **按 pn 生效**：同一个料号的所有格位都会看到新档案，与桌面「编辑料号档案」一致 |
 
 `200`：
 
 ```json
-{"api": 1, "applied": true, "replayed": false,
- "cursor": "000001761800000232-0000-a1b2c3d4e5f6",
- "op_ids": ["a1b2c3d4e5f6-000000423"],
+{"api": 1, "applied": true, "replayed": false, "intent_id": "9f2c…",
+ "now": "2026-10-31T09:00:28Z",
+ "box_uid": "7d1e…", "row": 0, "col": 6, "label": "0-6",
+ "cell": {"pn": "10K", "qty": 80, "note": "", "spec": "0805", "voltage": "50V"},
+ "part": {"pn": "10K", "name": "贴片电阻", "name_major": "电阻", "name_minor": "贴片电阻",
+          "spec": "0805", "voltage": "50V", "unit": "个", "lcsc": "C25804"},
+ "batch": "19c5e82ae5fc4f99bf40b02a49b4da2d",
  "box_rev": "000001761800000232-0000-a1b2c3d4e5f6",
- "cell": {"pn": "10K", "qty": 80, "note": "", "spec": "0805", "voltage": "50V"}}
+ "base": {"hlc": {"pn": null, "qty": "000001761800000145-0000-…", "note": null,
+                  "spec": null, "voltage": null,
+                  "*": "000001761800000232-0000-…"}},
+ "cursor": "000001761800000232-0000-a1b2c3d4e5f6"}
 ```
 
-`409`：
+- `cell`：写完后的格位（清空后为 `null`）；`part` 是这个 pn 的档案（没有档案为 `null`）。
+- `batch`：这次写入在 `stock_log` 里的批次号，**只改备注/规格这类不动料号和数量的字段时是 `""`**
+  （与桌面一致：这类修改进 ops，但不进「变动记录」）。撤销时用它，见 §6.7。
+- `base.hlc`：写完后的逐字段 HLC，客户端下次直接用它当前置条件。
+- `label` 与 `GET /api/boxes/{uid}/grid` 的 `label` 同一套算法。
+
+`409`（`base.hlc` 与 `op_clock` 不符）：
 
 ```json
 {"error": {"code": "conflict_stale",
@@ -944,97 +980,189 @@ App 必须能在「PC 不在」时查本地缓存。所以客户端要有一份*
            "detail": {"field": "qty",
                       "base_hlc": "000001761800000130-0000-a1b2c3d4e5f6",
                       "current_hlc": "000001761800000145-0000-a1b2c3d4e5f6",
-                      "changed_at": "2026-10-30T10:02:11Z",
-                      "changed_by_device": "b3c4d5e6f7a8",
                       "current": {"pn": "10K", "qty": 60, "note": "盘过",
                                   "spec": "0805", "voltage": "50V"}}}}
 ```
 
-- `changed_by_device` = 该字段最新 op 的 `device`。等于 `GET /api/meta` 的 `server.device_id` 时说明是**本机/别的手机**改的，UI 显示「本机」；否则显示「另一台设备」。
-- `force: true`（顶层）→ 跳过第 4 步，直接覆盖；响应里带 `"overridden": {…冲突字段的旧值…}` 供事后复核。UI 上必须是明确按钮「用我的覆盖」，不能默认勾选。
-- 清空后 `cell` 字段给 `null`。
+- `detail.field` 指出是哪个字段先撞上的；`detail.current` 是整个格位的当前值，直接拿去显示。
+- 本阶段**没有** `force: true`（本期不做「用我的覆盖」的历史留痕）：冲突时重新
+  `GET` 格位、让用户确认后再用**新的** `intent_id` 提交。
+- 本阶段也**没有** `confirm` 字段：清空走 `DELETE`（§6.4）或 `set.pn=""`，都不需要二次确认。
 
 #### 为什么必须字段级提交（不能整格快照）
 
-假设手机离线时读到 `{pn:"10K", qty:100, note:""}`，12 分钟后 PC 上有人把 `note` 改成「盘过，只剩一盘」。手机回来只改了数量，如果按「整格快照」提交 `{pn:"10K", qty:80, note:""}`：
+假设手机离线时读到 `{pn:"10K", qty:100, note:""}`，12 分钟后 PC 上有人把 `note`
+改成「盘过，只剩一盘」。手机回来只改了数量，如果按「整格快照」提交
+`{pn:"10K", qty:80, note:""}`：
 
 - 服务端 `_record_slot_changes` 会逐字段 diff 出 `note: "盘过" → ""`，
-- 这是一条**合法的 op**，于是 PC 的修改被静默吞掉，而且历史记录里看起来像「有人手动清了备注」。
+- 这是一条**合法的 op**，于是 PC 的修改被静默吞掉，而且历史记录里看起来像
+  「有人手动清了备注」。
 
-字段级提交下，`set` 里没有 `note`，服务端用**事务内读到的当前值**补全，`note` 不产生 op，PC 的修改保留。这是 `docs/手机端方案.md` §0.1 第 3 条，也是本节存在的理由。
+字段级提交下，`set` 里没有 `note`，服务端用**事务内读到的当前值**补全，
+`note` 不产生 op，PC 的修改保留。这是 `docs/手机端方案.md` §0.1 第 3 条，
+也是本节存在的理由。同理，`base.hlc` 只校验你**要写**的字段：别人改了 `note`
+不会让「只改数量」的请求变成 `409`。
 
-#### 不提供 `DELETE`
+### 6.4 `DELETE /api/slots/{box_uid}/{row}/{col}`（T+W）
 
-清空用 `PATCH` + `set: {"pn": ""}` + `confirm: true`，与 `Store.set_slot` 的既有语义（空 pn → `clear_slot`）一致。少一条路径就少一次「两种清空行为不一致」。
-
-### 6.3 `POST /api/weld/deduct`（T+W）
-
-焊接扣减 / 恢复。**必须是 delta，不是绝对量。**
+清空格位，语义与桌面「Delete」完全相同（内部 `Store.clear_slot`）。
+**要请求体**：
 
 ```json
-{"intent_id": "b7c3…",
- "board": "PCB-CTRL-V1",
- "items": [
-   {"box_uid": "7d1e…", "row": 0, "col": 3, "delta": -20},
-   {"box_uid": "7d1e…", "row": 1, "col": 3, "delta": 20}
- ],
- "note": "焊 5 块"}
+{"base": {"hlc": {"pn": null, "*": "000001761800000232-0000-…"}},
+ "intent_id": "b7c3…",
+ "action": "手机清空格位"}
 ```
 
-- `delta` 非 0，`|delta| ≤ 1_000_000`，可以是小数。**负数 = 扣减，正数 = 恢复**（不要另开 restore 接口，取反即可）。
-- `board` 可选，仅进 `action`（`"焊接扣减 PCB-CTRL-V1"`）。
-- 服务端逐条：解析 uid → 校验格位存在且 `pn` 非空（否则 `422 validation`，`detail.items` 指出哪几条）→ 收集成 `[(box_id,row,col,delta)]` → **一次** `Store.adjust_slot_qtys(changes)`（`store.py:720`，写 `kind='delta'` 的 op）。
-- 允许扣成负数（`adjust_slot_qtys` 的既有语义）；`qty` 原为 `null` 时按 0 起算（也是既有语义，客户端提示「原数量未知，按 0 计」）。
+- 前置字段是 `pn` 与整行墓碑 `*`，两个键都必须出现在 `base.hlc` 里（从 `GET`
+  的 `base.hlc` 原样带回即可）：`pn` 挡住「料号已经换了」，`*` 挡住「这格被删过又重建」。
+- 空格位再删一次是幂等的成功（`cell: null`），不会报错。
+- 返回体与 `PATCH` 相同，`cell` 为 `null`。
+
+### 6.5 待入库（T+W）
+
+#### `POST /api/pending` — 批量新增
+
+```json
+{"items": [{"pn": "22uF", "qty": 10, "spec": "0805", "voltage": "25V",
+            "name_major": "电容", "name_minor": "贴片电容", "lcsc": "C45783",
+            "link": "", "note": ""}],
+ "intent_id": "0d1e…"}
+```
+
+- `items` 1~200 条；`pn` 必填，其余可选。
+- 待入库的键是 `display pn`：`pn` + `spec`（封装，`0201/0402/0603/0805/1206/1210/2512`）
+  按桌面入库页的规则拼成 `22uF-0805`（`qty` 为 `null` 时是「数量未知」）。
+- 料号档案挂在**拆掉封装后的料号**上（`22uF`），与 `ui/stock_in_page.py` 一致；
+  `name`/`name_minor` 给了就写 `parts.name`，`name_major` 只是展示字段，服务端按
+  `name` 重新推，不落库。
+- 同一条重复提交（不同 `intent_id`）等价于覆盖数量，不会产生两行。
+
+`200`：`{"api":1,"applied":true,"count":1,"items":[{"pn":"22uF-0805","base_pn":"22uF","spec":"0805","qty":10}], …}`
+
+#### `PATCH /api/pending/{pn}` — 改数量 / 改档案字段
+
+路径里的 `{pn}` 是**URL 编码后的 display pn**（`22uF-0805` ⇒ `/api/pending/22uF-0805`）。
+
+```json
+{"set": {"qty": 42, "lcsc": "C45783"}, "intent_id": "0d2f…"}
+```
+
+- `set` 白名单：`qty` + 档案字段（`name`、`name_minor`、`unit`、`lcsc`、`link`；`name_major` 同上只校验）。
+- `qty` 为 `null` 表示「数量未知」；待入库里没有这一项 → `404 not_found`。
+- 不能在这里改 `pn`（`422`）：换料号请删了再加。
+- `200`：`{"api":1,"applied":true,"item":{…与 GET /api/pending 的单行同形…}}`
+
+#### `DELETE /api/pending/{pn}` — 移出待入库
+
+请求体只需要 `{"intent_id": "…"}`。不存在 → `404`。
+
+### 6.6 `POST /api/stock-in/commit` — 入库结果一次写入（T+W）
+
+把 AI/手工解析出来的行一次写库。**先把所有格位行校验完再动数据**，不会写半截。
+
+```json
+{"rows": [
+   {"pn": "22uF", "qty": 10, "spec": "0805", "name": "贴片电容",
+    "voltage": "25V", "lcsc": "C45783", "link": "", "note": "",
+    "action": "pending"},
+   {"pn": "1K", "qty": 30, "spec": "0603",
+    "action": "slot", "box_uid": "7d1e…", "row": 1, "col": 2}
+ ],
+ "intent_id": "5a6b…"}
+```
+
+- `rows` 1~500 条；每行 `pn` 必填，`action` 默认 `"pending"`。
+- `action:"pending"`：同 `POST /api/pending` 的单条语义（写进待入库 + 补料号档案）。
+- `action:"slot"`：直接写格位，**字段级**——`rows[i]` 里没出现的键不覆盖库里现值
+  （只给 `pn`+`qty` 不会清掉已有的 `spec`/`voltage`/`note`）。计量单位不写字典；
+  `pn` 必须非空。这一支**不做** `base.hlc` 前置校验（行是刚解析出来的），
+  写入动作名固定为「手机入库」。
+- 写格位那一支要先给 `box_uid/row/col`；盒子不存在 404、越界 422（整批不写）。
 
 `200`：
 
 ```json
-{"api": 1, "applied": true, "replayed": false,
- "cursor": "000001761800000233-0000-a1b2c3d4e5f6",
+{"api":1,"applied":true,"now":"2026-10-31T09:00:28Z",
+ "counts": {"pending": 1, "slot": 1},
  "results": [
-   {"box_uid": "7d1e…", "row": 0, "col": 3,
-    "before": 100, "after": 80, "op_ids": ["a1b2c3d4e5f6-000000425"]}
- ]}
+   {"index":0,"action":"pending","pn":"22uF-0805","base_pn":"22uF","spec":"0805","qty":10},
+   {"index":1,"action":"slot","pn":"1K","box_uid":"7d1e…","row":1,"col":2,
+    "cell":{"pn":"1K","qty":30,"note":"","spec":"0603","voltage":""},
+    "batch":"25f2b939…"}
+ ],
+ "intent_id":"5a6b…","replayed":false,"cursor":"…"}
 ```
 
-#### 为什么不能用绝对量（引用《同步》§5.3.1）
+### 6.7 变动记录与撤销（T / T+W）
 
-两台手机同时焊接：A 扣 20、B 扣 5。若都发「绝对量 = 我算出来的结果」（各自算出 80 / 95），后到的那条会把它盖成 95，**A 的扣减被静默丢掉**。delta 叠加才是 75。
+#### `GET /api/stock-log?limit&cursor`（T）
 
-绝对量只在「盘点」场景正确 —— 手机**不做盘点**，所以这个接口只收 delta。如果哪天有人想「顺手把焊接也写成 `set_slot_qtys`」：那条路在 `store.py:748`，**不要用**。
+新的在前，游标是偏移量（`o0`、`o100`…，客户端原样回传）。
 
-服务端内部调 `adjust_slot_qtys` 而不是自己算 `base + delta` 再 `set_slot`，是为了让 op 的 `kind='delta'`、`old`、`delta` 三个字段与桌面焊接页产生的 op 完全同构（`tests/test_ops.py` 的 `assert_same` 门禁依赖这一点）。
+| 参数 | 默认 | 上限 |
+| --- | --- | --- |
+| `limit` | 100 | 500 |
 
-### 6.4 并发与冲突
+```json
+{"api":1,"cursor":"o1","has_more":false,
+ "items":[{"id":146,"ts":"2026-10-31 17:00:28","action":"手机编辑格位",
+           "batch":"19c5…","box_uid":"7d1e…","box":"温度计","row":0,"col":0,
+           "label":"1","pn":"ZMM6V8","name":"稳压二极管",
+           "old_qty":99,"new_qty":106,"old_pn":"ZMM6V8",
+           "undone":false,"can_undo":true,
+           "device":"84b842a0d825","op_id":"84b842a0d825-00000403"}]}
+```
 
-- 服务端多设备并发由 ops 的**字段级 LWW + `qty` 折叠**决定（《同步》§5.2、§5.3）。手机不参与 LWW，也不重排 ops。
-- 两台手机改同一格的同一字段：先到者 200，后到者 409（它的 `base.hlc` 已经过期）。**不做自动重试**，进「待处理」让人决定。
-- 同一格的多条离线修改：客户端**入队时就合并**（同 `(box_uid,row,col,字段集合)` 只保留最后一条），避免自己跟自己冲突。
-- 冲突记录：服务端写 `data/mobile/conflicts.jsonl`（append-only，字段与将来的 `sync_conflict` 表对齐），供阶段 6 的「待处理」页面读取。手机端不需要额外接口。
+- `can_undo`：这条还能撤（本批没撤过、库里有格位快照）。`batch` 为 `""` 的是老日志，撤不了。
+- `box_uid` 为 `""` 表示盒子已删；`device` 是老日志的 `""`。
 
-### 6.5 幂等（`intent_id`）
+#### `POST /api/stock-log/undo`（T+W）
 
-- 客户端为**每一次用户动作**生成一个 uuid4，重试时**复用同一个**。不要每次请求新建。
-- 服务端把「`intent_id` → 首次响应体」追加到 `data/mobile/intents.jsonl`，保留 7 天（启动时按天清理）。**不进 `stock.db`**（不改 `store.py`）。
-- 命中时返回首次响应 + `"replayed": true` + **当前** `cursor`（`cursor` 可以被刷新成最新，因为它是单调水位；`cell`/`op_ids` 必须是首次的值）。
+```json
+{"batch_ids": ["19c5e82ae5fc4f99bf40b02a49b4da2d"], "intent_id": "c9d0…"}
+```
+
+- `op_ids` 与 `batch_ids` **必须且只能给一个**（各 1~200 条）；`op_ids` 会先在
+  `stock_log.op_id` 里换成批次。
+- 复用 `Store.undo_stock_batches`：只有格位还是「变动后的样子」才回滚
+  （料号、数量都没再动过），撤不动的那几条进 `skipped`；撤销本身也会写一条
+  新的变动记录（「撤销「手机编辑格位」」）。
+- `200`：`{"api":1,"applied":true,"restored":1,"skipped":0,"batches":["19c5…"], …}`
+- 没有可撤的批次 → `404 not_found`。
+
+### 6.8 幂等（`intent_id`）
+
+- 客户端为**每一次用户动作**生成一个 uuid4，重试时**复用同一个**；不要每次请求新建。
+- 服务端把「`intent_id` → 首次响应体」追加到 `data/mobile/intents.jsonl`
+  （`<数据目录>/mobile/intents.jsonl`），保留 **7 天 / 最多 5000 条**，启动时压实一次。
+  **不进 `stock.db`**（不改 `store.py`），进程重启后依然有效。
+- 命中时返回首次响应 + `"replayed": true` + **当前** `cursor`（水位可以刷新，
+  `cell`/`batch`/`restored` 这些必须是首次的值）。
+- 同一 `intent_id` 重发时**请求体内容不会被重新执行**：即使客户端把 `set` 改掉了，
+  也只会拿回首次结果（这条保证「超时后重试不会重复扣减」）。
 - 什么情况下必须复用同一个 `intent_id`：
-  - 请求超时（客户端 10 s 没响应）；
-  - `429 busy` / `503 busy`；
+  - 请求超时（客户端 10 s 没响应）、`503 busy`；
   - 应用被切后台、系统杀进程后重新发起；
   - 用户手动点「重试」。
-- 什么情况下必须用新的：
-  - 用户在冲突提示里点「用我的覆盖」（这是一次**新的**用户决定）；
-  - 用户改了另一格。
+- 什么情况下必须用新的：用户改了另一格、或重新确认了一次冲突。
 
-### 6.6 写入接口一览
+### 6.9 写入接口一览
 
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
-| PATCH | `/api/slots/{box_uid}/{row}/{col}` | T+W（清空 +C） | 单格字段级保存 |
-| POST | `/api/weld/deduct` | T+W | 焊接扣减/恢复（delta） |
-| POST | `/api/ocr/jobs/{id}/confirm` | T+W+C | 识图结果确认写入（§5.5） |
+| PATCH | `/api/slots/{box_uid}/{row}/{col}` | T+W | 单格字段级保存（`set.pn=""` 即清空） |
+| DELETE | `/api/slots/{box_uid}/{row}/{col}` | T+W | 清空格位 |
+| POST | `/api/pending` | T+W | 批量新增待入库（≤200 条） |
+| PATCH | `/api/pending/{pn}` | T+W | 改待入库数量/档案字段 |
+| DELETE | `/api/pending/{pn}` | T+W | 移出待入库 |
+| POST | `/api/stock-in/commit` | T+W | 入库结果一次写入（≤500 行，pending / slot） |
+| POST | `/api/stock-log/undo` | T+W | 按批次或按 op 撤销 |
 
-`POST /api/intents`（批量回放）**本期不做**，见 §10.4。
+`POST /api/intents`（通用批量回放）仍然**不做**，见 §10.4；焊接扣减
+（`POST /api/weld/deduct`）与识图确认（`/api/ocr/jobs/{id}/confirm`）属于焊接/识图
+模块，本期不在这批接口里。
 
 ---
 
@@ -1337,12 +1465,15 @@ W = {**H, "X-StockLoc-Write": "1"}
 | A29 | `since` 用水位之后的假 HLC | `409 cursor_ahead` |
 | A30 | `GET /api/snapshot` | `cells` 只含有料格；`counts` 与库一致；带 `Accept-Encoding: gzip` 时 `Content-Encoding: gzip` 且解压后是合法 JSON |
 | A31 | `GET /api/ops?since=` | 按 `hlc` 升序、无重复、`op_id == dev + '-' + seq(8 位)` |
-| A32 | `PATCH` 只改 `qty` | 200；`ops` 恰好 +1 条 `field='qty'` 的 `set` op，`old/new` 与桌面 `set_slot` 一致；**没有** `note` op |
-| A33 | `PATCH` 缺 `base.hlc.qty` | `412 precondition_required`，ops 行数不变 |
-| A34 | `PATCH` `base` 过期 | `409 conflict_stale`，`detail.current_hlc` 是新值，ops 行数不变 |
-| A35 | `PATCH` `force=true` | 200，`overridden` 带旧值 |
-| A36 | `PATCH` 清空缺 `confirm` | `422 confirm_required`；带 `confirm=true` → 200，op 为 `kind='del'` |
-| A37 | 幂等：同 `intent_id` ×3 | 只产生 1 组 op；第 2/3 次 `replayed=true` 且 `cell` 与首次相同 |
+| A32 | `PATCH` 只改 `qty` | 200；`ops` 恰好 +1 条 `field='qty'` 的 `set` op，`old/new` 与桌面 `set_slot` 一致；**没有** `note` op；`GET /api/slots` 数量跟着变 |
+| A33 | `PATCH` 缺 `base.hlc.qty` | `412 precondition_required`，`detail.missing == ["qty"]`，ops 行数不变 |
+| A34 | `PATCH` `base` 过期 | `409 conflict_stale`，`detail.current_hlc` 是新值、`detail.current` 是整格现值，ops 行数不变 |
+| A35 | `PATCH` 前置给 `null` 但服务端已有该字段 | `409 conflict_stale`（说明别人改过）；服务端没有该字段而给了值 → 通过（记录已压实） |
+| A36 | `PATCH` `set.pn=""` / `DELETE` | 200，`cell == null`，op 为 `kind='del'`；`DELETE` 缺 `base.hlc.*` → `412` |
+| A37 | 幂等：同 `intent_id` ×3 | 只产生 1 组 op；第 2/3 次 `replayed=true` 且 `cell`/`batch` 与首次相同；重启服务后再发仍然回放 |
+| A37b | 待入库增删改 | `POST` 后 `GET /api/pending` 有这两行；`PATCH` 数量/档案字段生效；`DELETE` 后再删 → `404` |
+| A37c | 入库结果 `commit` | `action:"pending"` 落待入库、`action:"slot"` 落格位且不改没给的字段；有一条越界 → 整批 `422`、库未变 |
+| A37d | 变动记录 + 撤销 | `PATCH` 后 `/api/stock-log` 多一条且 `can_undo=true`；`undo` 后数量回到原值、原记录 `undone=true` |
 | A38 | 焊接扣减 | `kind='delta'`、`delta=-20`；再扣 -5 → `after == before-25`（不是被覆盖成 75 以外的东西） |
 | A39 | 焊接扣减不存在的格 | `422 validation`，`detail.items` 指出下标，ops 不变 |
 | A40 | 并发 20 个 `PATCH` | 全部 200 或明确 409/503；`ops.seq` 连续无重复 |
@@ -1399,9 +1530,11 @@ A51 是**最重要的机械门禁**：它证明「手机写入产生的 op」与
 
 没有 WebSocket、没有 SSE、没有长轮询。同步只在：App 进前台、用户下拉刷新、写入后、定时器（在线时 60 s）触发。理由：局域网单用户场景下「刷新延迟 60 s」无感；而长连接在 Android 省电策略、iOS 切后台下要写一大堆重连状态机，收益极低。多设备同时看同一格的实时性由「写之前校验 `base.hlc`」保证正确性，不需要推送。
 
-### 10.4 不做批量写入接口
+### 10.4 不做通用批量写入接口
 
-`POST /api/intents`（一次提交多条）**本期不做**，路径保留。离线回放**逐条串行**调用单条接口即可：`Store` 的写队列本来就是串行的（约 20 次/秒），批量接口唯一的好处是省几次 RTT，代价是要定义「部分成功」的响应语义和事务边界 —— 而 `Store` 的每个写方法各自 `commit()`，本来就不是一个事务，定义成「批量原子」是假的。真需要时按「数组 + 每条独立状态」的形态加，语义同 `/api/changes` 的 `has_more`。
+`POST /api/intents`（客户端把自己发件箱里的任意写操作打包提交）**本期不做**，路径保留。离线回放**逐条串行**调用单条接口即可：`Store` 的写队列本来就是串行的（约 20 次/秒），通用批量接口唯一的好处是省几次 RTT，代价是要定义「部分成功」的响应语义和事务边界 —— 而 `Store` 的每个写方法各自 `commit()`，本来就不是一个事务，定义成「批量原子」是假的。
+
+唯一的例外是 §6.6 的 `POST /api/stock-in/commit`：它是**业务批量**（一次入库解析出的一堆行），不是通用回放通道，语义是「先整批校验，再逐行写，任何一行不合法就整批 422」。
 
 ### 10.5 其它明确不做
 
@@ -1410,22 +1543,26 @@ A51 是**最重要的机械门禁**：它证明「手机写入产生的 op」与
 | 手机端 OCR / 本地模型 | 算力、模型体积、效果都不现实；识别在 PC |
 | BOM 分析（缺料/齐套/采购建议） | 需要 `InventoryIndex` + `bom.analyze`，只在 PC 跑；手机只读原始 BOM 行 |
 | 建盒 / 删盒 / 改盒子行列 | 会级联删格位，误操作代价太高 |
-| 待入库的增删改、BOM 导入/清空 | 移动端表单成本高，且都属于「配置」不是「现场操作」 |
+| BOM 导入/清空 | 移动端表单成本高，且属于「配置」不是「现场操作」（待入库的增删改已在 §6.5 支持） |
 | 手机端打印（BLE / USB） | 打印留在 PC |
 | 把手机照片直接设为盒子照片 | 属《同步》§7 的内容寻址，另开 |
 | AI 配置的读/写 | key 永不下发；`/api/meta` 只说 `features.ocr` |
 | 手动四角对格 / AI 重排 / 批量拖选 | 小屏交互成本高 |
 | token 刷新 / 轮换 | 配对成本只有 6 位数字（§2.5） |
 | IPv6、公网发现、UPnP | 地址靠扫码/手输 |
-| 改 `data/stock.db` 的表结构 | 手机端持久状态全在 `data/mobile/` |
+| 改 `data/stock.db` 的表结构 | 手机端持久状态全在 `data/mobile/`（幂等日志 `data/mobile/intents.jsonl`） |
+| 写冲突的 `force` / 留痕 | 本期冲突只回 `409`，让用户重新读、重新确认（§6.3） |
 
 ---
 
 ## 附录 A：与现有实现的差距（动手前先改这些）
 
-阶段 1 已实现：`server.py`（TLS 服务、`/api/ping`、`/api/pair`、`/api/me`、静态页、证书下载）、`auth.py`（配对码/token/吊销）、`app.py`（生命周期、`ReadStore`、写队列）。本文的接口除上述之外**都还没写**。
+阶段 1（服务骨架）、阶段 2（只读接口：`api_read.py` / `snapshot.py`）与阶段 3 的
+**本批写接口**（`api_write.py` / `intents.py`：§6.3–§6.8）都已实现，对照见
+`tests/test_mobile_api.py` 与 `tests/test_mobile_write.py`。
 
-必须先改的 6 处（都是小改动，但不改就跑不起来）：
+下面这份清单是阶段 1 写下来、给**后续阶段**（识图任务 §5、焊接扣减 §6.3 原案）
+动手前对照的，前 6 条已经落地，留作背景。
 
 | # | 位置 | 现状 | 需要 |
 | --- | --- | --- | --- |
@@ -1440,14 +1577,14 @@ A51 是**最重要的机械门禁**：它证明「手机写入产生的 op」与
 
 | 阶段 | 新增 | 说明 |
 | --- | --- | --- |
-| 2 | `stockloc/mobile/api_read.py`、`snapshot.py` | boxes / grid / slot / search / bom / pending / thumb / photo / changes / snapshot |
-| 3 | `stockloc/mobile/api_write.py`、`intents.py` | PATCH cell、weld/deduct、幂等日志 |
+| 2 | `stockloc/mobile/api_read.py`、`snapshot.py` | boxes / grid / slot / search / bom / pending / stock-log / thumb / photo / changes / snapshot |
+| 3 | `stockloc/mobile/api_write.py`、`intents.py` | PATCH/DELETE 格位、待入库增删改、入库结果、撤销、幂等日志 |
 | 4 | `stockloc/mobile/api_jobs.py`、`jobs.py`、`uploads.py` | 识图任务与 multipart 接收 |
 | 5+ | `stockloc/mobile/conflicts.py` | 冲突留痕读接口（本期不做） |
 
-**不要动**：`stockloc/store.py`、`ops.py`、`oplog.py`、`replay.py`（刚提交）；`stockloc/ui/online_page.py`（有未提交改动）；`stockloc/mobile/` 里别人正在改的自动启动逻辑。
+**不要动**：`stockloc/ops.py`、`oplog.py`、`replay.py`（写入语义与同步规则）；`stockloc/store.py` 只在确实需要时加薄封装（本期加了一个只读的 `stock_batches_for_ops`）。`stockloc/ui/online_page.py` 等 UI 文件按分工由别人改。
 
-## 附录 B：端点总表（25 条）
+## 附录 B：端点总表（32 条）
 
 | # | 方法 | 路径 | 权限 | 阶段 |
 | --- | --- | --- | --- | --- |
@@ -1467,17 +1604,25 @@ A51 是**最重要的机械门禁**：它证明「手机写入产生的 op」与
 | 14 | GET | `/api/changes` | T | 2 |
 | 15 | GET | `/api/ops` | T | 2 |
 | 16 | GET | `/api/snapshot` | T | 2 |
-| 17 | PATCH | `/api/slots/{box_uid}/{row}/{col}` | T+W（清空 +C） | 3 |
-| 18 | POST | `/api/weld/deduct` | T+W | 3 |
-| 19 | POST | `/api/ocr/jobs` | T+W | 4 |
-| 20 | GET | `/api/ocr/jobs/{id}` | T | 4 |
-| 21 | POST | `/api/ocr/jobs/{id}/cancel` | T+W | 4 |
-| 22 | GET | `/api/ocr/jobs/{id}/crops/{row}/{col}.jpg` | T | 4 |
-| 23 | POST | `/api/ocr/jobs/{id}/confirm` | T+W+C | 4 |
-| 24 | GET | `/api/app/latest` | T | 5（侧载 OTA） |
-| 25 | GET | `/api/app/download/{version_code}` | T | 5（侧载 OTA） |
+| 17 | GET | `/api/stock-log` | T | 3 |
+| 18 | PATCH | `/api/slots/{box_uid}/{row}/{col}` | T+W | 3 |
+| 19 | DELETE | `/api/slots/{box_uid}/{row}/{col}` | T+W | 3 |
+| 20 | POST | `/api/pending` | T+W | 3 |
+| 21 | PATCH | `/api/pending/{pn}` | T+W | 3 |
+| 22 | DELETE | `/api/pending/{pn}` | T+W | 3 |
+| 23 | POST | `/api/stock-in/commit` | T+W | 3 |
+| 24 | POST | `/api/stock-log/undo` | T+W | 3 |
+| 25 | POST | `/api/weld/deduct` | T+W | 焊接模块 |
+| 26 | POST | `/api/ocr/jobs` | T+W | 4 |
+| 27 | GET | `/api/ocr/jobs/{id}` | T | 4 |
+| 28 | POST | `/api/ocr/jobs/{id}/cancel` | T+W | 4 |
+| 29 | GET | `/api/ocr/jobs/{id}/crops/{row}/{col}.jpg` | T | 4 |
+| 30 | POST | `/api/ocr/jobs/{id}/confirm` | T+W+C | 4 |
+| 31 | GET | `/api/app/latest` | T | 5（侧载 OTA） |
+| 32 | GET | `/api/app/download/{version_code}` | T | 5（侧载 OTA） |
 
-`/api/me` 保留（返回 `/api/meta` 的子集），新客户端不再使用。
+（第 1 条同时是 `/api/ping` 的别名。`/api/me` 保留，返回 `/api/meta` 的子集，新客户端
+不再使用；`/api/unpair` 是阶段 1 的规划，本期未实现，吊销 token 走 PC 面板。）
 
 ## 附录 C：两端对接最可能失败的两个点
 

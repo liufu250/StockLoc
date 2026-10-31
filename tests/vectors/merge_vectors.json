@@ -1,0 +1,5630 @@
+{
+  "conventions": [
+    "ops 是线格式（远程同步方案 §4.4）：old/new 里 \"\" 表示「不存在」(MISSING)，其它按 JSON 原值。",
+    "夹具限制：因为 \"\" 已经被 MISSING 占用，向量里表达不了「把字段写成空字符串」（真线格式里那是 JSON 字符串 \"\"）；现有向量不需要这种用例。",
+    "op 按 (hlc, device, seq) 排序后应用；批与批之间按 batches 切点顺序应用（省略=一次应用）。",
+    "hlc = 13 位毫秒-4 位 counter-12 位设备 id，字典序即先后；设备 id 参与平局判定。",
+    "key 用 ops.encode_key 规范化（键排序、无空格），slots 的键是 {box: uid, row, col}。",
+    "expected 是 replay.dump 的形态：boxes 按 uid、slots 按 'uid/row/col'、bom 按 'parent\\x1fchild' 做键；6 位小数。",
+    "semantics=as_implemented 表示文档没有明确语义、向量按当前实现固化；两端要改必须一起改并重生成。"
+  ],
+  "format": 1,
+  "generated_by": "tests/vectors/build_vectors.py",
+  "source": "stockloc/replay.py (apply_ops / _blocked / fold_qty) + stockloc/ops.py",
+  "vector_count": 38,
+  "vectors": [
+    {
+      "description": "同一格位的 note 与 spec 由两台设备在同一毫秒并发改写：字段级 op 各管一列，两条都保留（同步方案 §5.3「并发改不同字段两边都保留」）。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "A 备注",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "0603",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "lww_fields_independent",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000101-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "note",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "A 备注",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "spec",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "0603",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3 / replay._apply_slot 按 field 更新"
+    },
+    {
+      "description": "同一格位同一字段冲突：HLC 大者胜（hlc 字符串更大 = 时间更晚）。文件里先把 300 的 op 列出来，最终仍是它生效，因为合并按 (hlc,device,seq) 排序。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "新备注",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "lww_same_field_higher_hlc_wins",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000101-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "note",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "新备注",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "note",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "旧备注",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.2 / replay._blocked + _set_clock"
+    },
+    {
+      "description": "两台设备同一毫秒写同一字段：ms/counter 相同，HLC 第三段是设备 id，字典序靠后的 bbbbbbbbbbbb 更大 → 按 (hlc,device,seq) 后应用 → B 胜。注意 hlc 字符串本身就含设备，_blocked 用严格 > 比较，所以平局由 hlc 全串决定。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "来自 B",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "lww_same_hlc_device_id_wins",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000101-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "note",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "来自 A",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "note",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "来自 B",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.2 / ops.hlc_tick 的第三段 / replay.apply_ops 排序"
+    },
+    {
+      "description": "盒子的 name 与 note 并发改写：盒子字段 op 同样按字段级 LWW，两条都保留。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "B 改的名",
+            "note": "A 加的备注",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "lww_box_fields_independent",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "note",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "set",
+          "new": "A 加的备注",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "name",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "set",
+          "new": "B 改的名",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3 / replay._apply_box 的字段分支"
+    },
+    {
+      "description": "料号档案的 name 与 spec 并发改写：parts 也是字段级 LWW，两条都保留。",
+      "expected": {
+        "bom": {},
+        "boxes": {},
+        "parts": {
+          "10K": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "电阻A",
+            "note": "",
+            "spec": "0805",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          }
+        },
+        "pending": {},
+        "slots": {}
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "lww_parts_fields_independent",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "create",
+          "new": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "电阻",
+            "note": "",
+            "spec": "0603",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "name",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "set",
+          "new": "电阻A",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "spec",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "set",
+          "new": "0805",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3 / replay._apply_part"
+    },
+    {
+      "description": "盘点（set 80）之后焊接扣减（delta -10）：折叠 = 80 - 10 = 70，set 是新的折叠基座，其后的 delta 叠加。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 70.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_set_then_delta",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 80,
+          "old": 100,
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -10,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 70,
+          "old": 80,
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3.1 / replay.fold_qty"
+    },
+    {
+      "description": "先扣减（delta -20）后盘点（set 50）：set 覆盖此前所有折叠结果，最终 50。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 50.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_delta_then_set",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -20,
+          "dev": "bbbbbbbbbbbb",
+          "field": "qty",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 80,
+          "old": 100,
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "cccccccccccc",
+          "field": "qty",
+          "hlc": "0000000000300-0000-cccccccccccc",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 50,
+          "old": 80,
+          "op_id": "cccccccccccc-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3.1 / replay.fold_qty"
+    },
+    {
+      "description": "三笔扣减（两台设备）叠加：100 - 3 - 4 + 10 = 103。delta 全部生效，互不覆盖。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 103.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_multiple_deltas",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -3,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 97,
+          "old": 100,
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -4,
+          "dev": "cccccccccccc",
+          "field": "qty",
+          "hlc": "0000000000210-0000-cccccccccccc",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 93,
+          "old": 97,
+          "op_id": "cccccccccccc-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": 10,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 103,
+          "old": 93,
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3 / replay.fold_qty"
+    },
+    {
+      "description": "同一组 qty op（create 100 → delta -5 → set 60 → delta -2 → delta +1）按第 1 种到达顺序送进来，折叠结果必须仍是 59：fold_qty 只看 (hlc,device,seq)，与到达顺序无关。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 59.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_permutation_01",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000090-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -5,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 95,
+          "old": 100,
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 60,
+          "old": 95,
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -2,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000400-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 58,
+          "old": 60,
+          "op_id": "aaaaaaaaaaaa-00000005",
+          "seq": 5,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": 1,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000500-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 59,
+          "old": 58,
+          "op_id": "aaaaaaaaaaaa-00000006",
+          "seq": 6,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3.1 / 远程同步方案.md §4.3（sv 游标的前提）"
+    },
+    {
+      "batches": [
+        3
+      ],
+      "description": "同一组 qty op（create 100 → delta -5 → set 60 → delta -2 → delta +1）按第 2 种到达顺序送进来，折叠结果必须仍是 59：fold_qty 只看 (hlc,device,seq)，与到达顺序无关。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 59.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_permutation_02",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000090-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": 1,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000500-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 59,
+          "old": 58,
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -2,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000400-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 58,
+          "old": 60,
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 60,
+          "old": 95,
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -5,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 95,
+          "old": 100,
+          "op_id": "aaaaaaaaaaaa-00000005",
+          "seq": 5,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000006",
+          "seq": 6,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3.1 / 远程同步方案.md §4.3（sv 游标的前提）"
+    },
+    {
+      "batches": [
+        2
+      ],
+      "description": "同一组 qty op（create 100 → delta -5 → set 60 → delta -2 → delta +1）按第 3 种到达顺序送进来，折叠结果必须仍是 59：fold_qty 只看 (hlc,device,seq)，与到达顺序无关。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 59.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_permutation_03",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000090-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 60,
+          "old": 95,
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": 1,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000500-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 59,
+          "old": 58,
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -5,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 95,
+          "old": 100,
+          "op_id": "aaaaaaaaaaaa-00000005",
+          "seq": 5,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -2,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000400-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 58,
+          "old": 60,
+          "op_id": "aaaaaaaaaaaa-00000006",
+          "seq": 6,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3.1 / 远程同步方案.md §4.3（sv 游标的前提）"
+    },
+    {
+      "description": "同一组 qty op（create 100 → delta -5 → set 60 → delta -2 → delta +1）按第 4 种到达顺序送进来，折叠结果必须仍是 59：fold_qty 只看 (hlc,device,seq)，与到达顺序无关。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 59.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_permutation_04",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000090-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -2,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000400-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 58,
+          "old": 60,
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -5,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 95,
+          "old": 100,
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": 1,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000500-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 59,
+          "old": 58,
+          "op_id": "aaaaaaaaaaaa-00000005",
+          "seq": 5,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 60,
+          "old": 95,
+          "op_id": "aaaaaaaaaaaa-00000006",
+          "seq": 6,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3.1 / 远程同步方案.md §4.3（sv 游标的前提）"
+    },
+    {
+      "batches": [
+        2
+      ],
+      "description": "同一组 qty op（create 100 → delta -5 → set 60 → delta -2 → delta +1）按第 5 种到达顺序送进来，折叠结果必须仍是 59：fold_qty 只看 (hlc,device,seq)，与到达顺序无关。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 59.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_permutation_05",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000090-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 60,
+          "old": 95,
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -5,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 95,
+          "old": 100,
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -2,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000400-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 58,
+          "old": 60,
+          "op_id": "aaaaaaaaaaaa-00000005",
+          "seq": 5,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": 1,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000500-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 59,
+          "old": 58,
+          "op_id": "aaaaaaaaaaaa-00000006",
+          "seq": 6,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3.1 / 远程同步方案.md §4.3（sv 游标的前提）"
+    },
+    {
+      "batches": [
+        3
+      ],
+      "description": "同一组 qty op（create 100 → delta -5 → set 60 → delta -2 → delta +1）按第 6 种到达顺序送进来，折叠结果必须仍是 59：fold_qty 只看 (hlc,device,seq)，与到达顺序无关。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 59.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_permutation_06",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000090-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -5,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 95,
+          "old": 100,
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": 1,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000500-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 59,
+          "old": 58,
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 60,
+          "old": 95,
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -2,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000400-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 58,
+          "old": 60,
+          "op_id": "aaaaaaaaaaaa-00000005",
+          "seq": 5,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000006",
+          "seq": 6,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3.1 / 远程同步方案.md §4.3（sv 游标的前提）"
+    },
+    {
+      "description": "数量未知（NULL）时来了一笔 -2 扣减：当前实现把 NULL 当 0 起算，得到 -2，而不是保持 NULL 或报错。文档只规定 qty 三态（未知/0/数值），没写「未知 + delta」的语义，这里按现状固化。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": -2.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_delta_on_unknown_qty",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": null,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -2,
+          "dev": "bbbbbbbbbbbb",
+          "field": "qty",
+          "hlc": "0000000000300-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": -2,
+          "old": null,
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "as_implemented",
+      "source": "手机API契约.md §1.5（qty 三态）/ replay.fold_qty 的 0.0 起算"
+    },
+    {
+      "description": "盘点时把数量记成「未知」：set 的 new 是 null，折叠结果就是 NULL。这是 qty 三态里的「未知」，不能被写成 0。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": null,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_set_null_clears",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "qty",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": null,
+          "old": 100,
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.3.1 / 手机API契约.md §1.5"
+    },
+    {
+      "batches": [
+        3
+      ],
+      "description": "先收到「建格 + 删格」，之后才收到另一台设备 100ms 前写的 note：墓碑（op_clock 的 '*'）比它晚，_blocked 直接丢弃，格位不复活。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "tomb_slot_old_set_no_revive",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "旧",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "del",
+          "new": "",
+          "old": {
+            "note": "旧",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "note",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "迟到的旧改动",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.8 / 同步方案.md §5.5 / replay._blocked"
+    },
+    {
+      "batches": [
+        3
+      ],
+      "description": "删格之后用户真的重录了同一格位：新 create 的 hlc 大于墓碑，允许重建，数量从新 create 的 7 起算。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "22R",
+            "qty": 7.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "tomb_slot_recreate_after_tomb",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "del",
+          "new": "",
+          "old": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "",
+          "hlc": "0000000000400-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "22R",
+            "qty": 7,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.8「大于 → 允许重建」"
+    },
+    {
+      "batches": [
+        3
+      ],
+      "description": "删除与重录落在同一毫秒、不同设备：hlc 第三段让 B 的 op 全串更大，视为「比墓碑新」，于是重建出一个只有 note 的格位（pn 为空、数量未知）。重建后 pn='' 的格位在 UI 上仍是空格（oplog._norm_slot 的语义）。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "同毫秒重录",
+            "pn": "",
+            "qty": null,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "tomb_same_ms_other_device_revives",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "del",
+          "new": "",
+          "old": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "note",
+          "hlc": "0000000000300-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "同毫秒重录",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.8 / replay._apply_slot 的 _ensure_slot"
+    },
+    {
+      "description": "删盒：boxes 的 del op 删行，slots 靠外键级联一起消失（PRAGMA foreign_keys=ON）。另一个盒子（box-keep）和它的格位不受影响——删除是按 uid 精确命中的。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-keep": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "另一个盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-keep/0/0": {
+            "note": "",
+            "pn": "22R",
+            "qty": 8.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "tomb_box_removes_slots",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "del",
+          "new": "",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000095-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-keep"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "另一个盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000096-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-keep",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "22R",
+            "qty": 8,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000005",
+          "seq": 5,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.8 / store.SCHEMA 的 ON DELETE CASCADE"
+    },
+    {
+      "batches": [
+        3
+      ],
+      "description": "盒子已删后到达的格位 op（哪怕 hlc 更新）一律丢弃，理由 box_gone：不能让幽灵格位回来，也不能重建一个属于已删盒子的格位。同一批里发往 box-keep 的格位照常落库，说明丢弃是按目标 uid 判定的。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-keep": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "另一个盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-keep/0/0": {
+            "note": "",
+            "pn": "22R",
+            "qty": 8.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "tomb_box_gone_slot_ops",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "del",
+          "new": "",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "note",
+          "hlc": "0000000000400-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "盒子没了还改格",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "cccccccccccc",
+          "field": "",
+          "hlc": "0000000000410-0000-cccccccccccc",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "22R",
+            "qty": 5,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "cccccccccccc-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000500-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-keep"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "另一个盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000510-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-keep",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "22R",
+            "qty": 8,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000005",
+          "seq": 5,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.8「目标是已删盒子 → reason=box_gone」/ replay._apply_slot 开头"
+    },
+    {
+      "batches": [
+        2
+      ],
+      "description": "删盒之后才收到更早的 create（离线补传/乱序）：盒子墓碑 hlc 更大，create 被挡住，盒子不会复活；同一批里别的盒子照常创建。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-keep": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "另一个盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "tomb_box_old_create_ignored",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "del",
+          "new": "",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "旧名字",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "",
+          "hlc": "0000000000400-0000-bbbbbbbbbbbb",
+          "key": {
+            "uid": "box-keep"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "另一个盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000002",
+          "seq": 2,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.8 / replay._apply_box 的 _blocked"
+    },
+    {
+      "batches": [
+        3
+      ],
+      "description": "删盒后重新创建一个同 uid 的盒子：新 create 的 hlc 大于墓碑 → 重建成功；旧格位已经被级联删掉，不会跟着回来。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 1.0,
+            "name": "重录盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "tomb_box_recreate_same_uid",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000300-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "del",
+          "new": "",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "",
+          "hlc": "0000000000400-0000-bbbbbbbbbbbb",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 1,
+            "name": "重录盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.8 / replay._apply_box"
+    },
+    {
+      "batches": [
+        2
+      ],
+      "description": "料号删除之后收到更早的字段 op：parts 墓碑挡住，档案不复活；同时创建/保留的 22R 不受影响。",
+      "expected": {
+        "bom": {},
+        "boxes": {},
+        "parts": {
+          "22R": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "另一个料",
+            "note": "",
+            "spec": "0603",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          }
+        },
+        "pending": {},
+        "slots": {}
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "tomb_part_old_set_ignored",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000090-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "22R"
+          },
+          "kind": "create",
+          "new": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "另一个料",
+            "note": "",
+            "spec": "0603",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "create",
+          "new": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "电阻",
+            "note": "",
+            "spec": "0603",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "del",
+          "new": "",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "note",
+          "hlc": "0000000000150-0000-bbbbbbbbbbbb",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "set",
+          "new": "迟到的旧备注",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.8 / replay._apply_part 的 _blocked"
+    },
+    {
+      "batches": [
+        2
+      ],
+      "description": "料号删除后重新建档：新 create 的 hlc 大于墓碑 → 用新档案整行覆盖。",
+      "expected": {
+        "bom": {},
+        "boxes": {},
+        "parts": {
+          "10K": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "新名",
+            "note": "",
+            "spec": "0805",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          }
+        },
+        "pending": {},
+        "slots": {}
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "tomb_part_recreate",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "create",
+          "new": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "旧名",
+            "note": "",
+            "spec": "0603",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "del",
+          "new": "",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "",
+          "hlc": "0000000000300-0000-bbbbbbbbbbbb",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "create",
+          "new": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "新名",
+            "note": "",
+            "spec": "0805",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          },
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.8 / replay._apply_part"
+    },
+    {
+      "description": "字段级 op 只更新已存在的行，不会顺手建行：盒 uid 不存在、料号/待入库/BOM 不存在时全部是空操作（实现里 UPDATE 影响 0 行），已存在的那几行原样保留。文档只对格位写了 box_gone，其它三张表的这种行为按现状固化。",
+      "expected": {
+        "bom": {
+          "P\u001f10K": {
+            "qty": 2.0
+          }
+        },
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {
+          "10K": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "电阻",
+            "note": "",
+            "spec": "0603",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          }
+        },
+        "pending": {
+          "10K": {
+            "qty": null
+          }
+        },
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "unmatched_field_ops_do_not_create_rows",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000080-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000081-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000082-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "create",
+          "new": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "电阻",
+            "note": "",
+            "spec": "0603",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000083-0000-aaaaaaaaaaaa",
+          "key": {
+            "child": "10K",
+            "parent": "P"
+          },
+          "kind": "create",
+          "new": {
+            "qty": 2
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "bom",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000084-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "create",
+          "new": {
+            "qty": null
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000005",
+          "seq": 5,
+          "tbl": "pending",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "name",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-unknown"
+          },
+          "kind": "set",
+          "new": "幽灵盒",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000006",
+          "seq": 6,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "note",
+          "hlc": "0000000000201-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-unknown",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "幽灵格",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000007",
+          "seq": 7,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "note",
+          "hlc": "0000000000202-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "9K9"
+          },
+          "kind": "set",
+          "new": "幽灵料号",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000008",
+          "seq": 8,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000203-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "9K9"
+          },
+          "kind": "set",
+          "new": 5,
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000009",
+          "seq": 9,
+          "tbl": "pending",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000204-0000-aaaaaaaaaaaa",
+          "key": {
+            "child": "9K9",
+            "parent": "P"
+          },
+          "kind": "set",
+          "new": 5,
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000010",
+          "seq": 10,
+          "tbl": "bom",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "as_implemented",
+      "source": "replay._apply_box / _apply_part / _apply_bom / _apply_pending 的字段分支"
+    },
+    {
+      "batches": [
+        2
+      ],
+      "description": "整库接入（adopt）用一条行级 op 写整行，并把 '*' 时钟设成它的 hlc：更早的字段 op（105）被 adopt 挡住，更晚的（200）照常生效。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "迁移盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 2.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "新备注",
+            "pn": "10K",
+            "qty": 12.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "adopt_box_and_slot",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "adopt",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "迁移盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 2
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "adopt",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 12,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "note",
+          "hlc": "0000000000105-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "早于 adopt 的旧备注",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "note",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "新备注",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.6（bootstrap）/ oplog._adopt_existing"
+    },
+    {
+      "description": "同一 uid/同一格位先 create 后 adopt（迁移重入、重复接入）：行级 op 以 op 为准整行覆盖，最终是 adopt 的 payload。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 1.0,
+            "name": "新盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "22R",
+            "qty": 5.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "adopt_overwrites_create",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "旧盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 2
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 1,
+            "name": "新盒",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000210-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "adopt",
+          "new": {
+            "note": "",
+            "pn": "22R",
+            "qty": 5,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.6 / replay._apply_box 的「迁移重入/重复 adopt」注释"
+    },
+    {
+      "description": "撤销不是删历史，而是再写一条 set：80 撤回到 100，新 op 的 hlc 更大，折叠后就是 100。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "undo_qty_restores_previous",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "编辑格位",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 80,
+          "old": 100,
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "撤销「编辑格位」",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "qty",
+          "hlc": "0000000000300-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 100,
+          "old": 80,
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "store.undo_stock_batches → _write_slot(…, '撤销') / oplog._record_slot_changes"
+    },
+    {
+      "batches": [
+        3
+      ],
+      "description": "撤销删除：墓碑之后逐字段 set（同一毫秒、counter 0..4），重建出与删除前一样的格位；qty 走折叠，从 del 边界之后重新起算成 100。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "备注",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "0603",
+            "voltage": "50V"
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "undo_delete_restores_row",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "备注",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "0603",
+            "voltage": "50V"
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "del",
+          "new": "",
+          "old": {
+            "note": "备注",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "0603",
+            "voltage": "50V"
+          },
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "撤销「清空格位」",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "pn",
+          "hlc": "0000000000300-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "10K",
+          "old": null,
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "撤销「清空格位」",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "qty",
+          "hlc": "0000000000300-0001-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": 100,
+          "old": null,
+          "op_id": "bbbbbbbbbbbb-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "撤销「清空格位」",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "note",
+          "hlc": "0000000000300-0002-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "备注",
+          "old": null,
+          "op_id": "bbbbbbbbbbbb-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "撤销「清空格位」",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "spec",
+          "hlc": "0000000000300-0003-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "0603",
+          "old": null,
+          "op_id": "bbbbbbbbbbbb-00000004",
+          "seq": 4,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "撤销「清空格位」",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "voltage",
+          "hlc": "0000000000300-0004-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "50V",
+          "old": null,
+          "op_id": "bbbbbbbbbbbb-00000005",
+          "seq": 5,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "store.undo_stock_batches / oplog._write_slot 的逐字段 op"
+    },
+    {
+      "description": "初始快照里已有这一格（快照行不带 op_clock），D 的时钟落后一大截（hlc=2，1970 年）：它改的 spec 与 A 改的 note 是不同字段，两条都留下来。时钟偏差不参与合并决策，只告警（§4.9）。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-seed": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "主盒",
+            "note": "初始备注",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 2.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-seed/0/0": {
+            "note": "快设备的备注",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "慢设备的规格",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {
+          "box-seed": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "主盒",
+            "note": "初始备注",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 2.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-seed/0/0": {
+            "note": "初始备注",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "name": "clock_skew_slow_device_keeps_own_field",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "dddddddddddd",
+          "field": "spec",
+          "hlc": "0000000000002-0000-dddddddddddd",
+          "key": {
+            "box": "box-seed",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "慢设备的规格",
+          "old": "",
+          "op_id": "dddddddddddd-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "note",
+          "hlc": "0000000002000-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-seed",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "快设备的备注",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.9 / 附录 C 失败模式 2"
+    },
+    {
+      "batches": [
+        2
+      ],
+      "description": "行级 create 也会写 '*' 时钟，等于声明「这一行从此刻起有效」；所以比 create 更旧的字段 op 会被丢掉（哪怕该字段还是空的）：D 的 spec（hlc=2）在盒子/格位建好之后到达，仍被 create 的 '*' 挡住，spec 保持空。§4.8 只把 '*' 当墓碑写，没写 create 也有同样的地板作用，这里按现状固化——这正是 §4.9「偏差 >24h 拒绝生成新 op」的理由。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "clock_skew_op_older_than_row_create_blocked",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000001000-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000001001-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "dddddddddddd",
+          "field": "spec",
+          "hlc": "0000000000002-0000-dddddddddddd",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "慢设备早先改的规格",
+          "old": "",
+          "op_id": "dddddddddddd-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "as_implemented",
+      "source": "replay._blocked 的 field='*' 分支 / replay._apply_slot 的 create 写入 _set_clock('*')"
+    },
+    {
+      "description": "落后设备的 -5 扣减只要晚于 create 边界就进折叠：100 - 5 - 1 = 94。拉取游标必须用 sv 而不是全局 HLC，否则这笔旧 HLC 的 op 根本到不了这里。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 94.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "clock_skew_slow_device_delta_counts",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000001000-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000001000-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -5,
+          "dev": "dddddddddddd",
+          "field": "qty",
+          "hlc": "0000000001002-0000-dddddddddddd",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 95,
+          "old": 100,
+          "op_id": "dddddddddddd-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -1,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000002000-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 94,
+          "old": 95,
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.3 / §4.9 / replay.fold_qty"
+    },
+    {
+      "description": "parts / bom / pending 三张表的字段级 op：待入库先建行时数量未知（NULL），随后 set qty 42 生效；BOM 的 qty 从 2 改成 5。",
+      "expected": {
+        "bom": {
+          "P\u001f10K": {
+            "qty": 5.0
+          }
+        },
+        "boxes": {},
+        "parts": {
+          "10K": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "电阻",
+            "note": "档案备注",
+            "spec": "0603",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          }
+        },
+        "pending": {
+          "10K": {
+            "qty": 42.0
+          }
+        },
+        "slots": {}
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "parts_bom_pending_fields",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "create",
+          "new": {
+            "dielectric": "",
+            "lcsc": "",
+            "link": "",
+            "name": "电阻",
+            "note": "",
+            "spec": "0603",
+            "tolerance": "",
+            "unit": "个",
+            "voltage": "50V"
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "child": "10K",
+            "parent": "P"
+          },
+          "kind": "create",
+          "new": {
+            "qty": 2
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "bom",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000120-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "create",
+          "new": {
+            "qty": null
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "pending",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "note",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "set",
+          "new": "档案备注",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "parts",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "child": "10K",
+            "parent": "P"
+          },
+          "kind": "set",
+          "new": 5,
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000004",
+          "seq": 4,
+          "tbl": "bom",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "qty",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "set",
+          "new": 42,
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000002",
+          "seq": 2,
+          "tbl": "pending",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "同步方案.md §5.2 / replay._apply_part / _apply_bom / _apply_pending"
+    },
+    {
+      "description": "行级 create 的 payload 缺字段时的默认值：BOM 的 qty 缺失补 1.0，待入库的 qty 缺失保持 NULL（不是 0）。后者是 qty 三态，前者只是实现的兜底。",
+      "expected": {
+        "bom": {
+          "P\u001f10K": {
+            "qty": 1.0
+          }
+        },
+        "boxes": {},
+        "parts": {},
+        "pending": {
+          "10K": {
+            "qty": null
+          }
+        },
+        "slots": {}
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "row_create_missing_payload_fields",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "child": "10K",
+            "parent": "P"
+          },
+          "kind": "create",
+          "new": {},
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "bom",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "pn": "10K"
+          },
+          "kind": "create",
+          "new": {},
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "pending",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "as_implemented",
+      "source": "replay._apply_bom / _apply_pending"
+    },
+    {
+      "description": "初始快照里已有盒子和格位（数量 100），两条字段 op 并发改写 note/spec：快照本身不动，只有被 op 命中的列变化，qty 保持 100（没有 qty op 就不重算）。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-seed": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "主盒",
+            "note": "初始备注",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 2.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-seed/0/0": {
+            "note": "A 改的备注",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "0603",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {
+          "box-seed": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "主盒",
+            "note": "初始备注",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 2.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-seed/0/0": {
+            "note": "初始备注",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "name": "initial_snapshot_lww_fields",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "note",
+          "hlc": "0000000000200-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-seed",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "A 改的备注",
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "spec",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-seed",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "set",
+          "new": "0603",
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "documented",
+      "source": "远程同步方案.md §4.6（bootstrap 快照）= dump 的 5 张表形态"
+    },
+    {
+      "description": "危险：快照里这一格数量是 100，但快照行不是 op，fold_qty 找不到 create/adopt/set 作为折叠基座，于是从 NULL(0) 起算，-20 直接写进格位，快照里的 100 被抹掉。文档只规定「qty 由 op 折叠」，没规定「快照行能否当基座」，这里按现状固化。Dart 端照抄才有意义；若改成以快照行为基座，Python 侧必须一起改（并重生成向量）。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-seed": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "主盒",
+            "note": "初始备注",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 2.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-seed/0/0": {
+            "note": "初始备注",
+            "pn": "10K",
+            "qty": -20.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {
+          "box-seed": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "主盒",
+            "note": "初始备注",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 2.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-seed/0/0": {
+            "note": "初始备注",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "name": "initial_snapshot_qty_delta_no_base",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -20,
+          "dev": "bbbbbbbbbbbb",
+          "field": "qty",
+          "hlc": "0000000000200-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-seed",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 80,
+          "old": 100,
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "as_implemented",
+      "source": "replay.fold_qty 只读 ops 表 / replay._recalc_qty"
+    },
+    {
+      "batches": [
+        3
+      ],
+      "description": "危险：两台设备离线时各建了同一格位（都带数量 100 的 create），A 还顺手扣了 5。先到 A 的一批（create+delta → 95），下一轮到 B 的 create：replay._apply_slot 的 create 分支整行覆盖，数量被写回 payload 的 100，A 的 -5 暂时看不见，要等下一条 qty op 触发重算才会重新折叠回 95。文档假设「一个格位只有一条 create」，没写重复 create 的合并语义，按现状固化。",
+      "expected": {
+        "bom": {},
+        "boxes": {
+          "box-main": {
+            "blocks": 1.0,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2.0,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1.0
+          }
+        },
+        "parts": {},
+        "pending": {},
+        "slots": {
+          "box-main/0/0": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100.0,
+            "spec": "",
+            "voltage": ""
+          }
+        }
+      },
+      "initial": {
+        "bom": {},
+        "boxes": {},
+        "parts": {},
+        "pending": {},
+        "slots": {}
+      },
+      "name": "qty_create_arrives_after_delta",
+      "ops": [
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000100-0000-aaaaaaaaaaaa",
+          "key": {
+            "uid": "box-main"
+          },
+          "kind": "create",
+          "new": {
+            "blocks": 1,
+            "cell_h": 22.0,
+            "cell_w": 25.0,
+            "cols": 2,
+            "name": "盒A",
+            "note": "",
+            "photo": null,
+            "quad": "",
+            "rect": "0,0,1,1",
+            "rows": 1
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000001",
+          "seq": 1,
+          "tbl": "boxes",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "aaaaaaaaaaaa",
+          "field": "",
+          "hlc": "0000000000110-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "aaaaaaaaaaaa-00000002",
+          "seq": 2,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "delta": -5,
+          "dev": "aaaaaaaaaaaa",
+          "field": "qty",
+          "hlc": "0000000000120-0000-aaaaaaaaaaaa",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "delta",
+          "new": 95,
+          "old": 100,
+          "op_id": "aaaaaaaaaaaa-00000003",
+          "seq": 3,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        },
+        {
+          "action": "测试",
+          "batch": "b1",
+          "dev": "bbbbbbbbbbbb",
+          "field": "",
+          "hlc": "0000000000300-0000-bbbbbbbbbbbb",
+          "key": {
+            "box": "box-main",
+            "col": 0,
+            "row": 0
+          },
+          "kind": "create",
+          "new": {
+            "note": "",
+            "pn": "10K",
+            "qty": 100,
+            "spec": "",
+            "voltage": ""
+          },
+          "old": "",
+          "op_id": "bbbbbbbbbbbb-00000001",
+          "seq": 1,
+          "tbl": "slots",
+          "ts": "2026-01-01T00:00:00Z",
+          "v": 1
+        }
+      ],
+      "semantics": "as_implemented",
+      "source": "replay.apply_ops 的 touched 集合 / replay._apply_slot 的 create 分支"
+    }
+  ]
+}
