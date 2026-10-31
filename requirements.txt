@@ -19,3 +19,7 @@ cryptography>=42
 # 手机访问：mDNS 广播 stockloc.local（discovery.py）。可选依赖——没装时程序照常跑，
 # 只是手机只能用备用 IP，或由用户在路由器里给域名配静态 DNS。
 zeroconf>=0.132
+
+# 手机访问：把「地址 + 6 位配对码」画成二维码，手机扫码即配对（ui/mobile_dialog.py）。
+# 纯 Python、无编译依赖。可选——没装时面板只显示文字与配对码，不画二维码。
+segno>=1.6
