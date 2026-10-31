@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..box_thumb import ThumbService, parse_thumb_query
+from ..store import Slot as StockSlot
 from ..store import Store, fmt_qty
 from ..weld import (
     InventoryIndex,
@@ -261,6 +262,22 @@ INJECT_JS = r"""
       }
     };
   }
+  function bindUse(el, token, sug) {
+    // 点候选 = 用户确认用这个库位；只改这一行认哪个库位，不扣库存
+    el.onclick = function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      var api = null;
+      try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
+      if (api && api.weldUse) {
+        api.weldUse(token, sug.box, sug.row, sug.col);
+      }
+    };
+    el.ondblclick = function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+  }
   function slotThumb(slot, tip) {
     return function () {
       return {
@@ -462,6 +479,10 @@ INJECT_JS = r"""
           "transform:rotate(45deg);}" +
           "span.stockloc-qty{display:block;max-width:100%;margin-top:2px;font-size:9px;line-height:1.2;" +
           "color:#7a8497;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}" +
+          // 候选库位：没匹配上时给相近库存，点一下才认，不计入已定位
+          ".stockloc-sug .stockloc-loc-text{font-weight:600;}" +
+          ".stockloc-sug-note{display:block;max-width:100%;margin-top:1px;font-size:9px;" +
+          "line-height:1.25;color:#b08a3e;white-space:normal;}" +
           "td.stockloc-loc{font-weight:600;}";
       if (nstyle.textContent !== nativeCss) nstyle.textContent = nativeCss;
       var nativeHeads = [];
@@ -568,6 +589,7 @@ INJECT_JS = r"""
         }
 
         var slots = (ninfo && ninfo.slots) ? ninfo.slots : [];
+        var suggestions = (ninfo && ninfo.suggestions) ? ninfo.suggestions : [];
         var picked = (ninfo && ninfo.picked && ninfo.picked.length === 3)
           ? ninfo.picked : null;
         var pickSig = picked ? picked.join(",") : "";
@@ -577,9 +599,15 @@ INJECT_JS = r"""
             "|" + (slots[ssi].box || 0) + "|" + (slots[ssi].row || 0) +
             "|" + (slots[ssi].col || 0);
         }
+        var sugSig = "";
+        for (var sgi = 0; sgi < suggestions.length; sgi++) {
+          sugSig += (sgi ? "\u001f" : "") + (suggestions[sgi].text || "") +
+            "|" + (suggestions[sgi].box || 0) + "|" + (suggestions[sgi].row || 0) +
+            "|" + (suggestions[sgi].col || 0) + "|" + (suggestions[sgi].why || "");
+        }
         var locSig = slotSig + "\u001e" + (qtyMatch ? qtyMatch[1] : "") + "\u001e" +
           (ninfo && ninfo.matched ? "1" : "0") + "\u001e" + pickSig + "\u001e" +
-          (ninfo && ninfo.welded ? "1" : "0");
+          (ninfo && ninfo.welded ? "1" : "0") + "\u001e" + sugSig;
         if (locCell.getAttribute("data-stockloc-sig") !== locSig) {
           var previousList = locCell.querySelector(".stockloc-loc-list");
           var previousScroll = previousList ? previousList.scrollTop : 0;
@@ -629,15 +657,49 @@ INJECT_JS = r"""
               bindWeld(mark, rowToken);
               markItem.appendChild(mark);
             }
-            var none = doc.createElement("span");
-            none.className = "stockloc-loc-text";
-            none.textContent = "—";
-            none.style.color = "#8b95a7";
-            markItem.appendChild(none);
-            list.appendChild(markItem);
-            locCell.title = "没有匹配到本机库位";
-            ntr.title = "";
-            unbindThumb(locCell);
+            if (suggestions.length) {
+              // 没匹配上但有相近库存：列出来给用户点，点了才算这一行用这个库位
+              var sugHead = doc.createElement("span");
+              sugHead.className = "stockloc-loc-text";
+              sugHead.textContent = "候选：";
+              sugHead.style.color = "#8b6b1f";
+              markItem.appendChild(sugHead);
+              list.appendChild(markItem);
+              for (var gi = 0; gi < suggestions.length; gi++) {
+                var sug = suggestions[gi];
+                var sugItem = doc.createElement("span");
+                sugItem.className = "stockloc-loc-item stockloc-sug";
+                var sugLink = doc.createElement("span");
+                sugLink.className = "stockloc-loc-text";
+                sugLink.textContent = sug.text;
+                sugLink.style.color = "#a86400";
+                sugLink.style.cursor = "pointer";
+                sugLink.title = (sug.tip ? sug.tip + "\n" : "") +
+                  (sug.why ? sug.why + "\n" : "") +
+                  "点一下＝这一行就用这个库位（不扣库存，勾选才扣）";
+                bindUse(sugLink, rowToken, sug);
+                bindThumb(sugLink, doc, slotThumb(sug, sug.tip), true);
+                sugItem.appendChild(sugLink);
+                list.appendChild(sugItem);
+              }
+              var sugNote = doc.createElement("span");
+              sugNote.className = "stockloc-sug-note";
+              sugNote.textContent = "仅供参考，点一下确认";
+              list.appendChild(sugNote);
+              locCell.title = "没有匹配到本机库位；下面是相近库存，仅供参考";
+              ntr.title = "";
+              unbindThumb(locCell);
+            } else {
+              var none = doc.createElement("span");
+              none.className = "stockloc-loc-text";
+              none.textContent = "—";
+              none.style.color = "#8b95a7";
+              markItem.appendChild(none);
+              list.appendChild(markItem);
+              locCell.title = "没有匹配到本机库位";
+              ntr.title = "";
+              unbindThumb(locCell);
+            }
           }
           locCell.appendChild(list);
           if (previousScroll) list.scrollTop = previousScroll;
@@ -704,6 +766,36 @@ INJECT_JS = r"""
         tr.appendChild(td);
       }
       if (info) {
+        if (!info.matched && info.suggestions && info.suggestions.length) {
+          // 没匹配上但有候选：顺手把候选列在这格里，点一下才算认了这个库位
+          while (td.firstChild) td.removeChild(td.firstChild);
+          var sugHead = doc.createElement("span");
+          sugHead.textContent = "候选：";
+          sugHead.style.color = "#8b6b1f";
+          td.appendChild(sugHead);
+          for (var gi = 0; gi < info.suggestions.length; gi++) {
+            var sug = info.suggestions[gi];
+            var sugLink = doc.createElement("span");
+            sugLink.textContent = " " + sug.text;
+            sugLink.style.color = "#a86400";
+            sugLink.style.cursor = "pointer";
+            sugLink.title = (sug.tip ? sug.tip + "\n" : "") +
+              (sug.why ? sug.why + "\n" : "") +
+              "点一下＝这一行就用这个库位（不扣库存，勾选才扣）";
+            bindUse(sugLink, info.token, sug);
+            td.appendChild(sugLink);
+          }
+          var sugNote = doc.createElement("span");
+          sugNote.textContent = "（仅供参考）";
+          sugNote.style.color = "#b08a3e";
+          td.appendChild(sugNote);
+          td.title = "没有匹配到本机库位；候选仅供参考";
+          td.style.color = "#c62828";
+          td.style.cursor = "default";
+          td.ondblclick = null;
+          unbindThumb(td);
+          continue;
+        }
         td.textContent = info.text;
         td.style.color = info.matched ? "#2f6fed" : "#c62828";
         td.style.cursor = info.matched ? "pointer" : "default";
@@ -822,6 +914,9 @@ CHANNEL_JS2 = r"""
     },
     weldMark: function (token, checked) {
       window.qtwebview2.api.weldMark(token, checked);
+    },
+    weldUse: function (token, box, row, col) {
+      window.qtwebview2.api.weldUse(token, box, row, col);
     }
   };
   return true;
@@ -883,6 +978,9 @@ NEXT_CONFIRM_TEXT = (
 FOOTER_TEXT = (
     "每行最前面的框＝已焊接；有库位的框同时从该库位扣用量；没有库位的行只有已焊标记、不扣库存。"
     "同一行只认一个库位，取消勾选恢复（库存可为负）。"
+    "没匹配上的行，「元件位置」里会列出 1~3 个相近库存当候选（标「仅供参考」），"
+    "点一下才认这个库位，只改去哪拿料、不扣库存；勾选「已焊接」才扣。"
+    "候选不会因为名字像就自动用，同系列不同电流/电压/封装的货仍需自己确认。"
     "立创原生的「已焊接」列已经藏起来，它的「隐藏已焊接 / 仅显示已焊接」和 3D 高亮都跟着我们的框走。"
     "双击库位跳到库位图；鼠标停在某个库位上才会浮出盒子缩略图，只高亮这一个格位，"
     "图下显示它的详情（名称、封装、耐压、立创编号等），多个库位各自独立。"
@@ -952,6 +1050,10 @@ class WeldBridge(QObject):
     def weldMark(self, token: str, checked: bool) -> None:
         self.page.set_weld_mark(token, bool(checked))
 
+    @Slot(str, int, int, int)
+    def weldUse(self, token: str, box_id: int, row: int, col: int) -> None:
+        self.page.use_suggested_slot(token, int(box_id), int(row), int(col))
+
 
 class WeldPage(QWidget):
     locateRequested = Signal(int, int, int)
@@ -968,6 +1070,8 @@ class WeldPage(QWidget):
             tuple[str, int, int, int], tuple[float | None, float]
         ] = {}
         self._welded: set[str] = set()
+        # 用户点候选确认过的库位：行 token → 库位；不落库，只在本页有效
+        self._manual: dict[str, StockSlot] = {}
         self._native_ready = False
         self._load_note = ""
         self._board_key = ""
@@ -1212,6 +1316,7 @@ class WeldPage(QWidget):
         self._rows = []
         self._solder_state.clear()
         self._welded.clear()
+        self._manual.clear()
         self._native_ready = False
         self._load_note = ""
         self._board_key = ""
@@ -1245,6 +1350,7 @@ class WeldPage(QWidget):
                     "locate": self._bridge.locate,
                     "weldPick": self._bridge.weldPick,
                     "weldMark": self._bridge.weldMark,
+                    "weldUse": self._bridge.weldUse,
                 },
             )
         except Exception:
@@ -1391,9 +1497,34 @@ class WeldPage(QWidget):
             self._index = InventoryIndex.from_store(self.store)
             self._index_loaded = True
         for row in self._rows:
+            token = self._row_token(row)
+            manual = self._manual.get(token)
+            if manual is not None:
+                if self._slot_alive(manual):
+                    row.slots = [manual]
+                    row.suggestions = []
+                    row.match_note = "手动确认的库位"
+                    continue
+                # 库位被清空了：这条手动确认作废，退回自动匹配
+                self._manual.pop(token, None)
             slots, note = self._index.match(row)
             row.slots = slots
             row.match_note = note
+            if slots:
+                row.suggestions = []
+                continue
+            row.suggestions = self._index.suggest(row)
+            if row.suggestions:
+                row.match_note = f"候选 {len(row.suggestions)} 个（仅供参考，点一下确认）"
+
+    def _slot_alive(self, slot: StockSlot) -> bool:
+        """候选/手动确认的库位还在不在当前库存里。"""
+        return any(
+            item.box_id == slot.box_id and item.row == slot.row
+            and item.col == slot.col and item.pn == slot.pn
+            for entry in self._index.entries
+            for item in entry.slots
+        )
 
     @staticmethod
     def _row_token(row: WeldRow) -> str:
@@ -1499,6 +1630,42 @@ class WeldPage(QWidget):
         else:
             self._welded.discard(token)
         self._save_board()
+
+    def use_suggested_slot(self, token: str, box_id: int, row: int, col: int) -> None:
+        """用户点了候选库位：把这一行改认这个库位。
+
+        只改「这一行去哪拿料」，不动库存；扣库存仍然只发生在勾选「已焊接」时。
+        """
+        target = next(
+            (item for item in self._rows if self._row_token(item) == token), None
+        )
+        if target is None:
+            return
+        slot = next(
+            (
+                item
+                for entry in self._index.entries
+                for item in entry.slots
+                if item.box_id == int(box_id)
+                and item.row == int(row)
+                and item.col == int(col)
+            ),
+            None,
+        )
+        if slot is None:
+            self._set_status("这个库位已经不在库存里了，没有改这一行")
+            return
+        self._manual[token] = slot
+        target.slots = [slot]
+        target.suggestions = []
+        target.match_note = "手动确认的库位"
+        self._load_note = ""
+        self._update_summary()
+        self._inject()
+        self._set_status(
+            f"已把这一行改认 {slot.pn} · {slot.box} {slot.label}"
+            "（未扣库存，勾选「已焊接」才扣）"
+        )
 
     def _welded_keys(self) -> list[str]:
         """已焊接的行在立创表格里的行内容 key，用来点原生勾选框。"""
@@ -1626,6 +1793,20 @@ class WeldPage(QWidget):
                             "tip": self._row_tip(row, slot),
                         }
                         for slot in row.slots
+                    ],
+                    # 候选只给用户点，不写进 slots：不改变「已定位」，也不触发扣库存
+                    "suggestions": [
+                        {
+                            "text": f"{slot.pn} · {slot.box} {slot.label}",
+                            "box": slot.box_id,
+                            "row": slot.row,
+                            "col": slot.col,
+                            "qty": slot.qty,
+                            "score": round(score, 2),
+                            "why": why,
+                            "tip": self._row_tip(row, slot),
+                        }
+                        for slot, score, why in row.suggestions
                     ],
                 }
             )
@@ -1786,6 +1967,10 @@ class WeldPage(QWidget):
                 lines.append("库存合计：" + row.stock_text)
         else:
             lines.append("库位：没有匹配到")
+            if row.suggestions:
+                lines.append("候选（仅供参考，点一下确认）：")
+                for item, score, why in row.suggestions:
+                    lines.append(f"  {item.pn} · {item.box} {item.label}（{why}）")
         if row.match_note:
             lines.append(row.match_note)
         return "\n".join(lines)

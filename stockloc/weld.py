@@ -7,12 +7,71 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
 from .bom import natural_key
 from .store import Slot, fmt_qty
 
 PKG_RE = re.compile(
     r"(?<!\d)(0201|0402|0603|0805|1206|1210|1812|2010|2512)(?!\d)"
+)
+# 封装别名：同一封装的不同写法（公制尺寸、二极管/三极管官方名）合并成一个键。
+# 以后遇到新写法只往这张表里加，别改判断逻辑。
+PKG_ALIASES = {
+    # 贴片尺寸：公制 → 英制
+    "1005": "0402",
+    "1608": "0603",
+    "2012": "0805",
+    "3216": "1206",
+    "3225": "1210",
+    "4532": "1812",
+    "5025": "2010",
+    "6432": "2512",
+    # 二极管 / 三极管 / 小外形封装
+    "SMA": "SMA",
+    "DO214AC": "SMA",
+    "SMB": "SMB",
+    "DO214AA": "SMB",
+    "SMC": "SMC",
+    "DO214AB": "SMC",
+    "SOD123": "SOD123",
+    "SOD323": "SOD323",
+    "SOD523": "SOD523",
+    "LL34": "LL34",
+    "SOT23": "SOT23",
+    "SOT233": "SOT23",
+    "SOT235": "SOT235",
+    "SOT236": "SOT236",
+    "SOT223": "SOT223",
+    "SOT89": "SOT89",
+    "SOT893": "SOT89",
+    "SC70": "SC70",
+    "SC705": "SC705",
+    "SC706": "SC706",
+    "MSOP10": "MSOP10",
+    "VSSOP10": "MSOP10",
+    "SOIC8": "SOIC8",
+    "SOIC16": "SOIC16",
+}
+# 型号末尾的包装/封装代码：只在这些写法上剥，剥完还要留够长度（见 model_cores）。
+# 顺序不重要，比较时按长度从长到短试。
+MODEL_PKG_SUFFIXES = (
+    "NOPB", "ROHS", "PBF", "REEL", "TRAY", "TUBE", "13F", "TRT", "TR",
+    "WT", "WS", "DR", "W", "T", "R", "D", "LF",
+)
+_MODEL_SUFFIX_ORDER = tuple(sorted(MODEL_PKG_SUFFIXES, key=len, reverse=True))
+# 品牌/前缀不是型号主体，比较前剥掉
+MODEL_BRAND_PREFIXES = ("JLCPCB", "SZLCSC", "LCSC", "JLC")
+# 立创编号（C12345）不是型号
+LCSC_CODE_RE = re.compile(r"^C\d{4,}$")
+# 「C1591,100nF」这种「立创编号+参数」也不是型号
+LCSC_PREFIX_RE = re.compile(r"^C\d{4,}\s*,")
+# 表格里跟着参数一起截下来的链接文字
+_NOISE_SUFFIX_RE = re.compile(r"(详情|查看|更多)+$")
+# 介质/容差：不影响匹配，只在说明里提一句
+DIELECTRIC_RE = re.compile(r"\b(X5R|X6S|X7R|X7S|X8R|C0G|NP0|Y5V|Z5U)\b", re.IGNORECASE)
+TOLERANCE_RE = re.compile(
+    r"(?:±|\+/-|\+-)\s*\d+(?:\.\d+)?\s*%|(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*%"
 )
 REF_RE = re.compile(r"^[A-Za-z]{1,4}\d{1,4}$")
 REF_RANGE_RE = re.compile(
@@ -25,7 +84,7 @@ PACKAGE_PREFIXES = {
     "DO", "SC", "DPAK", "SOIC", "SOD", "MELF", "PLCC", "LCC", "CSP",
     "WLCSP", "BQFP", "PQFP", "MQFP",
 }
-RES_FULL_RE = re.compile(r"^(\d+(?:\.\d+)?)([RKM])(\d+)?$", re.IGNORECASE)
+RES_FULL_RE = re.compile(r"^(\d+(?:\.\d+)?)([RKM])(\d+)?R?$", re.IGNORECASE)
 CAP_FULL_RE = re.compile(r"^(\d+(?:\.\d+)?)([pnum])F?$", re.IGNORECASE)
 RES_ANY_RE = re.compile(
     r"(?<![A-Za-z0-9_])(\d+(?:\.\d+)?)([RKM])(\d+)?(?![A-Za-z0-9_])",
@@ -54,23 +113,76 @@ def clean(text: object) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
+def plain(text: object) -> str:
+    """去掉表格单元格里跟着内容截下来的链接文字（「10kΩ详情」→「10kΩ」）。"""
+    return _NOISE_SUFFIX_RE.sub("", clean(text)).strip()
+
+
 def norm_token(text: object) -> str:
     """比较用的紧凑形式：只留字母数字，统一大写。"""
     return re.sub(r"[^A-Za-z0-9]+", "", str(text or "")).upper()
 
 
-def pkg_key(text: object) -> str:
-    """封装比较键：优先取常见四位封装，否则去掉 - _ 空格后大写。"""
-    raw = str(text or "").strip()
+def digit_key(text: object) -> str:
+    """型号里的数字骨架：小数点留成 d，别让 4.7 和 47 混成一个。
+
+    SS14/SS34、LM358/LM393、SS34/SS56、4.7uH/47uH 都靠它挡住。
+    """
+    parts = re.findall(r"\d+(?:\.\d+)?", str(text or ""))
+    return "".join(part.replace(".", "d") for part in parts)
+
+
+def digits_ok(left: str, right: str) -> bool:
+    """两个数字骨架是否算同一颗料：完全相同，或只差一段包装码。"""
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    short, long = (left, right) if len(left) <= len(right) else (right, left)
+    if len(long) - len(short) > 4:
+        return False
+    return long.startswith(short) or long.endswith(short)
+
+
+def pkg_lookup(text: object) -> str:
+    """从一段文字里认出标准封装键；认不出来返回空串。
+
+    `SOD-323_L1.8-W1.3`、`SMA(DO-214AC)`、`1608`、`SOT-23-3_L2.9` 都能认出来；
+    `4.7uH` 这种不是封装的串认不出来，交给调用方决定要不要宽松处理。
+    """
+    raw = re.sub(r"[（(][^）)]*[）)]", "", str(text or "")).strip()
     if not raw:
         return ""
     match = PKG_RE.search(raw)
     if match:
-        return match.group(1)
+        size = match.group(1)
+        return PKG_ALIASES.get(size, size)
     key = re.sub(r"[^A-Za-z0-9]+", "", raw).upper()
-    if len(key) < 2 or re.fullmatch(r"\d+", key):
+    if key in PKG_ALIASES:
+        return PKG_ALIASES[key]
+    # 结构化封装串（SMA_L4.3-W2.6…、SOD-323_L1.8…）只看第一段
+    head = re.sub(r"[^A-Za-z0-9]+", "", re.split(r"[_/,\s]+", raw)[0]).upper()
+    if head in PKG_ALIASES:
+        return PKG_ALIASES[head]
+    return ""
+
+
+def pkg_key(text: object) -> str:
+    """封装比较键：优先封装别名（SOD-323/SOD323、0603/1608、SMA/DO-214AC），
+    认不出来时退回「去掉分隔符的大写串」，保持原来的宽松行为。"""
+    key = pkg_lookup(text)
+    if key:
+        return key
+    raw = re.sub(r"[（(][^）)]*[）)]", "", str(text or "")).strip()
+    compact = re.sub(r"[^A-Za-z0-9]+", "", raw).upper()
+    if len(compact) < 2 or re.fullmatch(r"\d+", compact):
         return ""
-    return key
+    return compact
+
+
+def pkg_from_pn(pn: object) -> str:
+    """料号里带的封装：只认标准写法，别把 `4.7uH`、`HT7333A-1` 当成封装。"""
+    return pkg_lookup(pn)
 
 
 def _res_value(num: str, unit: str, frac: str | None) -> float:
@@ -80,10 +192,14 @@ def _res_value(num: str, unit: str, frac: str | None) -> float:
 
 
 def parse_passive_text(text: object) -> tuple[str, float] | None:
-    """从 BOM 的参数列读电阻/电容值；只接受完整的一个值，避免误读型号。"""
-    raw = str(text or "").replace("Ω", "R").replace("Ω", "R")
+    """从 BOM 的参数列读电阻/电容值；只接受完整的一个值，避免误读型号。
+
+    认这些写法：`2.7K` `4K7` `4.7K` `10kΩ` `0R` `0.1uF` `100nF` `100N` `22P`，
+    以及带后缀的 `1uF/0603/25V`、`3.3nF@1kHz`。容差/介质（X7R、±5%）不参与。
+    """
+    raw = plain(text).replace("Ω", "R").replace("Ω", "R")
     raw = raw.replace("µ", "u").replace("μ", "u").replace("Ω", "R")
-    for token in re.split(r"[\s,，;；]+", raw.strip()):
+    for token in re.split(r"[\s,，;；/@]+", raw.strip()):
         token = token.strip("()（）[]【】")
         if not token:
             continue
@@ -98,9 +214,79 @@ def parse_passive_text(text: object) -> tuple[str, float] | None:
     return None
 
 
+def passive_traits(*texts: object) -> list[str]:
+    """参数里写了但不参与匹配的信息：介质、容差。只用来在说明里提一句。"""
+    blob = " ".join(str(text or "") for text in texts)
+    traits: list[str] = []
+    match = DIELECTRIC_RE.search(blob)
+    if match:
+        traits.append("介质 " + match.group(1).upper())
+    match = TOLERANCE_RE.search(blob)
+    if match:
+        traits.append("容差 " + match.group(0).replace(" ", ""))
+    return traits
+
+
 def _prefix_of(pn: str) -> str:
     match = re.match(r"^\s*([A-Za-z]+)\s*[-_]", pn or "")
     return match.group(1).upper() if match else ""
+
+
+def strip_model_suffixes(core: str) -> list[str]:
+    """型号末尾的包装/封装码逐级剥掉，返回中间结果（含最后一层）。
+
+    `1N4148WS`→`1N4148`、`LM358DR`→`LM358`；`SS14`/`SS34` 这种长度不够的不动，
+    避免把电流/电压等级剥没了。
+    """
+    out: list[str] = []
+    cur = core
+    while True:
+        for suffix in _MODEL_SUFFIX_ORDER:
+            if cur.endswith(suffix) and len(cur) - len(suffix) >= 5:
+                cur = cur[: -len(suffix)]
+                out.append(cur)
+                break
+        else:
+            return out
+
+
+def model_cores(text: object) -> set[str]:
+    """型号主体：原样 + 去品牌前缀 + 去包装后缀，所有变体都留着做比较。
+
+    立创编号（C12345）、`JLC-` 这类前缀不算型号主体，直接丢掉。
+    """
+    text = plain(text)
+    if LCSC_PREFIX_RE.match(text):
+        return set()
+    raw = norm_token(re.sub(r",\s*\d+$", "", text))
+    if not raw or LCSC_CODE_RE.fullmatch(raw):
+        return set()
+    base = raw
+    for brand in MODEL_BRAND_PREFIXES:
+        if base.startswith(brand) and len(base) > len(brand) + 2:
+            base = base[len(brand):]
+            break
+    variants = {base}
+    for prefix in ("IC", "MCU", "MOS", "D", "LED", "SW", "XTAL", "HDR",
+                   "CON", "FUSE", "USB"):
+        if base.startswith(prefix) and len(base) > len(prefix) + 2:
+            variants.add(base[len(prefix):])
+    cores = set(variants)
+    for item in variants:
+        cores.update(strip_model_suffixes(item))
+    return {core for core in cores if len(core) >= 3}
+
+
+def _contained(short: str, long: str) -> bool:
+    """短型号是否只是长型号的前半段（末尾多出的必须先是字母，也就是包装码）。
+
+    `1N4148` ⊂ `1N4148WS`、`STM32F103C8` ⊂ `STM32F103C8T6` 成立；
+    `AMS1117` ⊄ `AMS1117-5.0`（多出来的是数字，可能是电压），不自动认。
+    """
+    if len(short) < 5 or short not in long:
+        return False
+    extra = long.replace(short, "", 1)
+    return 0 < len(extra) <= 4 and extra[0].isalpha()
 
 
 def passive_from_pn(pn: str) -> tuple[str, float] | None:
@@ -200,6 +386,8 @@ class WeldRow:
     key: str = ""
     slots: list[Slot] = field(default_factory=list)
     match_note: str = ""
+    # 没匹配上时的候选库位（库位, 相似度, 理由）；只给用户点，不进 slots
+    suggestions: list[tuple[Slot, float, str]] = field(default_factory=list)
 
     @property
     def refs(self) -> list[str]:
@@ -233,18 +421,21 @@ class PartEntry:
     value: float | None
     package: str
     cores: set[str]
+    digits: str
 
 
 def _entry(pn: str, slots: list[Slot], package: str) -> PartEntry:
     parsed = passive_from_pn(pn)
     kind, value = parsed if parsed else ("", None)
-    raw = norm_token(pn)
-    cores = {raw}
-    for prefix in ("IC", "MCU", "MOS", "D", "LED", "SW", "XTAL", "HDR",
-                   "CON", "FUSE", "USB"):
-        if raw.startswith(prefix) and len(raw) > len(prefix) + 2:
-            cores.add(raw[len(prefix):])
-    return PartEntry(pn, slots, kind, value, package, cores)
+    return PartEntry(
+        pn,
+        slots,
+        kind,
+        value,
+        package,
+        model_cores(pn),
+        digit_key(plain(pn)),
+    )
 
 
 class InventoryIndex:
@@ -255,79 +446,213 @@ class InventoryIndex:
         for slot in slots:
             if not slot.pn.strip():
                 continue
-            package = pkg_key(slot.spec) or pkg_key(slot.pn)
+            package = pkg_key(slot.spec) or pkg_from_pn(slot.pn)
             groups.setdefault((slot.pn, package), []).append(slot)
         self.entries = [
             _entry(pn, items, package)
             for (pn, package), items in groups.items()
         ]
+        # 候选排序的结果缓存；索引一次构建只读，按 (参数,型号,封装) 记
+        self._suggest_cache: dict[tuple[str, str, str], list[tuple[Slot, float, str]]] = {}
 
     @classmethod
     def from_store(cls, store) -> "InventoryIndex":
         return cls(store.search(""))
 
-    def match(self, row: WeldRow) -> tuple[list[Slot], str]:
+    @staticmethod
+    def _row_passive(row: WeldRow) -> tuple[str, float] | None:
+        """一行 BOM 的阻容值和类型；「0」按封装是 R 开头的当 0Ω。"""
         passive = parse_passive_text(row.value)
-        if passive is None and clean(row.value) in {"0", "0Ω"}:
+        if passive is None and plain(row.value) in {"0", "0R", "0Ω", "0Ω"}:
             if re.match(r"^\s*R", row.footprint, re.IGNORECASE):
                 passive = ("R", 0.0)
         if passive is None:
             passive = parse_passive_text(row.model)
-        if passive is not None:
-            kind, value = passive
-            candidates = [
-                entry for entry in self.entries
-                if entry.kind == kind and entry.value is not None
-                and abs(entry.value - value) <= max(1e-12, abs(value) * 1e-9)
-            ]
-            package = pkg_key(row.footprint)
-            if package:
-                exact = [e for e in candidates if e.package == package]
-                if exact:
-                    candidates = exact
-                else:
-                    candidates = [e for e in candidates if not e.package]
-            if not candidates:
-                return [], ""
-            packages = {e.package for e in candidates if e.package}
-            note = "同值多封装" if len(packages) > 1 else ""
-            return [slot for entry in candidates for slot in entry.slots], note
+        return passive
 
-        models: list[str] = []
+    @staticmethod
+    def _same_value(left: float, right: float) -> bool:
+        return abs(left - right) <= max(1e-12, abs(right) * 1e-9)
+
+    def match(self, row: WeldRow) -> tuple[list[Slot], str]:
+        slots, note = self._match_passive(row)
+        if slots:
+            return slots, note
+        if self._row_passive(row) is not None:
+            # 参数是阻容值：封装对不上就是没货，别退到型号匹配乱认
+            return [], note
+        return self._match_model(row)
+
+    def _match_passive(self, row: WeldRow) -> tuple[list[Slot], str]:
+        passive = self._row_passive(row)
+        if passive is None:
+            return [], ""
+        kind, value = passive
+        candidates = [
+            entry for entry in self.entries
+            if entry.kind == kind and entry.value is not None
+            and self._same_value(entry.value, value)
+        ]
+        if not candidates:
+            return [], ""
+        package = pkg_key(row.footprint)
+        if package:
+            exact = [entry for entry in candidates if entry.package == package]
+            if exact:
+                candidates = exact
+            else:
+                candidates = [entry for entry in candidates if not entry.package]
+        if not candidates:
+            return [], ""
+        packages = {entry.package for entry in candidates if entry.package}
+        notes = ["同值多封装"] if len(packages) > 1 else []
+        traits = passive_traits(row.value, row.model)
+        if traits:
+            notes.append("、".join(traits) + "（未参与匹配）")
+        return [slot for entry in candidates for slot in entry.slots], "；".join(notes)
+
+    def _match_model(self, row: WeldRow) -> tuple[list[Slot], str]:
+        variants: list[tuple[str, set[str], str]] = []
         for text in (row.model, row.value):
-            model = norm_token(text)
-            if len(model) >= 3 and model not in SKIP_MODELS:
-                models.append(model)
-        if not models:
+            origin = norm_token(plain(text))
+            if len(origin) < 3 or origin in SKIP_MODELS:
+                continue
+            cores = model_cores(text)
+            if cores:
+                variants.append((origin, cores, digit_key(plain(text))))
+        if not variants:
             return [], ""
         package = pkg_key(row.footprint)
         best_score = 0
         best: list[PartEntry] = []
+        reason = ""
         for entry in self.entries:
-            if not entry.kind:
-                score = 0
-                for model in models:
-                    if model in entry.cores:
-                        score = max(score, 100)
-                    for core in entry.cores:
-                        if len(model) >= 5 and len(core) >= 5 and (
-                            model in core or core in model
-                        ):
-                            score = max(score, 70)
-                if not score:
-                    continue
-                if package and entry.package and entry.package != package:
-                    if score < 100:
+            if entry.kind:
+                # 阻容走值匹配；万一参数没读出来，也别把电阻当芯片认
+                continue
+            if not any(digits_ok(entry.digits, digits) for _o, _c, digits in variants):
+                # 数字骨架对不上（SS14/SS34、LM358/LM393、1A/3A…）一律不认
+                continue
+            if package and entry.package and entry.package != package:
+                # 封装不同：只作为候选给用户确认，不自动匹配
+                continue
+            score = 0
+            why = ""
+            for origin, cores, _digits in variants:
+                # 原样的主体先试，命中时不写「型号归一」，note 更干净
+                for core in sorted(cores, key=lambda item: (item != origin, len(item))):
+                    if core in entry.cores:
+                        if score < 100:
+                            score = 100
+                            why = "" if core == origin else f"型号归一 {origin}→{core}"
                         continue
-                    score = 85
-                if score > best_score:
-                    best_score, best = score, [entry]
-                elif score == best_score:
-                    best.append(entry)
+                    if score >= 100:
+                        continue
+                    for other in entry.cores:
+                        if _contained(core, other) or _contained(other, core):
+                            if score < 70:
+                                score = 70
+                                why = f"型号相近 {core}/{other}"
+            if not score:
+                continue
+            if score > best_score:
+                best_score, best, reason = score, [entry], why
+            elif score == best_score:
+                best.append(entry)
         if best_score < 70:
             return [], ""
-        note = "同型号多料号" if len(best) > 1 else ""
+        base = "同型号多料号" if len(best) > 1 else ""
+        note = "；".join(item for item in (base, reason) if item)
         return [slot for entry in best for slot in entry.slots], note
+
+    def suggest(self, row: WeldRow, limit: int = 3) -> list[tuple[Slot, float, str]]:
+        """没匹配上的行：在库存里找最像的几个库位，只给用户点，不自动用。
+
+        阻容按「同值」找（封装不同会写明）；芯片按型号相似度找，
+        但数字骨架不一致的一律不出现，免得把 SS14 推成 SS34。
+        """
+        key = (plain(row.value), plain(row.model), plain(row.footprint))
+        cached = self._suggest_cache.get(key)
+        if cached is not None:
+            return cached[:limit]
+        if self._row_passive(row) is not None:
+            found = self._suggest_passive(row)
+        else:
+            found = self._suggest_model(row)
+        self._suggest_cache[key] = found
+        return found[:limit]
+
+    def _suggest_passive(self, row: WeldRow) -> list[tuple[Slot, float, str]]:
+        passive = self._row_passive(row)
+        if passive is None:
+            return []
+        kind, value = passive
+        package = pkg_key(row.footprint)
+        out: list[tuple[Slot, float, str]] = []
+        seen: set[str] = set()
+        for entry in self.entries:
+            if entry.kind != kind or entry.value is None:
+                continue
+            if not self._same_value(entry.value, value):
+                continue
+            if entry.pn in seen:
+                continue
+            if package and entry.package and entry.package == package:
+                # 封装也对得上，正常匹配就该命中，不该走到这里
+                continue
+            if package and entry.package:
+                why = f"同值但封装不同（BOM {row.footprint} / 库存 {entry.package}）"
+                score = 0.60
+            else:
+                why = "同值，库存没登记封装"
+                score = 0.70
+            seen.add(entry.pn)
+            out.append((entry.slots[0], score, why))
+        out.sort(key=lambda item: -item[1])
+        return out
+
+    def _suggest_model(self, row: WeldRow) -> list[tuple[Slot, float, str]]:
+        variants: list[tuple[str, set[str], str]] = []
+        for text in (row.model, row.value):
+            origin = norm_token(plain(text))
+            cores = {core for core in model_cores(text) if len(core) >= 4}
+            if not cores or origin in SKIP_MODELS:
+                continue
+            variants.append((origin, cores, digit_key(plain(text))))
+        if not variants:
+            return []
+        package = pkg_key(row.footprint)
+        ranked: dict[str, tuple[Slot, float, float, str]] = {}
+        for entry in self.entries:
+            if entry.kind or not entry.cores:
+                continue
+            if not any(digits_ok(entry.digits, digits) for _o, _c, digits in variants):
+                continue
+            score = 0.0
+            for _origin, cores, _digits in variants:
+                for core in cores:
+                    for other in entry.cores:
+                        if len(other) < 4:
+                            continue
+                        score = max(score, SequenceMatcher(None, core, other).ratio())
+            if score < 0.80:
+                continue
+            if package and entry.package:
+                pkg_ok = entry.package == package
+                why = (
+                    f"型号相似 {score:.2f}，封装一致"
+                    if pkg_ok
+                    else f"型号相似 {score:.2f}，封装不同（BOM {row.footprint} / 库存 {entry.package}）"
+                )
+                rank = score + (0.03 if pkg_ok else -0.03)
+            else:
+                why = f"型号相似 {score:.2f}，封装未登记"
+                rank = score
+            old = ranked.get(entry.pn)
+            if old is None or rank > old[1]:
+                ranked[entry.pn] = (entry.slots[0], rank, score, why)
+        ordered = sorted(ranked.values(), key=lambda item: (-item[1], -item[2]))
+        return [(slot, round(score, 2), why) for slot, _rank, score, why in ordered]
 
 
 def rows_from_pcbdata(data: dict) -> list[WeldRow]:
