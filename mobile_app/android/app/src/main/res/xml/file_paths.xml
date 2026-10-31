@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider 能对外授权的路径：只放开 OTA 下载目录（应用缓存下的 updates/）。
+     安装包走 content:// 交给系统安装器，不用外部存储、不要存储权限。 -->
+<paths>
+    <cache-path name="updates" path="updates/"/>
+</paths>

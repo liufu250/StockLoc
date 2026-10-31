@@ -230,6 +230,46 @@ class ApiClient {
         write: false,
       ));
 
+  /// `GET /api/app/latest`（T）→ 电脑上发布的最新 Android 包。
+  Future<AppRelease> latestAppRelease() async =>
+      AppRelease.fromJson(await getJson('/api/app/latest'));
+
+  /// `GET /api/app/download/{version_code}`（T）→ APK 字节流。
+  ///
+  /// `from > 0` 时带 `Range: bytes=from-`，用来接着上次没下完的 `.part` 下。
+  /// 服务端不支持 Range 会照常返回 200 整包（由调用方判断整包还是续传）；
+  /// 401 照旧通知上层回配对页。
+  Future<http.StreamedResponse> openDownload(
+    String path, {
+    int from = 0,
+  }) async {
+    final request = http.Request('GET', _uri(path))
+      ..headers.addAll(_headers());
+    if (from > 0) request.headers['Range'] = 'bytes=$from-';
+    final http.StreamedResponse response;
+    try {
+      response =
+          await _client.send(request).timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      throw ApiException.network('连接电脑超时');
+    } catch (_) {
+      throw ApiException.network('连不上电脑');
+    }
+    if (response.statusCode >= 400) {
+      // 错误体很小，整读没问题；只有下载成功那条路径才流式写文件
+      Map<String, dynamic>? body;
+      try {
+        final decoded = jsonDecode(await response.stream.bytesToString());
+        if (decoded is Map) body = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        body = null;
+      }
+      if (response.statusCode == 401 && token != null) onUnauthorized?.call();
+      throw ApiException.fromResponse(response.statusCode, body);
+    }
+    return response;
+  }
+
   /// `POST /api/unpair`（T+W）→ 204
   Future<void> unpair() async {
     await postJson('/api/unpair', const {}, timeout: const Duration(seconds: 5));

@@ -98,10 +98,14 @@ class AppState extends ChangeNotifier {
   String? notice;
 
   String clientVersion = '1.0.0';
+  String versionName = '1.0.0';
+  int versionCode = 0;
 
   Future<void> restore() async {
     try {
       final info = await PackageInfo.fromPlatform();
+      versionName = info.version;
+      versionCode = int.tryParse(info.buildNumber) ?? 0;
       clientVersion = '${info.version}+${info.buildNumber}';
     } catch (_) {
       // 拿不到版本号不影响使用

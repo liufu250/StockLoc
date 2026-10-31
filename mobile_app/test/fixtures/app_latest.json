@@ -1,0 +1,10 @@
+{
+  "has_update_meta": true,
+  "version_name": "1.0.1",
+  "version_code": 2,
+  "size": 52000000,
+  "sha256": "9f2c4a1e5b6d70815243aa9cbb0f1e2d3c4b5a6978876655443322110ffeeddcc",
+  "notes": "- 设置页新增「检查更新」，可以从电脑拉新安装包\n- 下载带进度、下完校验 sha256\n- 装之前引导开启「安装未知应用」",
+  "published_at": "2026-10-31T12:00:00Z",
+  "download_url": "/api/app/download/2"
+}

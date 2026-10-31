@@ -1,6 +1,16 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- 局域网 HTTP 请求必需 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- OTA：把下载好的 APK 交给系统安装器。Android 8.0 起这还要用户在
+         「安装未知应用」里单独允许本应用（见 MainActivity 的 canInstall）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+
+    <!-- open_filex 只是用来打开文件，它自带的媒体读取权限这里用不到，去掉 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" tools:node="remove"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" tools:node="remove"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" tools:node="remove"/>
+
     <application
         android:label="库位管家"
         android:name="${applicationName}"
@@ -29,6 +39,23 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- OTA 安装包放在应用缓存目录的 updates/ 下。open_filex 按
+             "${applicationId}.fileProvider.com.crazecoder.openfile" 取 content:// URI，
+             所以先把它自带的那份 provider 去掉，换成下面这份只放开 updates/ 的配置
+             （不共享外部存储，也不需要存储权限）。 -->
+        <provider
+            android:name="com.crazecoder.openfile.FileProvider"
+            android:authorities="${applicationId}.fileProvider.com.crazecoder.openfile"
+            tools:node="remove"/>
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileProvider.com.crazecoder.openfile"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths"/>
+        </provider>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

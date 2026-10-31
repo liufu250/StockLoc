@@ -504,3 +504,58 @@ class SlotDetail {
     );
   }
 }
+
+/// 字节数给人看：APK 动辄几十 MB，统一按 MB 显示（1 位小数）。
+String formatBytes(int bytes) {
+  if (bytes <= 0) return '—';
+  const kb = 1024;
+  const mb = kb * 1024;
+  const gb = mb * 1024;
+  if (bytes >= gb) return '${(bytes / gb).toStringAsFixed(2)} GB';
+  if (bytes >= mb) return '${(bytes / mb).toStringAsFixed(1)} MB';
+  if (bytes >= kb) return '${(bytes / kb).toStringAsFixed(0)} KB';
+  return '$bytes B';
+}
+
+/// `GET /api/app/latest`（带 token）：电脑上发布的最新 Android 包。
+///
+/// 没有发布包时只有 `has_update_meta = false`，其余字段可能是空的。
+class AppRelease {
+  AppRelease({
+    required this.hasUpdateMeta,
+    required this.versionName,
+    required this.versionCode,
+    required this.size,
+    required this.sha256,
+    required this.notes,
+    required this.publishedAt,
+    required this.downloadUrl,
+  });
+
+  final bool hasUpdateMeta;
+  final String versionName;
+  final int versionCode;
+  final int size;
+  final String sha256;
+  final String notes;
+  final String publishedAt;
+
+  /// 相对路径（`/api/app/download/2`），下载前用 `ApiClient.downloadUrl` 拼成绝对地址。
+  final String downloadUrl;
+
+  /// 只有 `version_code` 变大才算更新；同 code 不同 name 视为同一版。
+  bool isNewerThan(int currentVersionCode) => versionCode > currentVersionCode;
+
+  String get sizeText => formatBytes(size);
+
+  factory AppRelease.fromJson(Map<String, dynamic> json) => AppRelease(
+        hasUpdateMeta: _b(json['has_update_meta']),
+        versionName: _s(json['version_name']),
+        versionCode: _i(json['version_code']),
+        size: _i(json['size']),
+        sha256: _s(json['sha256']),
+        notes: _s(json['notes']),
+        publishedAt: _s(json['published_at']),
+        downloadUrl: _s(json['download_url']),
+      );
+}

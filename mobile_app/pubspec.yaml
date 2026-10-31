@@ -14,6 +14,9 @@ dependencies:
   flutter_secure_storage: ^9.2.4
   cached_network_image: ^3.4.1
   package_info_plus: ^8.3.1
+  path_provider: ^2.1.6 # OTA：把安装包下到应用缓存目录（不用外部存储权限）
+  crypto: ^3.0.7 # OTA：算下载好的 APK 的 sha256，和接口返回比对
+  open_filex: ^5.0.0 # OTA：用 FileProvider 把 APK 交给系统安装器（ACTION_VIEW）
 
 dev_dependencies:
   flutter_test:
