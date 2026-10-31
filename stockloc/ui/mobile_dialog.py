@@ -1,8 +1,9 @@
-"""手机访问面板：开关、访问地址、配对码、已配对设备、证书。
+"""手机访问面板：开关、访问地址、配对码、已配对设备、可选 HTTPS。
 
-开关状态记在 QSettings("stockloc", "mobile")；关闭时服务完全不监听端口。
-开关打开后随程序启动自动监听（见 autostart_mobile），不需要先打开面板。
-面板关掉不影响服务，程序退出时由 QApplication.aboutToQuit 停掉。
+默认走明文 HTTP（手机端 Flutter App 直接连，不需要证书）；HTTPS 只是可选项，
+打开后才生成证书、显示安装步骤。开关状态记在 QSettings("stockloc", "mobile")；
+关闭时服务完全不监听端口。开关打开后随程序启动自动监听（见 autostart_mobile），
+不需要先打开面板。面板关掉不影响服务，程序退出时由 QApplication.aboutToQuit 停掉。
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..mobile.app import DEFAULT_PORT, MobileApp
+from ..mobile.app import DEFAULT_PLAIN_PORT, DEFAULT_PORT, MobileApp
 from ..mobile.certs import DEFAULT_HOST, normalize_host
 from ..store import Store
 
@@ -58,19 +59,40 @@ _SERVICE: MobileApp | None = None
 _QUIT_HOOKED = False
 
 
-def _saved_port() -> int:
+def _saved_tls() -> bool:
+    """HTTPS 是可选项，默认关：手机端 App 直接走明文 HTTP。"""
+    try:
+        return bool(QSettings("stockloc", "mobile").value("tls", False, type=bool))
+    except Exception:
+        return False
+
+
+def _saved_port(*, tls: bool) -> int:
+    """沿用保存的端口；没保存过时，明文默认 8760、HTTPS 默认 8761。"""
+    default = DEFAULT_PORT if tls else DEFAULT_PLAIN_PORT
     settings = QSettings("stockloc", "mobile")
     try:
-        return int(settings.value("port", DEFAULT_PORT) or DEFAULT_PORT)
+        port = int(settings.value("port", default) or default)
     except (TypeError, ValueError):
-        return DEFAULT_PORT
+        return default
+    return port if 0 < port < 65536 else default
 
 
 def mobile_service(store: Store) -> MobileApp:
     """进程内唯一的手机访问服务：启动自动监听和面板共用，免得两边抢同一个端口。"""
     global _SERVICE
     if _SERVICE is None:
-        _SERVICE = MobileApp(store, root=store.path.parent, port=_saved_port())
+        tls = _saved_tls()
+        _SERVICE = MobileApp(
+            store, root=store.path.parent, port=_saved_port(tls=tls), tls=tls
+        )
+    return _SERVICE
+
+
+def _replace_service(store: Store, *, tls: bool, port: int) -> MobileApp:
+    """换一个传输方式不同的实例；调用方负责先停掉旧实例。"""
+    global _SERVICE
+    _SERVICE = MobileApp(store, root=store.path.parent, port=port, tls=tls)
     return _SERVICE
 
 
@@ -118,15 +140,16 @@ class MobileDialog(QDialog):
         title = QLabel("手机访问")
         title.setObjectName("mobileTitle")
         subtitle = QLabel(
-            "在同一个 Wi-Fi 下，用手机浏览器打开下面的 HTTPS 域名地址（默认 "
+            "在同一个 Wi-Fi 下，用手机打开下面的 HTTP 地址（默认 "
             f"{DEFAULT_HOST}）。电脑会通过 mDNS 广播这个名字；"
-            "解析不了 .local 的手机用备用 IP 地址。"
+            "解析不了 .local 的手机用备用 IP 地址。传输默认不加密，只在可信网络使用；"
+            "需要加密时在下面的「HTTPS（可选）」里打开。"
             "开关打开后，服务随程序启动自动监听端口（不用先打开这个面板）。"
         )
         subtitle.setObjectName("hint")
         subtitle.setWordWrap(True)
 
-        self.switch = QCheckBox("启用手机访问（HTTPS）")
+        self.switch = QCheckBox("启用手机访问")
         self.switch.setObjectName("power")
         title_row = QHBoxLayout()
         title_row.setSpacing(12)
@@ -257,13 +280,9 @@ class MobileDialog(QDialog):
         self.copy_fallback_btn.clicked.connect(self._copy_fallback)
         self.copy_fallback_btn.setVisible(False)
 
-        hint = QLabel(
-            "手机和电脑要在同一个局域网；Windows 防火墙第一次询问时只勾「专用网络」。"
-            "换 Wi-Fi 或 IP 变了，关掉再打开开关会重签证书；改域名也会重签，"
-            "手机需要重新信任一次证书。"
-        )
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
+        self.addr_hint = QLabel("")
+        self.addr_hint.setObjectName("hint")
+        self.addr_hint.setWordWrap(True)
 
         box.addLayout(primary_row)
         box.addWidget(self.mdns_label)
@@ -271,7 +290,7 @@ class MobileDialog(QDialog):
         box.addWidget(self.fallback_toggle)
         box.addWidget(self.addr_list)
         box.addWidget(self.copy_fallback_btn)
-        box.addWidget(hint)
+        box.addWidget(self.addr_hint)
         return frame
 
     def _pair_card(self) -> QFrame:
@@ -337,8 +356,32 @@ class MobileDialog(QDialog):
         return frame
 
     def _cert_card(self) -> QFrame:
-        frame, box = self._card("证书")
-        self.cert_url_label = QLabel("启动后显示证书下载地址")
+        """HTTPS 是可选能力：默认只显示风险提示，打开开关后才显示证书与安装步骤。"""
+        frame, box = self._card("HTTPS（可选）")
+
+        self.tls_switch = QCheckBox("启用 HTTPS（手机需要先安装证书）")
+        self.tls_switch.setObjectName("power")
+        self.tls_switch.toggled.connect(self._on_toggle_tls)
+
+        self.tls_hint = QLabel("")
+        self.tls_hint.setObjectName("hint")
+        self.tls_hint.setWordWrap(True)
+
+        # 明文是默认路径，风险提示必须一眼能看到。
+        self.http_warning = QLabel(
+            "⚠ 同一 Wi-Fi 下传输不加密，别在公共/公司网络使用。"
+        )
+        self.http_warning.setObjectName("hint")
+        self.http_warning.setWordWrap(True)
+        self.http_warning.setStyleSheet("color: #9a5b00;")
+
+        # 打开 HTTPS 后才显示：证书地址、导出按钮与 iOS/Android 信任步骤。
+        self.cert_details = QWidget()
+        details = QVBoxLayout(self.cert_details)
+        details.setContentsMargins(0, 0, 0, 0)
+        details.setSpacing(8)
+
+        self.cert_url_label = QLabel("服务启动后显示证书下载地址")
         self.cert_url_label.setObjectName("hint")
         self.cert_url_label.setWordWrap(True)
         self.cert_url_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -357,6 +400,13 @@ class MobileDialog(QDialog):
         row.addWidget(self.export_cert_btn)
         row.addStretch(1)
 
+        self.trust_hint = QLabel(
+            "开启 HTTPS 后，手机需要重新信任一次证书：先删掉旧的 StockLoc 证书，"
+            "再按下面的步骤重新安装。"
+        )
+        self.trust_hint.setObjectName("hint")
+        self.trust_hint.setWordWrap(True)
+
         steps = QLabel(
             "iOS / iPadOS：Safari 打开证书地址 → 允许下载描述文件 → 设置 → 已下载描述文件 → 安装；"
             "再到 设置 → 通用 → 关于本机 → 证书信任设置，对本证书打开「完全信任」。\n"
@@ -368,10 +418,16 @@ class MobileDialog(QDialog):
         steps.setWordWrap(True)
         steps.setTextInteractionFlags(Qt.TextSelectableByMouse)
 
-        box.addWidget(self.cert_url_label)
-        box.addWidget(self.cert_path_label)
-        box.addLayout(row)
-        box.addWidget(steps)
+        details.addWidget(self.cert_url_label)
+        details.addWidget(self.cert_path_label)
+        details.addLayout(row)
+        details.addWidget(self.trust_hint)
+        details.addWidget(steps)
+
+        box.addWidget(self.tls_switch)
+        box.addWidget(self.tls_hint)
+        box.addWidget(self.http_warning)
+        box.addWidget(self.cert_details)
         return frame
 
     # ---------------- 开关 ----------------
@@ -407,6 +463,49 @@ class MobileDialog(QDialog):
         self._timer.stop()
         self._refresh_all()
 
+    def _on_toggle_tls(self, checked: bool) -> None:
+        """切换传输方式：停服务 → 换实例（HTTPS 才生成证书）→ 按原开关重启。"""
+        was_running = self._service.running
+        port = self._service.port if was_running else _saved_port(tls=checked)
+        self._service.stop()
+        service = _replace_service(self.store, tls=checked, port=port)
+        self._service = service
+        self._settings.setValue("tls", checked)
+
+        if not was_running:
+            # 服务本来就没开：只记住选择，等打开「启用手机访问」时再启动。
+            self._refresh_all()
+            self._set_status(
+                f"传输方式已设为{'HTTPS' if checked else '明文 HTTP'}，打开开关后生效",
+                ok=True,
+            )
+            return
+
+        try:
+            service.start()
+        except Exception as exc:  # 切换失败只写状态行，不弹模态框
+            self._settings.setValue("enabled", False)
+            self.switch.blockSignals(True)
+            self.switch.setChecked(False)
+            self.switch.blockSignals(False)
+            self._timer.stop()
+            self._refresh_all()
+            self._set_status(
+                f"切换为{'HTTPS' if checked else '明文 HTTP'}失败：{exc}", error=True
+            )
+            return
+
+        self._settings.setValue("enabled", True)
+        self._settings.setValue("port", service.port)
+        self._timer.start()
+        self._refresh_all()
+        if checked:
+            self._set_status(
+                f"已切换为 HTTPS，端口 {service.port}；手机需要重新信任证书", ok=True
+            )
+        else:
+            self._set_status(f"已切换为明文 HTTP，端口 {service.port}", ok=True)
+
     def _on_quit(self) -> None:
         self._service.stop()
 
@@ -421,8 +520,9 @@ class MobileDialog(QDialog):
 
     def _refresh_status(self) -> None:
         if self._service.running:
+            scheme = "HTTPS" if self._service.tls else "HTTP（明文）"
             self._set_status(
-                f"运行中 · 端口 {self._service.port} · "
+                f"运行中 · {scheme} · 端口 {self._service.port} · "
                 f"已配对 {self._service.paired_count} 台设备",
                 ok=True,
             )
@@ -443,6 +543,18 @@ class MobileDialog(QDialog):
         url = self._service.primary_url
         self.primary_addr.setText(url or "服务未启动")
         self.copy_addr_btn.setEnabled(bool(url))
+
+        if self._service.tls:
+            self.addr_hint.setText(
+                "手机和电脑要在同一个局域网；Windows 防火墙第一次询问时只勾「专用网络」。"
+                "换 Wi-Fi 或 IP 变了，关掉再打开开关会重签证书；改域名也会重签，"
+                "手机需要重新信任一次证书。"
+            )
+        else:
+            self.addr_hint.setText(
+                "手机和电脑要在同一个局域网；Windows 防火墙第一次询问时只勾「专用网络」。"
+                "改域名后手机要用新地址打开；传输走明文 HTTP，别在公共/公司网络使用。"
+            )
 
         self.addr_list.clear()
         addresses = self._service.addresses()
@@ -547,18 +659,20 @@ class MobileDialog(QDialog):
         self._settings.setValue("host", host)
         self.host_edit.setText(host)
         self._refresh_all()
-        if was_running:
-            message = (
-                f"访问地址已改成 {self._service.primary_url}\n\n"
-                "证书已经重签，手机需要重新信任一次证书："
-                "先删掉旧的 StockLoc 证书，再重新下载并安装。"
-            )
-        else:
-            message = (
-                f"域名已改成 {host}。\n\n"
-                "下次打开开关会按新域名重签证书，手机需要重新信任一次证书。"
-            )
-        QMessageBox.information(self, "域名已更新", message)
+        # 明文模式没有证书，别弹「证书已重签」这种对不上的提示。
+        if self._service.tls:
+            if was_running:
+                message = (
+                    f"访问地址已改成 {self._service.primary_url}\n\n"
+                    "证书已经重签，手机需要重新信任一次证书："
+                    "先删掉旧的 StockLoc 证书，再重新下载并安装。"
+                )
+            else:
+                message = (
+                    f"域名已改成 {host}。\n\n"
+                    "下次打开开关会按新域名重签证书，手机需要重新信任一次证书。"
+                )
+            QMessageBox.information(self, "域名已更新", message)
         self._set_status(f"域名已更新：{host}", ok=True)
 
     def _refresh_code(self) -> None:
@@ -623,13 +737,25 @@ class MobileDialog(QDialog):
         self.revoke_all_btn.setEnabled(has_rows)
 
     def _refresh_cert(self) -> None:
+        tls = self._service.tls
+        # 证书控件与开关状态都以服务实例为准，界面不能说谎。
+        self.tls_switch.blockSignals(True)
+        self.tls_switch.setChecked(tls)
+        self.tls_switch.blockSignals(False)
+
+        self.cert_details.setVisible(tls)
+        self.http_warning.setVisible(not tls)
+        self.tls_hint.setText(
+            "" if tls else "默认关：手机 App 直接连明文 HTTP，不需要安装证书。"
+        )
+
         running = self._service.running
         url = self._service.cert_download_url() if running else ""
-        self.cert_url_label.setText(url or "启动后显示证书下载地址")
+        self.cert_url_label.setText(url or "服务启动后显示证书下载地址")
         path = self._service.cert_path
         self.cert_path_label.setText(f"证书文件：{path}")
         self.copy_cert_btn.setEnabled(bool(url))
-        self.export_cert_btn.setEnabled(path.exists())
+        self.export_cert_btn.setEnabled(tls and path.exists())
 
     def _tick(self) -> None:
         if not self.isVisible():
