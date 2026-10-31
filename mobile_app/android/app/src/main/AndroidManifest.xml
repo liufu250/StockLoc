@@ -2,6 +2,13 @@
     xmlns:tools="http://schemas.android.com/tools">
     <!-- 局域网 HTTP 请求必需 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- 发现附近的电脑（mDNS / NsdManager）：nsd 插件会自己拿
+         WifiManager.MulticastLock，没有这条权限 startDiscovery 直接报错。
+         注意 Android 13+ 的 NEARBY_WIFI_DEVICES 不适用于 NsdManager
+         （那是给 Wi-Fi 扫描 / 热点那些 API 的），这里不需要。 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+    <!-- 扫码配对：扫电脑面板上的二维码要开后置摄像头 -->
+    <uses-permission android:name="android.permission.CAMERA"/>
     <!-- OTA：把下载好的 APK 交给系统安装器。Android 8.0 起这还要用户在
          「安装未知应用」里单独允许本应用（见 MainActivity 的 canInstall）。 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>

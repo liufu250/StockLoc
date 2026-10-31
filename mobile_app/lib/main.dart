@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'pages/home_page.dart';
+import 'pages/offline_page.dart';
 import 'pages/pair_page.dart';
 import 'session.dart';
 import 'theme.dart';
@@ -57,7 +58,8 @@ class _StockLocAppState extends State<StockLocApp> {
   }
 }
 
-/// 有 session 进主界面，没有就回配对页（契约 §2.3）。
+/// 有 session 且连上了进主界面；有 session 但连不上（电脑关机 / 换了网）进
+/// 离线页（token 留着，能自动找回）；没有 session 才回配对页（契约 §2.3）。
 class _RootSwitch extends StatelessWidget {
   const _RootSwitch();
 
@@ -65,7 +67,9 @@ class _RootSwitch extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     if (app.booting) return const _Splash();
-    return app.session == null ? const PairPage() : const HomeShell();
+    if (app.session == null) return const PairPage();
+    if (app.bootOffline) return const OfflinePage();
+    return const HomeShell();
   }
 }
 

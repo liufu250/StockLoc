@@ -58,6 +58,7 @@ void main() {
     expect(find.text('http://stockloc.local:8760'), findsOneWidget);
     expect(find.text('测试连接'), findsOneWidget);
     expect(find.text('配对'), findsWidgets);
+    expect(find.text('扫码配对'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(3));
   });
 

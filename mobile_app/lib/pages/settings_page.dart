@@ -312,13 +312,23 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                 const Text(
                   '请依次确认：手机和电脑连的是同一个 Wi-Fi（不是访客网络）；'
                   '电脑上「设置 → 手机访问…」的开关还开着；电脑没有合盖或睡眠；'
-                  '换过 Wi-Fi 的话重新填地址。',
+                  '换过 Wi-Fi 的话点「重新检查」——同一台电脑换了 IP，'
+                  'App 会用 mDNS 自己把它找回来。',
                   style: TextStyle(
                       fontSize: 12, height: 1.5, color: AppColors.warn),
                 ),
               ],
               const SizedBox(height: 6),
               KvRow(label: '服务器地址', value: session.baseUrl),
+              KvRow(
+                label: '电脑 ID',
+                value: session.serverId.isEmpty
+                    ? '（旧版本配对，连上后自动补齐）'
+                    : session.serverId,
+                mono: session.serverId.isNotEmpty,
+              ),
+              if (app.recoveredOrigin != null)
+                KvRow(label: '自动找回', value: app.recoveredOrigin!),
               if (health != null) ...[
                 KvRow(
                   label: '接口版本',

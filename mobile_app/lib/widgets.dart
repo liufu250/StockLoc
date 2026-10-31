@@ -1,7 +1,16 @@
 import 'package:flutter/material.dart';
 
+import 'discovery.dart';
 import 'session.dart';
 import 'theme.dart';
+
+/// 发现不到电脑时的排查清单（配对页 / 离线页共用）。
+const String kDiscoveryHints = '发现不到电脑，按这个顺序看一下：\n'
+    '· 手机和电脑连的是同一个 Wi-Fi（不是访客网络，也没挂着 VPN / 代理）\n'
+    '· 电脑上 StockLoc 还开着，「设置 → 手机访问」的开关也是开的\n'
+    '· 电脑防火墙放开 UDP 5353（mDNS）和面板上显示的那个 TCP 端口\n'
+    '· 路由器没开「AP 隔离 / 客户端隔离」\n'
+    '· 实在发现不到，就手输电脑上显示的地址，或者直接扫码配对';
 
 /// 全 App 共用一个 AppState（会话 + 连接状态）。
 class AppScope extends InheritedNotifier<AppState> {
@@ -280,6 +289,151 @@ class TagChip extends StatelessWidget {
           fontSize: 11,
           color: color ?? AppColors.accent,
           fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+/// 页头：图标 + App 名 + 一句副标题（配对页 / 离线页共用）。
+class BrandHeader extends StatelessWidget {
+  const BrandHeader({super.key, this.subtitle = '手机端 · 只读查询'});
+
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Container(
+          width: 46,
+          height: 46,
+          decoration: BoxDecoration(
+            color: AppColors.accent,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Icon(Icons.inventory_2_outlined,
+              color: Colors.white, size: 24),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '库位管家 StockLoc',
+                style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.text),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 发现到的一台电脑：名字 + `host:port` + 短 id，点一下就用它。
+///
+/// 同一网段可能有好几台电脑，列表必须让人分得清是哪一台 —— 名字、地址、
+/// id 三样都显示；上次配对的那台多一个「上次配对」标记。
+class ServerTile extends StatelessWidget {
+  const ServerTile({
+    super.key,
+    required this.server,
+    required this.onTap,
+    this.highlight = false,
+    this.note,
+  });
+
+  final DiscoveredServer server;
+  final VoidCallback? onTap;
+
+  /// 是不是上次配对的那台。
+  final bool highlight;
+
+  /// 第二行下面补一句（例如「这台不是上次那台，需要它的配对码」）。
+  final String? note;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: highlight ? AppColors.accentSoft : AppColors.card,
+        borderRadius: BorderRadius.circular(kRadiusSmall),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(kRadiusSmall),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(kRadiusSmall),
+              border: Border.all(
+                color: highlight ? AppColors.accentLine : AppColors.line,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.computer_rounded,
+                  size: 18,
+                  color: highlight ? AppColors.accent : AppColors.muted,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        server.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.text,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        server.hostLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.muted,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                      if (note != null) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          note!,
+                          style: const TextStyle(
+                              fontSize: 11, color: AppColors.warn),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (highlight)
+                  const TagChip('上次配对')
+                else
+                  TagChip(server.shortId,
+                      color: AppColors.muted,
+                      background: AppColors.lineSoft),
+              ],
+            ),
+          ),
         ),
       ),
     );

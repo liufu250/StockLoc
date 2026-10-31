@@ -2,25 +2,50 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api.dart';
+import '../discovery.dart';
+import '../pair_uri.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'scan_page.dart';
 
-/// 首次启动 / 被吊销后的配对页（契约 §2.1、§2.2）。
+/// 首次启动 / 被吊销 / 主动换电脑时的配对页（契约 §2.1、§2.2）。
+///
+/// 同一个网段里可能有好几台电脑跑 StockLoc，所以这一页既能扫码、能手输，
+/// 也能「发现附近的电脑」直接挑一台 —— 名字 + 地址 + 短 id 三样都露出来。
 class PairPage extends StatefulWidget {
-  const PairPage({super.key});
+  const PairPage({super.key, this.initialBaseUrl, this.initialNotice});
+
+  /// 从离线页「换一台电脑」进来时预填的地址。
+  final String? initialBaseUrl;
+
+  /// 进来时顶上要显示的说明（例如「这是另一台电脑，需要它的配对码」）。
+  final String? initialNotice;
 
   @override
   State<PairPage> createState() => _PairPageState();
 }
 
 class _PairPageState extends State<PairPage> {
-  final _baseCtrl = TextEditingController(text: 'http://stockloc.local:8760');
+  late final TextEditingController _baseCtrl;
   final _codeCtrl = TextEditingController();
   final _nameCtrl = TextEditingController(text: '我的手机');
 
   bool _busy = false;
   String? _error;
   String? _healthLine;
+
+  /// 最近一次「发现附近的电脑」的结果；null = 还没点过。
+  List<DiscoveredServer>? _found;
+
+  @override
+  void initState() {
+    super.initState();
+    _baseCtrl = TextEditingController(
+      text: (widget.initialBaseUrl ?? '').trim().isEmpty
+          ? 'http://stockloc.local:8760'
+          : widget.initialBaseUrl!.trim(),
+    );
+  }
 
   @override
   void dispose() {
@@ -36,19 +61,20 @@ class _PairPageState extends State<PairPage> {
       setState(() => _error = '先填服务器地址');
       return;
     }
+    final app = AppScope.read(context);
     setState(() {
       _busy = true;
       _error = null;
       _healthLine = null;
     });
     try {
-      final client = ApiClient(baseUrl: _baseCtrl.text.trim());
-      final health = await client.health();
+      final result = await app.probe(_baseCtrl.text.trim());
       if (!mounted) return;
+      final health = result.health;
       setState(() {
-        _baseCtrl.text = client.baseUrl;
-        _healthLine = '已连上 ${health.app} ${health.appVersion}'
-            ' · ${health.tls ? 'HTTPS' : '明文 HTTP'}'
+        _baseCtrl.text = result.baseUrl;
+        final who = health.serverName.isEmpty ? health.app : health.serverName;
+        _healthLine = '已连上「$who」 · ${health.tls ? 'HTTPS' : '明文 HTTP'}'
             ' · ${health.needsPair ? '这台电脑还没有配对设备' : '已配对 ${health.paired} 台'}';
       });
     } on ApiException catch (e) {
@@ -59,8 +85,31 @@ class _PairPageState extends State<PairPage> {
     }
   }
 
-  /// `POST /api/pair` → token 存 secure storage → 进主界面
-  Future<void> _pair() async {
+  /// 发现附近的电脑（mDNS `_stockloc._tcp`）。发现不到时给排查清单。
+  Future<void> _discover() async {
+    if (_busy) return;
+    final app = AppScope.read(context);
+    setState(() => _error = null);
+    final found = await app.discover();
+    if (!mounted) return;
+    setState(() => _found = found);
+  }
+
+  /// 点了列表里的一台：地址填好，顺手测一下连通性。
+  Future<void> _useServer(DiscoveredServer server) async {
+    setState(() {
+      _baseCtrl.text = server.origin;
+      _error = null;
+      _healthLine = null;
+    });
+    await _test();
+  }
+
+  /// `POST /api/pair` → token + server_id 存 secure storage → 进主界面
+  ///
+  /// [fromScan]：地址与码是扫码填进来的。此时配对码相关的失败（过期 / 不对 /
+  /// 试错锁住）统一提示「去电脑上换一个再扫」，因为用户手上没有码可核对。
+  Future<void> _pair({bool fromScan = false}) async {
     final app = AppScope.read(context);
     final code = _codeCtrl.text.replaceAll(RegExp(r'\D'), '');
     if (code.length != 6) {
@@ -83,7 +132,7 @@ class _PairPageState extends State<PairPage> {
       );
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() => _error = friendlyError(e));
+      setState(() => _error = fromScan ? _scanPairError(e) : friendlyError(e));
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = '配对失败：$e');
@@ -92,9 +141,37 @@ class _PairPageState extends State<PairPage> {
     }
   }
 
+  /// 扫码进来的配对失败：码不对/过期/锁住都当成「码过期了，重扫一张」。
+  /// 设备上限、连不上电脑照旧给各自的说明。
+  String _scanPairError(ApiException e) {
+    const expiredCodes = {'pair_invalid', 'pair_expired', 'pair_locked'};
+    const expiredStatuses = {401, 410, 423, 429};
+    final expired = expiredCodes.contains(e.code) ||
+        (e.status != null && expiredStatuses.contains(e.status));
+    if (expired) return '配对码可能已过期，请在电脑上点「换一个」再扫。';
+    return friendlyError(e);
+  }
+
+  /// 扫码 → 解析成功就填表单并直接配对；失败留在本页，已填内容不清。
+  Future<void> _scan() async {
+    if (_busy) return;
+    final target = await Navigator.of(context).push<PairTarget>(
+      MaterialPageRoute(
+        builder: (_) => const ScanPage(),
+        fullscreenDialog: true,
+      ),
+    );
+    if (target == null || !mounted) return;
+    _baseCtrl.text = target.baseUrl;
+    _codeCtrl.text = target.code;
+    await _pair(fromScan: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
+    final found = _found;
+    final notice = widget.initialNotice ?? app.notice;
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -105,10 +182,10 @@ class _PairPageState extends State<PairPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const _Brand(),
+                  const BrandHeader(),
                   const SizedBox(height: 20),
-                  if (app.notice != null) ...[
-                    _Notice(text: app.notice!),
+                  if (notice != null) ...[
+                    _Notice(text: notice),
                     const SizedBox(height: 12),
                   ],
                   SectionCard(
@@ -117,7 +194,8 @@ class _PairPageState extends State<PairPage> {
                       children: [
                         LabeledField(
                           label: '服务器地址',
-                          hint: '电脑上「设置 → 手机访问…」显示的地址与端口；也可以手输 IP:端口。',
+                          hint: '电脑上「设置 → 手机访问…」显示的地址与端口；点「扫码配对」会自动填好，'
+                              '也可以从下面「发现附近的电脑」里挑一台。',
                           child: TextField(
                             controller: _baseCtrl,
                             keyboardType: TextInputType.url,
@@ -129,7 +207,57 @@ class _PairPageState extends State<PairPage> {
                             ),
                           ),
                         ),
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          onPressed: _busy || app.discovering ? null : _discover,
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(40),
+                            foregroundColor: AppColors.accent,
+                            side: const BorderSide(color: AppColors.accentLine),
+                            textStyle: const TextStyle(
+                                fontSize: 13.5, fontWeight: FontWeight.w600),
+                          ),
+                          icon: app.discovering
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppColors.accent,
+                                  ),
+                                )
+                              : const Icon(Icons.wifi_find_rounded, size: 18),
+                          label: Text(
+                              app.discovering ? '正在找附近的电脑…' : '发现附近的电脑'),
+                        ),
+                        if (found != null) ...[
+                          const SizedBox(height: 10),
+                          if (found.isEmpty)
+                            const Text(
+                              kDiscoveryHints,
+                              style: TextStyle(
+                                  fontSize: 11.5,
+                                  height: 1.6,
+                                  color: AppColors.muted),
+                            )
+                          else ...[
+                            const Text(
+                              '点一台电脑，地址自动填好',
+                              style: TextStyle(
+                                  fontSize: 11.5, color: AppColors.placeholder),
+                            ),
+                            const SizedBox(height: 8),
+                            for (final server in found)
+                              ServerTile(
+                                server: server,
+                                highlight: server.id.isNotEmpty &&
+                                    server.id == app.session?.serverId,
+                                onTap:
+                                    _busy ? null : () => _useServer(server),
+                              ),
+                          ],
+                        ],
+                        const SizedBox(height: 6),
                         LabeledField(
                           label: '配对码',
                           child: TextField(
@@ -169,6 +297,17 @@ class _PairPageState extends State<PairPage> {
                               hintText: '我的手机',
                             ),
                           ),
+                        ),
+                        const SizedBox(height: 6),
+                        OutlinedButton.icon(
+                          onPressed: _busy ? null : _scan,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.accent,
+                            side: const BorderSide(color: AppColors.accentLine),
+                          ),
+                          icon: const Icon(Icons.qr_code_scanner_rounded,
+                              size: 18),
+                          label: const Text('扫码配对'),
                         ),
                       ],
                     ),
@@ -228,9 +367,10 @@ class _PairPageState extends State<PairPage> {
                   const Text(
                     '配对说明\n'
                     '· 手机与电脑要连同一个 Wi-Fi（访客网络通常不行）\n'
-                    '· 配对码在电脑上生成，180 秒内有效，用过一次就失效\n'
-                    '· 地址走明文 HTTP：电脑面板上显示什么就填什么\n'
-                    '· 配对后 token 加密存在本机，下次打开直接进主界面',
+                    '· 扫一次就够了：token 与电脑的 id 都存在本机，下次打开自动连回同一台\n'
+                    '· 电脑换了 IP 也不要紧，App 会自己找到它\n'
+                    '· 扫不了就手打：配对码在电脑上生成，180 秒内有效，用过一次就失效\n'
+                    '· 地址走明文 HTTP：电脑面板上显示什么就填什么',
                     style: TextStyle(
                         fontSize: 12, height: 1.7, color: AppColors.muted),
                   ),
@@ -240,46 +380,6 @@ class _PairPageState extends State<PairPage> {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _Brand extends StatelessWidget {
-  const _Brand();
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Container(
-          width: 46,
-          height: 46,
-          decoration: BoxDecoration(
-            color: AppColors.accent,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: const Icon(Icons.inventory_2_outlined,
-              color: Colors.white, size: 24),
-        ),
-        const SizedBox(width: 12),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: const [
-            Text(
-              '库位管家 StockLoc',
-              style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.text),
-            ),
-            SizedBox(height: 2),
-            Text(
-              '手机端 · 只读查询',
-              style: TextStyle(fontSize: 12.5, color: AppColors.muted),
-            ),
-          ],
-        ),
-      ],
     );
   }
 }

@@ -43,6 +43,10 @@ class HealthInfo {
     required this.needsPair,
     required this.paired,
     required this.serverTime,
+    required this.serverId,
+    required this.serverName,
+    required this.port,
+    required this.scheme,
   });
 
   final bool ok;
@@ -55,6 +59,17 @@ class HealthInfo {
   final int paired;
   final String serverTime;
 
+  /// 这台电脑的固定 id（16 位 hex）。手机靠它认「上次配对的是哪台」，
+  /// 换了 IP / 端口也认得出。老版本服务端没有这个字段 → 空串。
+  final String serverId;
+
+  /// 电脑显示名（可能为空）。
+  final String serverName;
+
+  /// 电脑自报的监听端口与 scheme；0 / 空串 = 服务端没给。
+  final int port;
+  final String scheme;
+
   factory HealthInfo.fromJson(Map<String, dynamic> json) => HealthInfo(
         ok: _b(json['ok']),
         app: _s(json['app']),
@@ -65,6 +80,10 @@ class HealthInfo {
         needsPair: _b(json['needs_pair']),
         paired: _i(json['paired']),
         serverTime: _s(json['server_time']),
+        serverId: _s(json['server_id']).trim(),
+        serverName: _s(json['server_name']).trim(),
+        port: _i(json['port']),
+        scheme: _s(json['scheme']).trim(),
       );
 }
 
