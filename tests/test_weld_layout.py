@@ -77,5 +77,26 @@ class InjectScriptContractTest(unittest.TestCase):
         self.assertIn('return doc.__stocklocInline ? "inline" : true;', INJECT_JS)
 
 
+class HoverTooltipContractTest(unittest.TestCase):
+    """悬停提示只能有一个：挂了缩略图的元素不许再挂原生 title。"""
+
+    def test_thumb_items_have_no_native_title(self):
+        # 挂了缩略图的条目不许再挂原生 title；候选条目只剩「降级路径」那一处
+        # （那条路径没有缩略图），所以计数必须是 1。
+        self.assertEqual(INJECT_JS.count("sugLink.title"), 1)
+        self.assertNotIn('cell.title = "没有匹配到本机库位；下面是相近库存', INJECT_JS)
+        self.assertNotIn('td.title = ""', INJECT_JS)
+
+    def test_tooltip_lifecycle_hooks_present(self):
+        self.assertIn("function clearTitle(", INJECT_JS)       # 连祖先 title 一起删
+        self.assertIn("function thumbHideInside(", INJECT_JS)  # 格子重画前先收起
+        self.assertIn("function captionText(", INJECT_JS)      # 说明里的长 URL 截断
+        self.assertIn('view.addEventListener("scroll", hide, true)', INJECT_JS)
+
+    def test_no_undefined_thumb_helper(self):
+        # thumbFor 从来没定义过，匹配行会整段抛 ReferenceError
+        self.assertNotIn("thumbFor(", INJECT_JS)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -263,11 +263,13 @@ INJECT_JS = r"""
       }
     };
   }
-  function bindUse(el, token, sug) {
+  function bindUse(el, doc, token, sug) {
     // 点候选 = 用户确认用这个库位；只改这一行认哪个库位，不扣库存
     el.onclick = function (event) {
       event.preventDefault();
       event.stopPropagation();
+      // 点完这一行会重画，先把提示收掉：别让旧候选的详情跟着鼠标留在原地
+      thumbHide(doc);
       var api = null;
       try { api = window.stockloc || (window.top && window.top.stockloc); } catch (e) {}
       if (api && api.weldUse) {
@@ -279,14 +281,42 @@ INJECT_JS = r"""
       event.stopPropagation();
     };
   }
-  function slotThumb(slot, tip) {
+  function slotThumb(slot, tip, hint) {
+    // 一个库位一张缩略图 + 一段说明。说明就是原来挂在 title 上的那些行，
+    // 现在只走我们自己的提示框：挂了缩略图的元素一律不再设原生 title，否则会出两个框。
     return function () {
+      if (!slot) return null;
       return {
         box: slot.box,
         cells: [slot.row + "," + slot.col],
-        caption: (tip ? tip + "\n" : "") + "双击跳到库位图"
+        caption: (tip ? tip + "\n" : "") + (hint || "双击跳到库位图")
       };
     };
+  }
+  // 说明里过长的一行/一个 URL 会把提示撑出屏幕：URL 保留可读前缀截断，
+  // 剩下的靠 caption 的 overflow-wrap 换行（一行一条，保留原来的字段排版）。
+  var CAP_URL = 96;
+  var CAP_LINE = 220;
+  function captionLine(line) {
+    var out = line.replace(/https?:\/\/\S+/g, function (url) {
+      return url.length <= CAP_URL ? url : url.slice(0, CAP_URL - 1) + "…";
+    });
+    if (out.length > CAP_LINE) out = out.slice(0, CAP_LINE - 1) + "…";
+    return out;
+  }
+  function captionText(text) {
+    var parts = String(text || "").split("\n");
+    var lines = [];
+    for (var i = 0; i < parts.length; i++) {
+      var line = parts[i].replace(/\s+$/, "");
+      if (line) lines.push(captionLine(line));
+    }
+    return lines.join("\n");
+  }
+  function clearTitle(el) {
+    // 留空字符串也算有 title：浏览器会顺着祖先找最近的非空 title 再弹一个原生框，
+    // 所以有缩略图的地方直接把属性删掉。
+    if (el && el.removeAttribute) el.removeAttribute("title");
   }
   function thumbTip(doc) {
     var tip = doc.getElementById("stockloc-thumb");
@@ -297,11 +327,32 @@ INJECT_JS = r"""
         "background:#fff;border:1px solid #c9d2e3;border-radius:8px;padding:6px;" +
         "box-shadow:0 8px 22px rgba(20,35,70,.22);font:12px/1.45 sans-serif;color:#2b3550;";
       (doc.body || doc.documentElement).appendChild(tip);
+      thumbGuard(doc);
     }
     return tip;
   }
-  function thumbShow(doc, event, target) {
+  function thumbGuard(doc) {
+    // 提示是 position:fixed，只在 mousemove 时跟手；页面自己滚动/重画后它就不对着
+    // 原来那一格了，而 mouseleave 不会再来。这里统一收尾。
+    var view = doc.defaultView || window;
+    if (!view || doc.__stocklocThumbGuard) return;
+    doc.__stocklocThumbGuard = true;
+    var hide = function () { thumbHide(doc); };
+    view.addEventListener("scroll", hide, true);   // 整表横向滚动、格子里的列表滚动
+    view.addEventListener("resize", hide);
+    view.addEventListener("blur", hide);
+    view.addEventListener("mousemove", function (event) {
+      var tip = doc.getElementById("stockloc-thumb");
+      if (!tip || tip.style.display !== "block") return;
+      var owner = tip.__stocklocOwner;
+      // 指针已经不在原来那个条目上了（立创重画把它换掉了），旧详情不能留着
+      if (owner && owner.isConnected && owner.contains(event.target)) return;
+      thumbHide(doc);
+    }, true);
+  }
+  function thumbShow(doc, event, target, owner) {
     if (!target || !target.box || !target.cells.length) return;
+    if (owner && !owner.isConnected) return;
     var tip = thumbTip(doc);
     while (tip.firstChild) tip.removeChild(tip.firstChild);
     var img = doc.createElement("img");
@@ -311,11 +362,13 @@ INJECT_JS = r"""
     tip.appendChild(img);
     if (target.caption) {
       var cap = doc.createElement("div");
-      cap.textContent = target.caption;
+      cap.textContent = captionText(target.caption);
       cap.style.cssText = "margin-top:4px;max-width:316px;white-space:pre-wrap;" +
+        "overflow-wrap:anywhere;word-break:break-word;" +
         "font-size:11px;line-height:1.5;color:#4a5468;";
       tip.appendChild(cap);
     }
+    tip.__stocklocOwner = owner || null;
     tip.style.display = "block";
     thumbMove(doc, event);
   }
@@ -334,13 +387,22 @@ INJECT_JS = r"""
   }
   function thumbHide(doc) {
     var tip = doc.getElementById("stockloc-thumb");
-    if (tip) tip.style.display = "none";
+    if (!tip) return;
+    tip.style.display = "none";
+    tip.__stocklocOwner = null;
+  }
+  function thumbHideInside(doc, root) {
+    // 这个格子马上整个重画：旧条目的 mouseleave 不会再来，先把提示收掉
+    var tip = doc.getElementById("stockloc-thumb");
+    if (!tip || tip.style.display !== "block") return;
+    var owner = tip.__stocklocOwner;
+    if (!root || !owner || !owner.isConnected || root.contains(owner)) thumbHide(doc);
   }
   function bindThumb(el, doc, targetFn, hideOnLeave) {
     el.onmouseenter = function (event) {
       var target = null;
       try { target = targetFn(); } catch (e) {}
-      thumbShow(doc, event, target);
+      thumbShow(doc, event, target, el);
     };
     el.onmousemove = function (event) { thumbMove(doc, event); };
     if (hideOnLeave) {
@@ -699,6 +761,8 @@ INJECT_JS = r"""
   function renderLoc(doc, cell, tr, info, slots, picked, qty) {
     var previousList = cell.querySelector(".stockloc-loc-list");
     var previousScroll = previousList ? previousList.scrollTop : 0;
+    // 这个格子下面马上整个重建：旧条目的 mouseleave 不会再来，先把提示收掉
+    thumbHideInside(doc, cell);
     while (cell.firstChild) cell.removeChild(cell.firstChild);
 
     var list = doc.createElement("div");
@@ -730,8 +794,9 @@ INJECT_JS = r"""
         item.appendChild(itemText);
         list.appendChild(item);
       }
-      if (tr) tr.title = "";
-      cell.title = "";
+      // 有缩略图的格子和行都不留 title：浏览器会顺着祖先找到最近的非空 title 再弹一个原生框
+      clearTitle(tr);
+      clearTitle(cell);
     } else {
       var markItem = doc.createElement("span");
       markItem.className = "stockloc-loc-item";
@@ -763,11 +828,13 @@ INJECT_JS = r"""
           sugLink.textContent = sug.text;
           sugLink.style.color = "#a86400";
           sugLink.style.cursor = "pointer";
-          sugLink.title = (sug.tip ? sug.tip + "\n" : "") +
+          // 原来这些都挂在原生 title 上，和缩略图提示同时出现就是两个框；现在并进 caption
+          bindUse(sugLink, doc, info.token, sug);
+          bindThumb(sugLink, doc, slotThumb(
+            sug, sug.tip,
             (sug.why ? sug.why + "\n" : "") +
-            "点一下＝这一行就用这个库位（不扣库存，勾选才扣）";
-          bindUse(sugLink, info.token, sug);
-          bindThumb(sugLink, doc, slotThumb(sug, sug.tip), true);
+            "点一下＝这一行就用这个库位（不扣库存，勾选才扣）"
+          ), true);
           sugItem.appendChild(sugLink);
           list.appendChild(sugItem);
         }
@@ -775,8 +842,10 @@ INJECT_JS = r"""
         sugNote.className = "stockloc-sug-note";
         sugNote.textContent = "仅供参考，点一下确认";
         list.appendChild(sugNote);
-        cell.title = "没有匹配到本机库位；下面是相近库存，仅供参考";
-        if (tr) tr.title = "";
+        // 候选条目有缩略图提示：td 是它的祖先，留着 title 浏览器还会顺着祖先再弹一个；
+        // 「仅供参考」已经写在 sugNote 和说明的最后一行里
+        clearTitle(cell);
+        clearTitle(tr);
         unbindThumb(cell);
       } else {
         var none = doc.createElement("span");
@@ -785,8 +854,9 @@ INJECT_JS = r"""
         none.style.color = "#8b95a7";
         markItem.appendChild(none);
         list.appendChild(markItem);
+        // 这一格没有缩略图提示，原生 title 独占一个框，不会双弹
         cell.title = "没有匹配到本机库位";
-        if (tr) tr.title = "";
+        clearTitle(tr);
         unbindThumb(cell);
       }
     }
@@ -1095,16 +1165,18 @@ INJECT_JS = r"""
             sugLink.textContent = " " + sug.text;
             sugLink.style.color = "#a86400";
             sugLink.style.cursor = "pointer";
+            // 这条降级路径没有缩略图提示，原生 title 独占一个框，不会双弹
             sugLink.title = (sug.tip ? sug.tip + "\n" : "") +
               (sug.why ? sug.why + "\n" : "") +
               "点一下＝这一行就用这个库位（不扣库存，勾选才扣）";
-            bindUse(sugLink, info.token, sug);
+            bindUse(sugLink, doc, info.token, sug);
             td.appendChild(sugLink);
           }
           var sugNote = doc.createElement("span");
           sugNote.textContent = "（仅供参考）";
           sugNote.style.color = "#b08a3e";
           td.appendChild(sugNote);
+          // 候选条目自己没有缩略图，这一格的原生 title 不会和谁抢
           td.title = "没有匹配到本机库位；候选仅供参考";
           td.style.color = "#c62828";
           td.style.cursor = "default";
@@ -1116,8 +1188,9 @@ INJECT_JS = r"""
         td.style.color = info.matched ? "#2f6fed" : "#c62828";
         td.style.cursor = info.matched ? "pointer" : "default";
         if (info.matched) {
-          td.title = "";
-          bindThumb(td, doc, thumbFor(info.slots, info.slots[0].box, info.tip), true);
+          // 这一格挂了缩略图提示：原生 title 必须删掉，不然两个框一起弹
+          clearTitle(td);
+          bindThumb(td, doc, slotThumb(info.slots[0], info.tip), true);
           td.ondblclick = (function (data) {
             return function (event) {
               event.preventDefault();
