@@ -9,6 +9,25 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
     <!-- 扫码配对：扫电脑面板上的二维码要开后置摄像头 -->
     <uses-permission android:name="android.permission.CAMERA"/>
+
+    <!-- 蓝牙标签打印（汉印 HM-T260L）。
+         Android 12+（API 31 起）拆成两个运行时权限；neverForLocation 表示扫描结果
+         不用于推断位置，所以 31+ 上不需要定位权限（flutter_blue_plus 的扫描按这个前提走）。 -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+
+    <!-- Android 11 及以下没有上面两条，扫描 BLE 必须用旧蓝牙权限 + 定位权限
+         （系统规定：能扫到 BLE 广播就必须拿到位置权限，即使是 Android 10 以前）。
+         maxSdkVersion=30 保证 31+ 不会再要这两条。 -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30"/>
+
+    <!-- 没有 BLE 的手机也能装（只是不能打印标签） -->
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false"/>
+
     <!-- OTA：把下载好的 APK 交给系统安装器。Android 8.0 起这还要用户在
          「安装未知应用」里单独允许本应用（见 MainActivity 的 canInstall）。 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>

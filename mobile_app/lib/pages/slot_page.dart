@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import '../label/content.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'label_print_page.dart';
 
 /// 格位详情：`GET /api/slots/{box_uid}/{row}/{col}`（契约 §3.9）。本期只读。
 class SlotPage extends StatefulWidget {
@@ -69,6 +71,28 @@ class _SlotPageState extends State<SlotPage> {
           col: location.col,
           boxName: location.boxName,
           label: location.label,
+        ),
+      ),
+    );
+  }
+
+  /// 打开标签预览 / 打印页：内容规则和桌面端 `label.py` 一致。
+  void _openLabel(SlotDetail detail, String? label) {
+    final cell = detail.cell;
+    if (cell == null || cell.pn.isEmpty) return;
+    final part = detail.part;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LabelPrintPage(
+          content: LabelContent(
+            pn: cell.pn,
+            name: part?.name ?? '',
+            spec: cell.spec.isNotEmpty ? cell.spec : (part?.spec ?? ''),
+            voltage:
+                cell.voltage.isNotEmpty ? cell.voltage : (part?.voltage ?? ''),
+            lcsc: part?.lcsc ?? '',
+            cellLabel: label ?? detail.label,
+          ),
         ),
       ),
     );
@@ -200,6 +224,14 @@ class _SlotPageState extends State<SlotPage> {
                       background: AppColors.lineSoft,
                     ),
                 ],
+              ),
+            ],
+            if (!detail.isEmpty) ...[
+              const SizedBox(height: 12),
+              FilledButton.tonalIcon(
+                onPressed: () => _openLabel(detail, label),
+                icon: const Icon(Icons.print_rounded, size: 18),
+                label: const Text('打印标签'),
               ),
             ],
           ],
