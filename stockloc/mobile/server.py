@@ -57,6 +57,14 @@ _ROUTES: tuple[tuple[str, re.Pattern[str], bool, str], ...] = (
     ("GET", re.compile(r"^/api/changes$"), True, "changes"),
     ("GET", re.compile(r"^/api/ops$"), True, "ops"),
     ("GET", re.compile(r"^/api/snapshot$"), True, "snapshot"),
+    # OTA：只认整数 version_code，路径里出现别的字符直接不匹配（404），也就没有穿越风险。
+    ("GET", re.compile(r"^/api/app/latest$"), True, "app_latest"),
+    (
+        "GET",
+        re.compile(r"^/api/app/download/(?P<version_code>\d{1,9})$"),
+        True,
+        "app_download",
+    ),
 )
 
 
@@ -350,6 +358,40 @@ class _Handler(BaseHTTPRequestHandler):
         )
         self._send(200, body, "application/json; charset=utf-8", headers)
 
+    # ---------------- 手机 App 的 OTA ----------------
+    def _api_app_latest(self, device, groups, params) -> None:
+        # 没有已发布包时也返回 200 + has_update_meta=false：客户端不用把 404 当成特殊情况。
+        self._json(200, self.backend.dist.latest())
+
+    def _api_app_download(self, device, groups, params) -> None:
+        code = int(groups["version_code"])
+        path = self.backend.dist.apk_path(code)
+        if path is None:
+            raise ApiError(404, "not_found", "更新包不存在")
+        # 先打开再发头：文件在这一瞬间被删就还能干净地回 404。
+        try:
+            handle = path.open("rb")
+        except OSError:
+            raise ApiError(404, "not_found", "更新包不存在") from None
+        with handle:
+            size = handle.seek(0, 2)
+            handle.seek(0)
+            # 50MB 的包不能整份读进内存：先发头，再按块把文件抄给客户端。
+            self._start_response(
+                200,
+                "application/vnd.android.package-archive",
+                size,
+                {"Content-Disposition": f'attachment; filename="stockloc-{code}.apk"'},
+            )
+            try:
+                while True:
+                    chunk = handle.read(256 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+
     def _pair(self) -> None:
         # 要求 JSON：跨站表单发不出这个 Content-Type，预检又拿不到任何 CORS 头。
         ctype = (self.headers.get("Content-Type") or "").lower()
@@ -530,6 +572,21 @@ class _Handler(BaseHTTPRequestHandler):
         content_type: str,
         headers: dict | None = None,
     ) -> None:
+        self._start_response(status, content_type, len(body), headers)
+        try:
+            if body:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def _start_response(
+        self,
+        status: int,
+        content_type: str,
+        content_length: int,
+        headers: dict | None = None,
+    ) -> None:
+        """发响应头；body 由调用方自己写（_send 写内存字节，下载接口按块流式写文件）。"""
         # headers 里的 Cache-Control 是「覆盖」而不是追加：缩略图/照片要自己定缓存策略，
         # 追加会下发两个互相矛盾的 Cache-Control（契约附录 A 第 3 条）。
         cache_control = "no-store"
@@ -541,7 +598,7 @@ class _Handler(BaseHTTPRequestHandler):
                 extra[name] = value
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(content_length))
         self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -553,11 +610,6 @@ class _Handler(BaseHTTPRequestHandler):
         for name, value in extra.items():
             self.send_header(name, value)
         self.end_headers()
-        try:
-            if body:
-                self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            self.close_connection = True
 
 
 def _escape(text: str) -> str:

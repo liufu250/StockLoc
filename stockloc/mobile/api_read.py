@@ -51,7 +51,9 @@ THUMB_PAD = 6
 THUMB_MAX_HEIGHT = 1024
 
 CELL_RE = re.compile(r"^\d{1,3}-\d{1,3}$")
-UID_RE = re.compile(r"^[0-9a-f]{32}$")
+# 盒子 uid 的语法范围：新盒子是 uuid4 hex，老库迁移出来的是 legacy-<id>-<sha1[:8]>，
+# 以后也可能带点或冒号，所以只挡明显不合法的（超长、含 /、空白、控制字符）。
+UID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 
 
 class ApiError(Exception):
@@ -116,8 +118,12 @@ def path_int(text: str, name: str) -> int:
 
 
 def check_uid(uid: str) -> str:
-    """盒子标识一律是 32 位 hex；别的形式按「盒子不存在」处理。"""
-    uid = unquote(uid or "").strip().lower()
+    """盒子标识的语法检查：只拒绝明显不合法的值，不判断盒子是否存在。
+
+    uid 不一定是 32 位 hex（老库是 `legacy-<id>-<sha1[:8]>`），所以这里不做
+    格式归一化，也不盲目小写 —— 大小写敏感的 uid 交给 `_box_by_uid` 先精确匹配。
+    """
+    uid = unquote(uid or "").strip()
     if not UID_RE.match(uid):
         raise ApiError(404, "not_found", "盒子不存在")
     return uid
@@ -191,9 +197,15 @@ class ReadApi:
         }
 
     def _box_by_uid(self, uid: str):
+        """按 uid 找盒子：先精确匹配（uid 可能大小写敏感），再退回大小写不敏感。"""
         uid = check_uid(uid)
-        for box in self.read.boxes():
+        boxes = self.read.boxes()
+        for box in boxes:
             if box.uid == uid:
+                return box
+        folded = uid.casefold()
+        for box in boxes:
+            if box.uid.casefold() == folded:
                 return box
         return None
 

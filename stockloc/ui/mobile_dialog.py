@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
 
 from ..mobile.app import DEFAULT_PLAIN_PORT, DEFAULT_PORT, MobileApp
 from ..mobile.certs import DEFAULT_HOST, normalize_host
+from ..mobile.ota import read_apk_version
 from ..store import Store
 
 CARD_QSS = """
@@ -50,6 +52,10 @@ QLabel#primaryAddr {
 QLabel#code {
     font-family: "Cascadia Mono", "SF Mono", "Menlo", "Consolas", monospace;
     font-size: 28pt; font-weight: 600; letter-spacing: 4px; color: #1b2331;
+}
+QLabel#appVersion {
+    font-family: "Cascadia Mono", "SF Mono", "Menlo", "Consolas", monospace;
+    font-size: 11.5pt; font-weight: 600; color: #1b2331;
 }
 QCheckBox#power { font-size: 10.5pt; font-weight: 600; }
 """
@@ -169,6 +175,7 @@ class MobileDialog(QDialog):
         body.addWidget(self._pair_card())
         body.addWidget(self._device_card())
         body.addWidget(self._cert_card())
+        body.addWidget(self._app_card())
         body.addStretch(1)
 
         scroll = QScrollArea()
@@ -430,6 +437,40 @@ class MobileDialog(QDialog):
         box.addWidget(self.cert_details)
         return frame
 
+    def _app_card(self) -> QFrame:
+        """手机 App 是侧载 APK：这里发布更新包，手机端自己来拉。"""
+        frame, box = self._card("手机 App 更新包")
+
+        self.app_version_label = QLabel("")
+        self.app_version_label.setObjectName("appVersion")
+        self.app_version_label.setWordWrap(True)
+        self.app_version_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
+        self.publish_app_btn = QPushButton("发布手机更新包…")
+        self.publish_app_btn.clicked.connect(self._publish_app)
+
+        hint = QLabel(
+            "选一个 .apk：面板会读出 versionCode / versionName，算 sha256 后拷到 "
+            "数据目录的 app_dist/，手机端请求 /api/app/latest 就能看到新版本。"
+            "读不出信息时会让你手填。"
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+
+        self.app_hint = QLabel("")
+        self.app_hint.setObjectName("hint")
+        self.app_hint.setWordWrap(True)
+
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addWidget(self.app_version_label, 1)
+        row.addWidget(self.publish_app_btn)
+
+        box.addLayout(row)
+        box.addWidget(hint)
+        box.addWidget(self.app_hint)
+        return frame
+
     # ---------------- 开关 ----------------
     def _on_toggle(self, checked: bool) -> None:
         if checked:
@@ -517,6 +558,7 @@ class MobileDialog(QDialog):
         self._refresh_code()
         self._refresh_devices()
         self._refresh_cert()
+        self._refresh_app()
 
     def _refresh_status(self) -> None:
         if self._service.running:
@@ -757,6 +799,93 @@ class MobileDialog(QDialog):
         self.copy_cert_btn.setEnabled(bool(url))
         self.export_cert_btn.setEnabled(tls and path.exists())
 
+    # ---------------- 手机 App 更新包 ----------------
+    def _refresh_app(self) -> None:
+        meta = self._service.dist.latest()
+        if meta["has_update_meta"]:
+            self.app_version_label.setText(
+                f"当前发布：{meta['version_name']}（code {meta['version_code']}）"
+                f" · {_mb(meta['size'])} · {_fmt_time(meta['published_at'])}"
+            )
+        else:
+            self.app_version_label.setText("还没有发布更新包（手机端会显示已是最新）")
+
+    def _set_app_hint(self, text: str, *, ok: bool = False, error: bool = False) -> None:
+        self.app_hint.setText(text)
+        self.app_hint.setStyleSheet(
+            f"color: {'#c62828' if error else '#197a45' if ok else '#7a8497'};"
+        )
+
+    def _publish_app(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "发布手机更新包",
+            str(Path.home()),
+            "Android 安装包 (*.apk);;所有文件 (*)",
+        )
+        if path:
+            self.publish_apk(path)
+
+    def publish_apk(
+        self,
+        path: str | Path,
+        *,
+        version_code: int | None = None,
+        version_name: str = "",
+        notes: str = "",
+    ) -> bool:
+        """发布一份 APK：按钮和自动化测试都走这里；失败只写卡片状态行，不弹模态框。"""
+        source = Path(path)
+        if not source.is_file():
+            self._set_app_hint(f"发布失败：找不到文件 {source}", error=True)
+            return False
+        if source.suffix.lower() != ".apk":
+            self._set_app_hint("发布失败：只接受 .apk 文件", error=True)
+            return False
+
+        code = int(version_code or 0)
+        name = (version_name or "").strip()
+        if code <= 0:
+            # 优先 aapt2 / apkanalyzer，其次按文件名 stockloc-<code>-<name>.apk 解析。
+            parsed = read_apk_version(source)
+            if parsed is not None:
+                code, parsed_name = parsed
+                name = name or parsed_name
+        if code <= 0:
+            text, ok = QInputDialog.getText(
+                self,
+                "填写 versionCode",
+                f"没能从 {source.name} 读出发布信息。\n请输入 versionCode（正整数）：",
+            )
+            if not ok or not text.strip().isdigit() or int(text.strip()) <= 0:
+                self._set_app_hint("发布失败：需要填写 versionCode", error=True)
+                return False
+            code = int(text.strip())
+            if not name:
+                text, ok = QInputDialog.getText(
+                    self, "填写 versionName", "请输入 versionName（例如 1.0.1，可留空）："
+                )
+                name = text.strip() if ok else ""
+
+        try:
+            meta = self._service.dist.publish(
+                source,
+                version_code=code,
+                version_name=name,
+                notes=notes,
+            )
+        except Exception as exc:  # 拷贝/写盘失败只影响 OTA，不该打断面板
+            self._set_app_hint(f"发布失败：{exc}", error=True)
+            return False
+
+        self._refresh_app()
+        self._set_app_hint(
+            f"已发布 {meta['version_name']}（code {meta['version_code']} · "
+            f"{_mb(meta['size'])}）；手机端下次检查更新就能拿到。",
+            ok=True,
+        )
+        return True
+
     def _tick(self) -> None:
         if not self.isVisible():
             return
@@ -868,3 +997,7 @@ def _fmt_time(text: str) -> str:
     except ValueError:
         return text
     return value.strftime("%Y-%m-%d %H:%M")
+
+
+def _mb(size: int | float) -> str:
+    return f"{int(size or 0) / (1024 * 1024):.1f} MB"

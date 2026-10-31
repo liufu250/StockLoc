@@ -33,6 +33,7 @@ from .certs import (
     normalize_host,
 )
 from .discovery import Discovery
+from .ota import AppDist, DIST_DIR_NAME
 from .server import APP_NAME, API_VERSION, MobileServer
 
 log = logging.getLogger("stockloc.mobile")
@@ -188,6 +189,8 @@ class MobileApp:
         self._server: MobileServer | None = None
         self._read: ReadStore | None = None
         self.api = ReadApi(self)
+        # 手机 App 的 OTA 仓库：data/app_dist/（发布由面板写入，这里只负责定位与启动时重建）
+        self.dist = AppDist(self.root / DIST_DIR_NAME)
         self._queue: queue.Queue[WriteIntent] = queue.Queue(WRITE_QUEUE_SIZE)
         self._qtimer: QTimer | None = None
 
@@ -274,6 +277,12 @@ class MobileApp:
                 ensure_cert(self.root / "tls", host=self._host) if self._tls else None
             )
             self._read = ReadStore(self.store.path)
+            # latest.json 丢了但有 apk：按文件名里的 code 重建，手机问 /api/app/latest 才有答案。
+            try:
+                self.dist.ensure()
+            except OSError as exc:
+                # 重建失败只影响 OTA，不能因此起不来手机访问。
+                log.warning("重建手机更新包索引失败：%s", exc)
 
             last_error: OSError | None = None
             ports = (

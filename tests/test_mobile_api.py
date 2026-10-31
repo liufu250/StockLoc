@@ -12,6 +12,7 @@ except ImportError:
     import support  # noqa: F401
 
 import gzip
+import hashlib
 import json
 import tempfile
 import unittest
@@ -22,6 +23,7 @@ import requests
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
+from stockloc.mobile.api_read import ApiError, check_uid
 from stockloc.mobile.app import MobileApp
 from stockloc.mobile.auth import AuthStore
 from stockloc.store import Store, cell_label
@@ -30,6 +32,8 @@ _app = QApplication.instance() or QApplication([])
 
 # 一张最小的 JPEG 头，够 photo 接口判断 Content-Type 与 ETag 用
 JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 64 + b"\xff\xd9"
+# 一份假 APK（约 50KB）：只用来测 OTA 的搬运与校验，不要求能安装
+APK_BYTES = b"PK\x03\x04" + bytes(range(256)) * 200
 
 
 class ApiTestBase(unittest.TestCase):
@@ -200,6 +204,8 @@ class AuthTest(ApiTestBase):
             "/api/changes",
             "/api/ops",
             "/api/snapshot",
+            "/api/app/latest",
+            "/api/app/download/1",
         ]
         for path in paths:
             response = self.session.get(self.base + path, timeout=8)
@@ -382,6 +388,85 @@ class BoxesTest(ApiTestBase):
                 cell["label"], cell_label(cell["row"], cell["col"], 7, 1)
             )
             self.assertEqual(cell["cell_number"], cell["row"] * 7 + cell["col"] + 1)
+
+
+class UidTest(ApiTestBase):
+    """老库的 uid 是 `legacy-<id>-<sha1[:8]>`，不能只认 32 位 hex（线上「盒子不存在」的根因）。"""
+
+    LEGACY_UID = "legacy-1-5fe53d48"
+
+    def setUp(self):
+        super().setUp()
+        # 模拟从老库迁移出来的 uid：真实 data/stock.db 的 7 个盒子全是这个形状
+        with self.store.conn:
+            self.store.conn.execute(
+                "UPDATE boxes SET uid=? WHERE id=?", (self.LEGACY_UID, self.box_b)
+            )
+        self.store.set_box_photo(self.box_b, str(self.photo))
+
+    def test_check_uid_accepts_legacy_uuid_and_loose_ids(self):
+        for value in (
+            self.LEGACY_UID,
+            "legacy-10-3bfea5b3",
+            "0" * 32,
+            "7d1e8c0b4a5f4e6d9a1b2c3d4e5f6a7b",
+            "Box.1:2_3-4",
+        ):
+            self.assertEqual(check_uid(value), value)
+
+    def test_check_uid_rejects_too_long_and_illegal_chars(self):
+        for value in ("", "a" * 65, "has space", "a/b", "a\\b", "a\nb", "%00"):
+            with self.assertRaises(ApiError) as ctx:
+                check_uid(value)
+            self.assertEqual(ctx.exception.status, 404, value)
+            self.assertEqual(ctx.exception.message, "盒子不存在")
+
+    def test_legacy_uid_works_on_every_box_endpoint(self):
+        uid = self.LEGACY_UID
+        detail = self.get(f"/api/boxes/{uid}")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["box"]["uid"], uid)
+
+        grid = self.get(f"/api/boxes/{uid}/grid")
+        self.assertEqual(grid.status_code, 200, grid.text)
+        self.assertEqual(grid.json()["box_uid"], uid)
+
+        thumb = self.get(f"/api/boxes/{uid}/thumb.png", params={"w": "160"})
+        self.assertEqual(thumb.status_code, 200, thumb.text)
+        self.assertTrue(thumb.content.startswith(b"\x89PNG"))
+
+        photo = self.get(f"/api/boxes/{uid}/photo")
+        self.assertEqual(photo.status_code, 200, photo.text)
+        self.assertEqual(photo.content, JPEG_BYTES)
+
+        slot = self.get(f"/api/slots/{uid}/3/1")
+        self.assertEqual(slot.status_code, 200, slot.text)
+        self.assertEqual(slot.json()["box_uid"], uid)
+        self.assertEqual(slot.json()["cell"]["pn"], "10K")
+
+    def test_uid_case_fallback(self):
+        # 先精确匹配，再退回大小写不敏感比较（uid 本身可能大小写敏感，入口不盲目小写）
+        self.assertEqual(self.get(f"/api/boxes/{self.LEGACY_UID.upper()}").status_code, 200)
+        self.assertEqual(self.get(f"/api/boxes/{self.uid_a.upper()}").status_code, 200)
+
+    def test_unknown_and_malformed_uid_is_404(self):
+        for uid in ("legacy-999-deadbeef", "a" * 65, "a%20b", "0" * 32):
+            for suffix in ("", "/grid", "/thumb.png", "/photo"):
+                response = self.get(f"/api/boxes/{uid}{suffix}")
+                self.assertEqual(response.status_code, 404, f"{uid} {suffix}")
+                self.assertEqual(response.json()["error"]["code"], "not_found")
+            self.assertEqual(self.get(f"/api/slots/{uid}/0/0").status_code, 404)
+
+    def test_every_listed_uid_is_reachable(self):
+        """回归：/api/boxes 返回的每个 uid 都必须能被详情/库位图/缩略图接受。"""
+        boxes = self.get("/api/boxes").json()["boxes"]
+        self.assertTrue(boxes)
+        for box in boxes:
+            uid = box["uid"]
+            self.assertEqual(self.get(f"/api/boxes/{uid}").status_code, 200, uid)
+            self.assertEqual(self.get(f"/api/boxes/{uid}/grid").status_code, 200, uid)
+            thumb = self.get(f"/api/boxes/{uid}/thumb.png", params={"w": "160"})
+            self.assertEqual(thumb.status_code, 200, uid)
 
 
 class ThumbTest(ApiTestBase):
@@ -715,6 +800,220 @@ class SnapshotTest(ApiTestBase):
                     cell["cell"]["qty"],
                 )
         self.assertEqual(from_snapshot, from_changes)
+
+
+class AppDistTest(ApiTestBase):
+    """OTA：发布、latest 契约、分块下载、鉴权与重建。"""
+
+    def publish(self, code: int = 2, name: str = "1.0.1", notes: str = "修复盒子 404"):
+        apk = self.root / f"stockloc-{code}-{name}.apk"
+        apk.write_bytes(APK_BYTES)
+        return apk, self.app.dist.publish(
+            apk, version_code=code, version_name=name, notes=notes
+        )
+
+    def test_latest_without_package_is_200_with_empty_meta(self):
+        response = self.get("/api/app/latest")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertFalse(data["has_update_meta"])
+        self.assertEqual(data["version_code"], 0)
+        self.assertEqual(data["version_name"], "")
+        self.assertEqual(data["size"], 0)
+        self.assertEqual(data["sha256"], "")
+
+    def test_publish_then_latest_contract(self):
+        apk, meta = self.publish()
+        self.assertTrue((self.root / "app_dist" / "app-2.apk").is_file())
+        self.assertFalse((self.root / "app_dist" / "app-2.apk.tmp").exists())
+        self.assertEqual(meta["download_url"], "/api/app/download/2")
+
+        data = self.get("/api/app/latest").json()
+        self.assertTrue(data["has_update_meta"])
+        self.assertEqual(data["version_name"], "1.0.1")
+        self.assertEqual(data["version_code"], 2)
+        self.assertEqual(data["size"], len(APK_BYTES))
+        self.assertEqual(data["sha256"], hashlib.sha256(APK_BYTES).hexdigest())
+        self.assertEqual(data["notes"], "修复盒子 404")
+        self.assertRegex(data["published_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(data["download_url"], "/api/app/download/2")
+
+        # latest.json 也是原子写的：目录里不留下临时文件
+        stored = json.loads(
+            (self.root / "app_dist" / "latest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(stored["version_code"], 2)
+        self.assertEqual(stored["sha256"], data["sha256"])
+
+    def test_download_bytes_and_headers(self):
+        self.publish()
+        response = self.get("/api/app/download/2")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.headers["Content-Type"],
+            "application/vnd.android.package-archive",
+        )
+        self.assertEqual(response.headers["Content-Length"], str(len(APK_BYTES)))
+        self.assertEqual(
+            response.headers["Content-Disposition"],
+            'attachment; filename="stockloc-2.apk"',
+        )
+        self.assertEqual(response.content, APK_BYTES)
+        self.assertEqual(
+            hashlib.sha256(response.content).hexdigest(),
+            self.get("/api/app/latest").json()["sha256"],
+        )
+
+    def test_download_needs_token_and_missing_code_is_404(self):
+        self.publish()
+        without = self.session.get(self.base + "/api/app/download/2", timeout=8)
+        self.assertEqual(without.status_code, 401)
+        self.assertEqual(without.json()["error"]["code"], "unauthorized")
+        without_latest = self.session.get(self.base + "/api/app/latest", timeout=8)
+        self.assertEqual(without_latest.status_code, 401)
+
+        self.assertEqual(self.get("/api/app/download/999").status_code, 404)
+        # 路由只认整数 code：带路径片段/穿越的请求根本匹配不上
+        for path in (
+            "/api/app/download/2.apk",
+            "/api/app/download/..%2f..%2flatest.json",
+            "/api/app/download/2%00",
+        ):
+            self.assertEqual(self.get(path).status_code, 404, path)
+
+    def test_republish_same_code_replaces_package(self):
+        self.publish(code=2, name="1.0.1")
+        newer = b"PK\x03\x04" + b"x" * 4096
+        apk = self.root / "stockloc-2-1.0.1-hotfix.apk"
+        apk.write_bytes(newer)
+        self.app.dist.publish(apk, version_code=2, version_name="1.0.1-hotfix")
+        data = self.get("/api/app/latest").json()
+        self.assertEqual(data["size"], len(newer))
+        self.assertEqual(data["sha256"], hashlib.sha256(newer).hexdigest())
+        self.assertEqual(self.get("/api/app/download/2").content, newer)
+
+    def test_ensure_rebuilds_latest_json_from_existing_apk(self):
+        dist = self.app.dist
+        dist.root.mkdir(parents=True, exist_ok=True)
+        (dist.root / "app-7.apk").write_bytes(APK_BYTES)
+        self.assertFalse(dist.meta_path.exists())
+        dist.ensure()
+
+        data = self.get("/api/app/latest").json()
+        self.assertTrue(data["has_update_meta"])
+        self.assertEqual(data["version_code"], 7)
+        self.assertEqual(data["size"], len(APK_BYTES))
+        self.assertEqual(data["sha256"], hashlib.sha256(APK_BYTES).hexdigest())
+
+    def test_publish_rejects_bad_version_and_missing_file(self):
+        with self.assertRaises(ValueError):
+            self.app.dist.publish(self.root / "x.apk", version_code=0)
+        with self.assertRaises(FileNotFoundError):
+            self.app.dist.publish(self.root / "x.apk", version_code=3)
+
+
+class AppDistStartupTest(unittest.TestCase):
+    def test_start_rebuilds_missing_latest_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Store(root / "stock.db")
+            dist_dir = root / "app_dist"
+            dist_dir.mkdir()
+            (dist_dir / "app-9.apk").write_bytes(APK_BYTES)
+
+            app = MobileApp(store, root=root, port=0, tls=False)
+            app.start()
+            try:
+                meta = app.dist.latest()
+                self.assertTrue(meta["has_update_meta"])
+                self.assertEqual(meta["version_code"], 9)
+                self.assertEqual(
+                    meta["sha256"], hashlib.sha256(APK_BYTES).hexdigest()
+                )
+                self.assertTrue((dist_dir / "latest.json").is_file())
+            finally:
+                app.stop()
+                store.conn.close()
+
+
+class PublishPanelTest(ApiTestBase):
+    """面板的「发布手机更新包…」：offscreen 下直接调按钮逻辑，不 show()、不弹框。"""
+
+    def dialog(self):
+        from stockloc.ui import mobile_dialog
+
+        old = mobile_dialog._SERVICE
+        mobile_dialog._SERVICE = self.app  # 面板复用测试里这个已启动的服务
+        self.addCleanup(setattr, mobile_dialog, "_SERVICE", old)
+        panel = mobile_dialog.MobileDialog(self.store)
+        self.addCleanup(panel.deleteLater)
+        return panel
+
+    def test_publish_shows_current_version(self):
+        panel = self.dialog()
+        self.assertIn("还没有发布", panel.app_version_label.text())
+
+        apk = self.root / "stockloc-3-1.0.2.apk"
+        apk.write_bytes(APK_BYTES)
+        self.assertTrue(panel.publish_apk(apk))
+        self.assertIn("1.0.2", panel.app_version_label.text())
+        self.assertIn("code 3", panel.app_version_label.text())
+        self.assertIn("已发布", panel.app_hint.text())
+
+        data = self.get("/api/app/latest").json()
+        self.assertEqual(data["version_code"], 3)
+        self.assertEqual(data["version_name"], "1.0.2")
+
+    def test_button_opens_file_picker_and_publishes(self):
+        """按钮接的就是 publish_apk：把选文件对话框换成固定返回值即可无人值守跑完。"""
+        from unittest.mock import patch
+
+        panel = self.dialog()
+        apk = self.root / "stockloc-4-1.1.0.apk"
+        apk.write_bytes(APK_BYTES)
+        with patch(
+            "stockloc.ui.mobile_dialog.QFileDialog.getOpenFileName",
+            return_value=(str(apk), "Android 安装包 (*.apk)"),
+        ):
+            panel.publish_app_btn.click()
+        self.assertIn("1.1.0", panel.app_version_label.text())
+        self.assertEqual(self.get("/api/app/latest").json()["version_code"], 4)
+
+    def test_bad_file_only_writes_status_line(self):
+        panel = self.dialog()
+        self.assertFalse(panel.publish_apk(self.root / "nope.apk"))
+        self.assertIn("找不到文件", panel.app_hint.text())
+
+        notes = self.root / "notes.txt"
+        notes.write_text("x", encoding="utf-8")
+        self.assertFalse(panel.publish_apk(notes))
+        self.assertIn("只接受 .apk", panel.app_hint.text())
+
+        # 失败只落在卡片状态行，主状态行还是服务状态
+        self.assertNotIn("发布失败", panel.status.text())
+
+    def test_unknown_version_asks_user_and_cancels_cleanly(self):
+        from unittest.mock import patch
+
+        panel = self.dialog()
+        apk = self.root / "release.apk"
+        apk.write_bytes(APK_BYTES)
+        with patch("stockloc.ui.mobile_dialog.read_apk_version", return_value=None):
+            # tests/support.py 把 QInputDialog.getText 固定成「取消」
+            self.assertFalse(panel.publish_apk(apk))
+        self.assertIn("需要填写 versionCode", panel.app_hint.text())
+        self.assertFalse(self.get("/api/app/latest").json()["has_update_meta"])
+
+    def test_manual_version_overrides_filename(self):
+        panel = self.dialog()
+        apk = self.root / "stockloc-2-1.0.1.apk"
+        apk.write_bytes(APK_BYTES)
+        self.assertTrue(
+            panel.publish_apk(apk, version_code=5, version_name="2.0.0", notes="手填")
+        )
+        data = self.get("/api/app/latest").json()
+        self.assertEqual((data["version_code"], data["version_name"]), (5, "2.0.0"))
+        self.assertEqual(data["notes"], "手填")
 
 
 if __name__ == "__main__":

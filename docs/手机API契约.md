@@ -21,7 +21,7 @@
 | 版本 | 路径固定 `/api/...`，版本号走响应体 `api` 字段（当前 `1`）。破坏性变更才开 `/api2/` |
 | 编码 | UTF-8 JSON，字段 `snake_case`，时间 `2026-10-30T09:12:03Z` |
 | 数量未知 | `qty: null`，**永远不用 0 表示未知** |
-| 盒子标识 | 一律 `boxes.uid`（32 位 hex），**绝不下发自增 `id`** |
+| 盒子标识 | 一律 `boxes.uid`：新盒子是 32 位 hex，老库迁移出来的是 `legacy-<id>-<sha1[:8]>`。客户端**原样回传**（可能大小写敏感），**绝不下发自增 `id`** |
 | 增量游标 | **HLC 字符串**（`000001761800000123-0000-a1b2c3d4e5f6`），不是自增整数 |
 | 客户端合并 | **不做**。服务端发折叠后的当前值，客户端只覆盖行 |
 | 写库 | 字段级差异 + `base.hlc` 前置校验；缺前置 412，过期 409，不静默覆盖 |
@@ -1447,7 +1447,7 @@ A51 是**最重要的机械门禁**：它证明「手机写入产生的 op」与
 
 **不要动**：`stockloc/store.py`、`ops.py`、`oplog.py`、`replay.py`（刚提交）；`stockloc/ui/online_page.py`（有未提交改动）；`stockloc/mobile/` 里别人正在改的自动启动逻辑。
 
-## 附录 B：端点总表（23 条）
+## 附录 B：端点总表（25 条）
 
 | # | 方法 | 路径 | 权限 | 阶段 |
 | --- | --- | --- | --- | --- |
@@ -1474,6 +1474,8 @@ A51 是**最重要的机械门禁**：它证明「手机写入产生的 op」与
 | 21 | POST | `/api/ocr/jobs/{id}/cancel` | T+W | 4 |
 | 22 | GET | `/api/ocr/jobs/{id}/crops/{row}/{col}.jpg` | T | 4 |
 | 23 | POST | `/api/ocr/jobs/{id}/confirm` | T+W+C | 4 |
+| 24 | GET | `/api/app/latest` | T | 5（侧载 OTA） |
+| 25 | GET | `/api/app/download/{version_code}` | T | 5（侧载 OTA） |
 
 `/api/me` 保留（返回 `/api/meta` 的子集），新客户端不再使用。
 
