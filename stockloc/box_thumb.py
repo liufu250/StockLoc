@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -47,11 +48,15 @@ def _draw_grid(
     grid: QRectF,
     marks: list[tuple[int, int]],
 ) -> None:
+    rects = [
+        [_cell_rect(box, grid, r, c) for c in range(box.cols)]
+        for r in range(box.rows)
+    ]
     painter.setBrush(Qt.NoBrush)
     painter.setPen(QPen(C_GRID, 1))
-    for r in range(box.rows):
-        for c in range(box.cols):
-            painter.drawRect(_cell_rect(box, grid, r, c))
+    for row in rects:
+        for rect in row:
+            painter.drawRect(rect)
 
     if box.blocks > 1:
         painter.setPen(QPen(C_BLOCK, 2))
@@ -59,24 +64,39 @@ def _draw_grid(
             x = grid.x() + b * grid.width() / box.blocks
             painter.drawLine(QPointF(x, grid.top()), QPointF(x, grid.bottom()))
 
+    # 同一张图里格子尺寸一致，字号只需要建一次 QFont
+    mark_set = set(marks)
+    fonts: dict[tuple[int, bool], QFont] = {}
+
+    def font(size: int, bold: bool = False) -> QFont:
+        key = (size, bold)
+        f = fonts.get(key)
+        if f is None:
+            f = _font(size, bold)
+            fonts[key] = f
+        return f
+
+    index_font = None
     for r in range(box.rows):
         for c in range(box.cols):
-            if (r, c) in marks:
+            if (r, c) in mark_set:
                 continue
-            rect = _cell_rect(box, grid, r, c)
-            painter.setFont(_font(_label_size(rect, 0.3, 6, 12)))
-            painter.setPen(C_INDEX)
+            rect = rects[r][c]
+            if index_font is None:
+                index_font = font(_label_size(rect, 0.3, 6, 12))
+                painter.setFont(index_font)
+                painter.setPen(C_INDEX)
             painter.drawText(
                 rect, Qt.AlignCenter, cell_label(r, c, box.cols, box.blocks)
             )
 
     for r, c in marks:
-        rect = _cell_rect(box, grid, r, c)
+        rect = rects[r][c]
         painter.fillRect(rect.adjusted(1, 1, -1, -1), C_MARK_FILL)
         painter.setBrush(Qt.NoBrush)
         painter.setPen(QPen(C_MARK_EDGE, 2))
         painter.drawRect(rect.adjusted(1, 1, -1, -1))
-        painter.setFont(_font(_label_size(rect, 0.36, 8, 16), bold=True))
+        painter.setFont(font(_label_size(rect, 0.36, 8, 16), bold=True))
         painter.setPen(C_MARK_TEXT)
         painter.drawText(
             rect, Qt.AlignCenter, cell_label(r, c, box.cols, box.blocks)
@@ -121,7 +141,16 @@ def render_box_thumb(
     return image
 
 
-_CACHE: dict[tuple, bytes] = {}
+_CACHE: "OrderedDict[tuple, bytes]" = OrderedDict()
+_CACHE_MAX = 256
+
+
+def _cache_put(key: tuple, data: bytes) -> None:
+    """小 LRU：命中移到末尾，满了淘汰最久没用的。"""
+    _CACHE[key] = data
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > _CACHE_MAX:
+        _CACHE.popitem(last=False)
 
 
 def thumb_png(
@@ -150,6 +179,7 @@ def thumb_png(
     )
     data = _CACHE.get(key)
     if data is not None:
+        _CACHE.move_to_end(key)
         return data
     image = render_box_thumb(box, marks, max_width=max_width, max_height=max_height)
     buffer = QBuffer()
@@ -157,9 +187,7 @@ def thumb_png(
     image.save(buffer, "PNG")
     data = bytes(buffer.data())
     buffer.close()
-    if len(_CACHE) >= 256:
-        _CACHE.clear()
-    _CACHE[key] = data
+    _cache_put(key, data)
     return data
 
 
