@@ -184,6 +184,25 @@ class ParseTest(unittest.TestCase):
         second = rows[1]
         self.assertEqual(second.bottom_refs, ["U4"])
 
+    def test_scraped_usage_column_survives_truncated_refs(self):
+        # 立创把位号截成「SW…」时，len(refs) 不可靠；扣库存要用「用量」列
+        tables = [
+            {
+                "headers": ["已焊接", "顶层位号", "底层位号", "参数", "封装", "用量"],
+                "rows": [
+                    {
+                        "cells": ["", "SW…", "", "TS3320A", "KEY_SMD_4P", "使用:6"],
+                        "checked": False,
+                        "has_check": True,
+                    }
+                ],
+            }
+        ]
+        row = rows_from_scraped(tables)[0]
+        self.assertEqual(row.need, 0)
+        self.assertEqual(row.bom_qty, 6)
+        self.assertEqual(row.usage, 6)
+
     def test_scraped_row_without_refs_is_kept(self):
         tables = [
             {

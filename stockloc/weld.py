@@ -386,6 +386,8 @@ class WeldRow:
     key: str = ""
     slots: list[Slot] = field(default_factory=list)
     match_note: str = ""
+    # 立创表格「用量」列（使用:N）；位号被截断时比 len(refs) 可靠
+    bom_qty: int | None = None
     # 没匹配上时的候选库位（库位, 相似度, 理由）；只给用户点，不进 slots
     suggestions: list[tuple[Slot, float, str]] = field(default_factory=list)
 
@@ -396,6 +398,13 @@ class WeldRow:
     @property
     def need(self) -> int:
         return len(self.refs)
+
+    @property
+    def usage(self) -> int:
+        """这一行实际要焊几颗：优先 BOM「用量」列，没有就用位号数量。"""
+        if self.bom_qty is not None and self.bom_qty > 0:
+            return int(self.bom_qty)
+        return self.need
 
     @property
     def location_text(self) -> str:
@@ -754,6 +763,7 @@ def _rows_from_table(table: dict) -> list[WeldRow]:
     value_i = _find_col(headers, "参数", "value", "comment", "值")
     model_i = _find_col(headers, "型号", "mpn", "part")
     footprint_i = _find_col(headers, "封装", "footprint", "package")
+    qty_i = _find_col(headers, "用量", "qty", "quantity")
 
     if ref_i is not None and ref_i in (top_i, bottom_i):
         ref_i = None
@@ -820,6 +830,12 @@ def _rows_from_table(table: dict) -> list[WeldRow]:
             if len(rest) >= 2:
                 footprint = rest[-1]
 
+        bom_qty = None
+        if qty_i is not None and qty_i < len(cells):
+            match = re.search(r"\d+", cells[qty_i])
+            if match:
+                bom_qty = int(match.group())
+
         rows.append(
             WeldRow(
                 top_refs=top if separate else generic,
@@ -831,6 +847,7 @@ def _rows_from_table(table: dict) -> list[WeldRow]:
                 has_check=bool(raw.get("has_check", False)),
                 separate_layers=separate,
                 key=clean(raw.get("key")) or "\u0001".join(cells),
+                bom_qty=bom_qty,
             )
         )
     return rows

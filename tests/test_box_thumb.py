@@ -64,25 +64,19 @@ class ThumbTest(unittest.TestCase):
         self.assertTrue(data.startswith(b"\x89PNG"))
 
 
-class PageHandlerTest(unittest.TestCase):
-    """内嵌页用的 _PageHandler：静态文件和 /stockloc/thumb 都要通。"""
+class StaticHandlerTest(unittest.TestCase):
+    """内嵌页只做静态文件服务：缩略图已经改成 Qt 侧栏自己画，不再有 HTTP 端点。"""
 
     def setUp(self):
         import http.server
         from functools import partial
 
-        from stockloc.box_thumb import ThumbService
-        from stockloc.ui.weld_page import _PageHandler
+        from stockloc.ui.weld_page import _QuietHandler
 
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
-        self.store = Store(base / "stock.db")
-        self.box_id = self.store.add_box("A 盒", 2, 2, "", 1)
         (base / "page.html").write_text("<html>hi</html>", encoding="utf-8")
-        self.service = ThumbService(base / "stock.db")
-        handler = partial(
-            _PageHandler, directory=str(base), thumbs=self.service.png
-        )
+        handler = partial(_QuietHandler, directory=str(base))
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -91,8 +85,6 @@ class PageHandlerTest(unittest.TestCase):
     def tearDown(self):
         self.httpd.shutdown()
         self.httpd.server_close()
-        self.service.close()
-        self.store.conn.close()
         self.tmp.cleanup()
 
     def test_static_file_still_served(self):
@@ -100,12 +92,10 @@ class PageHandlerTest(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             self.assertIn(b"hi", resp.read())
 
-    def test_thumb_endpoint(self):
-        with urllib.request.urlopen(
-            self.url + f"stockloc/thumb?box={self.box_id}&cells=1,1", timeout=5
-        ) as resp:
-            self.assertEqual(resp.headers.get("Content-Type"), "image/png")
-            self.assertTrue(resp.read().startswith(b"\x89PNG"))
+    def test_thumb_endpoint_is_gone(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(self.url + "stockloc/thumb?box=1", timeout=5)
+        self.assertEqual(caught.exception.code, 404)
 
 
 if __name__ == "__main__":

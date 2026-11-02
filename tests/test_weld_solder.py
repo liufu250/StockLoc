@@ -1,17 +1,17 @@
-try:  # 无头 + 禁弹窗（tests/support.py）：discover 与 py -m tests.xxx 两种跑法都覆盖
+try:  # 无头 + 禁弹窗（tests/support.py）：discover 或 py -m tests.xxx 两种跑法都覆盖
     import tests.support  # noqa: F401
 except ImportError:
     import support  # noqa: F401
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QCheckBox
 
 from stockloc.store import Store
-from stockloc.ui.weld_page import WeldBridge, WeldPage
+from stockloc.ui.weld_page import WeldPage
 from stockloc.weld import rows_from_scraped
 
 _app = QApplication.instance() or QApplication([])
@@ -63,6 +63,7 @@ class WeldSolderTest(unittest.TestCase):
         self.page._rows = rows
         self.page._match_rows()
         self.page._ensure_board()
+        self.page._refresh_panel()
         return rows[0]
 
     def _restart(self, value: str = "13K", footprint: str = "R0603"):
@@ -71,10 +72,29 @@ class WeldSolderTest(unittest.TestCase):
         page._rows = rows_from_scraped([scraped_row(value, footprint)])
         page._match_rows()
         page._ensure_board()
+        page._refresh_panel()
         return page
 
     def _qty(self):
         return [slot.qty for slot in self.store.search("13K")]
+
+    def _checkboxes(self, page, token: str) -> list[QCheckBox]:
+        table = page.panel.table
+        for index in range(table.rowCount()):
+            item = table.item(index, 0)
+            if item is None or item.data(Qt.ItemDataRole.UserRole) != token:
+                continue
+            cell = table.cellWidget(index, 1)
+            return [] if cell is None else cell.findChildren(QCheckBox)
+        return []
+
+    def _status(self, page, token: str) -> str:
+        table = page.panel.table
+        for index in range(table.rowCount()):
+            item = table.item(index, 0)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == token:
+                return table.item(index, 3).text()
+        return ""
 
     def test_row_matches_all_slots_and_need(self):
         row = self._load("13K", "R0603")
@@ -90,6 +110,8 @@ class WeldSolderTest(unittest.TestCase):
         self.assertEqual(self._qty(), [-2.0, 1.0])
         self.assertEqual(self.changed, 1)
         self.assertEqual(list(self.page._solder_state), [(token, self.box, 0, 0)])
+        self.assertTrue(self._checkboxes(self.page, token)[0].isChecked())
+        self.assertEqual(self._status(self.page, token), "已焊")
 
     def test_switch_slot_restores_previous_then_deducts_new(self):
         row = self._load("13K", "R0603")
@@ -99,6 +121,9 @@ class WeldSolderTest(unittest.TestCase):
         # 换到第二个库位：第一个按原数量写回，第二个被扣
         self.assertEqual(self._qty(), [1.0, -2.0])
         self.assertEqual(list(self.page._solder_state), [(token, self.box, 0, 1)])
+        boxes = self._checkboxes(self.page, token)
+        self.assertFalse(boxes[0].isChecked())
+        self.assertTrue(boxes[1].isChecked())
 
     def test_unpick_restores_original(self):
         row = self._load("13K", "R0603")
@@ -109,6 +134,7 @@ class WeldSolderTest(unittest.TestCase):
         self.assertEqual(self._qty(), [1.0, 1.0])
         self.assertEqual(self.changed, 2)
         self.assertEqual(self.page._solder_state, {})
+        self.assertFalse(self._checkboxes(self.page, token)[1].isChecked())
 
     def test_qty_argument_wins_and_zero_falls_back_to_need(self):
         row = self._load("13K", "R0603")
@@ -119,20 +145,16 @@ class WeldSolderTest(unittest.TestCase):
         self.page.set_slot_pick(token, self.box, 0, 0, True, 0)
         self.assertEqual(self._qty(), [-2.0, 1.0])
 
-    def test_checked_state_survives_reinject(self):
+    def test_checked_state_survives_panel_refresh(self):
         row = self._load("13K", "R0603")
         token = WeldPage._row_token(row)
         self.page.set_slot_pick(token, self.box, 0, 1, True, 3)
-
-        captured = []
-        self.page._web = object()
-        self.page._run_js = lambda js, cb=None: captured.append(js)
-        self.page._inject()
-        js = captured[0]
-        self.assertIn("stockloc-pick", js)
-        payload = js.rsplit("})(", 1)[1].rstrip().rstrip(")")
-        entries = json.loads(payload)
-        self.assertEqual(entries[0]["picked"], [self.box, 0, 1])
+        # 下一次 2 秒轮询会重算匹配、重画面板：勾选必须还在
+        self.page._match_rows()
+        self.page._refresh_panel()
+        boxes = self._checkboxes(self.page, token)
+        self.assertTrue(boxes[1].isChecked())
+        self.assertEqual(self._status(self.page, token), "已焊")
 
     def test_unmatched_row_does_not_change_stock(self):
         row = self._load("4K7", "R0603")
@@ -154,15 +176,7 @@ class WeldSolderTest(unittest.TestCase):
         self.assertEqual(self._qty(), [-2.0, 1.0])
         self.assertEqual(page._solder_state, {(token, self.box, 0, 0): (1.0, 3.0)})
         self.assertIn("已恢复 1 项", page._load_note)
-
-        # 勾选框也跟着勾上（复用 picked 重注入）
-        captured = []
-        page._run_js = lambda js, cb=None: captured.append(js)
-        page._web = object()
-        page._inject()
-        payload = captured[0].rsplit("})(", 1)[1].rstrip().rstrip(")")
-        entries = json.loads(payload)
-        self.assertEqual(entries[0]["picked"], [self.box, 0, 0])
+        self.assertTrue(self._checkboxes(page, token)[0].isChecked())
 
     def test_restored_pick_restores_the_right_original_on_unpick(self):
         row = self._load("13K", "R0603")
@@ -186,6 +200,7 @@ class WeldSolderTest(unittest.TestCase):
         page._rows = rows_from_scraped([scraped_row("13K", "R0603")])
         page._match_rows()
         page._ensure_board()
+        page._refresh_panel()
         self.assertEqual(page._solder_state, {})
         self.assertIn("跳过", page._load_note)
         self.assertEqual(self._qty(), before)
@@ -200,6 +215,7 @@ class WeldSolderTest(unittest.TestCase):
         page._rows = rows_from_scraped([scraped_row("13K", "R0603")])
         page._match_rows()
         page._ensure_board()
+        page._refresh_panel()
         self.assertEqual(page._solder_state, {})
         self.assertIn("跳过", page._load_note)
 
@@ -209,6 +225,7 @@ class WeldSolderTest(unittest.TestCase):
         page._rows = rows_from_scraped([scraped_row("13K", "R0603")])
         page._match_rows()
         page._ensure_board()
+        page._refresh_panel()
         self.assertIn("读不出来", page._load_note)
         self.assertEqual(page._solder_state, {})
 
@@ -216,31 +233,34 @@ class WeldSolderTest(unittest.TestCase):
         row = self._load("4K7", "R0603")
         token = WeldPage._row_token(row)
         self.assertEqual(row.slots, [])
-        # JS 里点「没有库位」的框：只记这一颗焊了
-        WeldBridge(self.page).weldMark(token, True)
+        # 面板里点「没有库位」的「已焊」框：只记这一颗焊了
+        self.page.set_weld_mark(token, True)
         self.assertEqual(self.page._welded, {token})
         self.assertEqual(self.page._solder_state, {})
         self.assertEqual(self.changed, 0)
         self.assertEqual(self._qty(), [1.0, 1.0])
         self.assertEqual(self.page._state.record(self.page._board_key)["welded"], [token])
+        self.assertTrue(self._checkboxes(self.page, token)[0].isChecked())
+        self.assertEqual(self._status(self.page, token), "已焊")
 
         page = self._restart("4K7", "R0603")
         self.assertEqual(page._welded, {token})
         self.assertEqual(self._qty(), [1.0, 1.0])
-        self.assertIn("已恢复 1 项「已焊接」", page._load_note)
-        self.assertEqual(self._entries(page)[0]["welded"], True)
+        self.assertIn("已恢复 1 项", page._load_note)
+        self.assertTrue(self._checkboxes(page, token)[0].isChecked())
 
-        WeldBridge(page).weldMark(token, False)
+        page.set_weld_mark(token, False)
         self.assertEqual(page._welded, set())
         self.assertEqual(self._qty(), [1.0, 1.0])
         self.assertEqual(page._state.record(page._board_key), {})
+        self.assertFalse(self._checkboxes(page, token)[0].isChecked())
 
     def test_matched_pick_is_also_the_welded_mark(self):
         row = self._load("13K", "R0603")
         token = WeldPage._row_token(row)
         self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
         self.assertIn(token, self.page._welded)
-        self.assertTrue(self._entries(self.page)[0]["welded"])
+        self.assertEqual(self._status(self.page, token), "已焊")
         self.assertEqual(
             self.page._state.record(self.page._board_key)["welded"], [token]
         )
@@ -249,24 +269,27 @@ class WeldSolderTest(unittest.TestCase):
         self.assertEqual(page._welded, {token})
         self.assertEqual(page._solder_state, {(token, self.box, 0, 0): (1.0, 3.0)})
         self.assertEqual(self._qty(), [-2.0, 1.0])
-        entries = self._entries(page)
-        self.assertEqual(entries[0]["picked"], [self.box, 0, 0])
-        self.assertEqual(entries[0]["welded"], True)
-        # 重载后要把立创原生勾选框也点回去，划线/过滤/3D 才跟着
+        self.assertTrue(self._checkboxes(page, token)[0].isChecked())
+        # 重载后要把立创原生勾选框也点回去，划线 / 过滤 / 3D 才跟着
         self.assertEqual(page._welded_keys(), [row.key])
 
         page.set_slot_pick(token, self.box, 0, 0, False, 3)
         self.assertEqual(page._welded, set())
         self.assertEqual(self._qty(), [1.0, 1.0])
+        self.assertEqual(self._status(page, token), "冲突")
 
-    def _entries(self, page) -> list[dict]:
-        captured = []
-        page._web = object()
-        page._run_js = lambda js, cb=None: captured.append(js)
-        page._inject()
-        page._web = None
-        payload = captured[0].rsplit("})(", 1)[1].rstrip().rstrip(")")
-        return json.loads(payload)
+    def test_panel_pick_drives_native_checkbox_one_way(self):
+        row = self._load("13K", "R0603")
+        token = WeldPage._row_token(row)
+        calls = []
+        self.page._web = object()
+        self.page._apply_welded = lambda keys, checked, gen=None: calls.append(
+            (list(keys), bool(checked))
+        )
+        self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
+        self.assertEqual(calls, [([row.key], True)])
+        self.page.set_slot_pick(token, self.box, 0, 0, False, 3)
+        self.assertEqual(calls[-1], ([row.key], False))
 
     # ---------------- 开始下一块板 ----------------
     def test_next_board_clears_picks_but_keeps_stock(self):
@@ -285,6 +308,7 @@ class WeldSolderTest(unittest.TestCase):
         self.assertEqual(self.page._welded, set())
         self.assertIn("已扣 3", self.page.status.text())
         self.assertEqual(self.page._state.record(board), {})
+        self.assertFalse(self._checkboxes(self.page, token)[0].isChecked())
 
         # 同一块板重新打开，勾选不会回来
         page = self._restart()
@@ -299,6 +323,7 @@ class WeldSolderTest(unittest.TestCase):
         self.page._rows = rows
         self.page._match_rows()
         self.page._ensure_board()
+        self.page._refresh_panel()
         tokens = [WeldPage._row_token(row) for row in rows]
         for token in tokens:
             self.page.set_weld_mark(token, True)
@@ -311,7 +336,9 @@ class WeldSolderTest(unittest.TestCase):
         self.assertEqual(self.page._welded, set())
         self.assertEqual(self.page._state.record(board), {})
         self.assertEqual(self._qty(), [1.0, 1.0])
-        self.assertEqual(self._entries(self.page)[0]["welded"], False)
+        for token in tokens:
+            self.assertFalse(self._checkboxes(self.page, token)[0].isChecked())
+            self.assertEqual(self._status(self.page, token), "未匹配")
 
     def test_next_board_does_nothing_when_cancelled(self):
         row = self._load("13K", "R0603")
