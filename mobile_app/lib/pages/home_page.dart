@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../data/sync_engine.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'boxes_page.dart';
+import 'pending_page.dart';
 import 'search_page.dart';
 import 'settings_page.dart';
 
@@ -20,12 +22,14 @@ class _HomeShellState extends State<HomeShell> {
   static const _tabs = <({String label, IconData icon})>[
     (label: '库存查询', icon: Icons.search_rounded),
     (label: '盒子', icon: Icons.grid_view_rounded),
+    (label: '待入库', icon: Icons.inbox_rounded),
     (label: '设置', icon: Icons.settings_outlined),
   ];
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
+    final sync = app.sync;
     return Scaffold(
       body: SafeArea(
         bottom: false,
@@ -38,39 +42,46 @@ class _HomeShellState extends State<HomeShell> {
                 children: [
                   Row(
                     children: [
-                      const Expanded(
-                        child: Text(
-                          '库位管家',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.text,
-                          ),
+                      const Text(
+                        '库位管家',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.text,
                         ),
                       ),
-                      GestureDetector(
-                        onTap: () => app.checkConnection(),
-                        behavior: HitTestBehavior.opaque,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: ConnBadge(conn: app.conn),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: SyncBadge(
+                            phase: sync?.phase ?? SyncPhase.idle,
+                            conn: app.conn,
+                            lastSyncAt: sync?.lastSyncAt,
+                            pending: sync?.pendingCount ?? 0,
+                            conflicts: sync?.conflictCount ?? 0,
+                            onTap: () => app.syncNow(),
+                          ),
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      for (var i = 0; i < _tabs.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 6),
-                        _TabButton(
-                          label: _tabs[i].label,
-                          icon: _tabs[i].icon,
-                          selected: _index == i,
-                          onTap: () => setState(() => _index = i),
-                        ),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < _tabs.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 6),
+                          _TabButton(
+                            label: _tabs[i].label,
+                            icon: _tabs[i].icon,
+                            selected: _index == i,
+                            onTap: () => setState(() => _index = i),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ],
               ),
@@ -82,6 +93,7 @@ class _HomeShellState extends State<HomeShell> {
                 children: const [
                   SearchPage(),
                   BoxesPage(),
+                  PendingPage(),
                   SettingsPage(),
                 ],
               ),

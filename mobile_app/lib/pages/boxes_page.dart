@@ -1,14 +1,14 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
-import '../api.dart';
+import '../data/sync_engine.dart';
 import '../models.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'box_grid_page.dart';
 
-/// 盒子列表：`GET /api/boxes`（契约 §3.4）。
+/// 盒子列表：读本地库；下拉刷新去电脑拉增量。照片不缓存，离线显示占位。
 class BoxesPage extends StatefulWidget {
   const BoxesPage({super.key});
 
@@ -23,6 +23,7 @@ class _BoxesPageState extends State<BoxesPage> {
 
   AppState? _app;
   bool _started = false;
+  int _seenVersion = -1;
 
   @override
   void didChangeDependencies() {
@@ -30,30 +31,55 @@ class _BoxesPageState extends State<BoxesPage> {
     if (_started) return;
     _started = true;
     _app = AppScope.read(context);
+    _app!.addListener(_onAppChanged);
     _load();
   }
 
+  void _onAppChanged() {
+    final version = _app!.dataVersion;
+    if (version == _seenVersion) return;
+    _seenVersion = version;
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _app?.removeListener(_onAppChanged);
+    super.dispose();
+  }
+
   Future<void> _load() async {
-    final api = _app?.api;
-    if (api == null) return;
+    final db = _app?.database;
+    if (db == null) {
+      setState(() {
+        _loading = false;
+        _error = '本地数据还没准备好。';
+      });
+      return;
+    }
     setState(() {
       _loading = _boxes.isEmpty;
       _error = null;
     });
     try {
-      final result = await api.boxes();
+      final boxes = await db.boxes();
       if (!mounted) return;
       setState(() {
-        _boxes = result.boxes;
+        _boxes = boxes;
         _loading = false;
       });
-    } on ApiException catch (e) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = friendlyError(e);
+        _error = '读本地库失败：$error';
       });
     }
+  }
+
+  Future<void> _refresh() async {
+    await _app!.syncNow();
+    await _load();
   }
 
   @override
@@ -74,7 +100,7 @@ class _BoxesPageState extends State<BoxesPage> {
         Expanded(
           child: RefreshIndicator(
             color: AppColors.accent,
-            onRefresh: _load,
+            onRefresh: _refresh,
             child: _boxes.isEmpty
                 ? ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
@@ -82,7 +108,7 @@ class _BoxesPageState extends State<BoxesPage> {
                       if (!_loading && _error == null)
                         const EmptyHint(
                           icon: Icons.grid_view_rounded,
-                          text: '电脑上还没有盒子。\n盒子和格位在电脑端建立，这里只显示。',
+                          text: '本地还没有盒子。\n连上电脑下拉刷新一次，会把全部盒子存到手机。',
                         ),
                     ],
                   )
@@ -119,9 +145,12 @@ class _BoxCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final api = app.api!;
-    // thumb_url 可能自带查询串；再补 w 与 v=box_rev（契约 §3.7：box_rev 变了 URL 就变）
-    final url = api.url(box.thumbUrl, {'w': '320', 'v': box.boxRev});
+    final api = app.api;
+    final online = app.sync?.phase == SyncPhase.online && api != null;
+    // 照片本期不缓存：在线才按需取缩略图，离线直接占位。
+    final url = online
+        ? api.url(box.thumbUrl, {'w': '320', 'v': box.boxRev})
+        : '';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
@@ -144,23 +173,32 @@ class _BoxCard extends StatelessWidget {
                     width: 68,
                     height: 62,
                     color: AppColors.empty,
-                    child: CachedNetworkImage(
-                      imageUrl: url,
-                      httpHeaders: {'Authorization': 'Bearer ${app.session!.token}'},
-                      fit: BoxFit.contain,
-                      placeholder: (_, _) => const Center(
-                        child: SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 1.6),
-                        ),
-                      ),
-                      errorWidget: (_, _, _) => const Icon(
-                        Icons.grid_view_rounded,
-                        size: 22,
-                        color: AppColors.placeholder,
-                      ),
-                    ),
+                    child: url.isEmpty
+                        ? const Icon(
+                            Icons.grid_view_rounded,
+                            size: 22,
+                            color: AppColors.placeholder,
+                          )
+                        : CachedNetworkImage(
+                            imageUrl: url,
+                            httpHeaders: {
+                              'Authorization': 'Bearer ${app.session!.token}',
+                            },
+                            fit: BoxFit.contain,
+                            placeholder: (_, _) => const Center(
+                              child: SizedBox(
+                                width: 14,
+                                height: 14,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 1.6),
+                              ),
+                            ),
+                            errorWidget: (_, _, _) => const Icon(
+                              Icons.grid_view_rounded,
+                              size: 22,
+                              color: AppColors.placeholder,
+                            ),
+                          ),
                   ),
                 ),
                 const SizedBox(width: 12),

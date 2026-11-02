@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'pages/home_page.dart';
-import 'pages/offline_page.dart';
 import 'pages/pair_page.dart';
 import 'session.dart';
 import 'theme.dart';
@@ -28,17 +27,27 @@ class StockLocApp extends StatefulWidget {
   State<StockLocApp> createState() => _StockLocAppState();
 }
 
-class _StockLocAppState extends State<StockLocApp> {
-  final AppState _state = AppState();
+class _StockLocAppState extends State<StockLocApp> with WidgetsBindingObserver {
+  final AppState _state = AppState(openLocalStore: true);
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _state.restore();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 回前台立刻同步一次，不等 60s 定时器（契约 §7.3）。
+    if (state == AppLifecycleState.resumed) {
+      _state.sync?.onResume();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _state.dispose();
     super.dispose();
   }
@@ -58,8 +67,8 @@ class _StockLocAppState extends State<StockLocApp> {
   }
 }
 
-/// 有 session 且连上了进主界面；有 session 但连不上（电脑关机 / 换了网）进
-/// 离线页（token 留着，能自动找回）；没有 session 才回配对页（契约 §2.3）。
+/// 有 session 就进主界面：本地库先给数据，网络在后台探活/同步。
+/// 只有没有 session 才回配对页（契约 §2.3）。
 class _RootSwitch extends StatelessWidget {
   const _RootSwitch();
 
@@ -68,7 +77,6 @@ class _RootSwitch extends StatelessWidget {
     final app = AppScope.of(context);
     if (app.booting) return const _Splash();
     if (app.session == null) return const PairPage();
-    if (app.bootOffline) return const OfflinePage();
     return const HomeShell();
   }
 }

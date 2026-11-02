@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'api.dart';
+import 'data/local_database.dart';
+import 'data/sync_engine.dart';
 import 'discovery.dart';
 import 'discovery_nsd.dart';
 import 'models.dart';
@@ -144,6 +146,8 @@ class AppState extends ChangeNotifier {
     SessionStorage? storage,
     DiscoveryEngine? discovery,
     this.clientFactory,
+    this.openLocalStore = false,
+    this.database,
   })  : _store = storage ?? SessionStore(),
         _discovery = discovery ?? NsdDiscoveryEngine();
 
@@ -152,6 +156,18 @@ class AppState extends ChangeNotifier {
 
   /// 测试用：给每个 ApiClient 造一个 `http.Client`；真机上留空。
   final http.Client Function()? clientFactory;
+
+  /// 生产启动时打开本地 SQLite；测试默认不打开（配对/探活单测不需要数据库）。
+  final bool openLocalStore;
+
+  /// 本地库（只读页面 + 发件箱都靠它）。可以在测试里直接注入内存库。
+  LocalDatabase? database;
+
+  /// 双向同步；`database == null` 时为 null（纯在线老路径）。
+  SyncEngine? sync;
+
+  /// 本地数据版本：每次写入 / 同步成功后 +1，页面据此重查本地库。
+  int dataVersion = 0;
 
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -201,15 +217,27 @@ class AppState extends ChangeNotifier {
       // 拿不到版本号不影响使用
     }
     session = await _store.read();
+
+    // 本地库优先：打开它，界面立刻进主界面，网络探活放到后面。
+    if (openLocalStore && database == null) {
+      try {
+        database = await LocalDatabase.open();
+      } catch (error) {
+        debugPrint('打开本地库失败：$error');
+      }
+    }
+
     if (session == null) {
       booting = false;
       notifyListeners();
       return;
     }
     _ensureApi();
-    await _probe(allowRecovery: true, showOffline: true);
+    // 不等网络：先让 UI 用本地库进主界面。
     booting = false;
     notifyListeners();
+    _startSync();
+    await _probe(allowRecovery: true, showOffline: true);
   }
 
   String get _clientLabel =>
@@ -233,6 +261,59 @@ class AppState extends ChangeNotifier {
       client: clientFactory?.call(),
       onUnauthorized: handleUnauthorized,
     );
+  }
+
+  /// 建 / 重建同步器。数据库没准备好时什么都不做（老路径：纯在线只读）。
+  void _startSync() {
+    final local = database;
+    if (local == null || session == null) return;
+    sync?.dispose();
+    final engine = SyncEngine(
+      db: local,
+      api: () => api,
+      onUnauthorized: handleUnauthorized,
+      onDataChanged: () {
+        dataVersion++;
+        notifyListeners();
+      },
+      serverId: () => session?.serverId,
+    );
+    engine.addListener(notifyListeners);
+    sync = engine;
+    engine.start();
+  }
+
+  /// 页面本地写入后调用：让所有监听者重查本地库。
+  void notifyLocalChange() {
+    dataVersion++;
+    notifyListeners();
+  }
+
+  /// 页面下拉刷新 / 状态条点击：立刻同步（失败只更新状态，不弹框）。
+  Future<void> syncNow({bool full = false}) async {
+    final engine = sync;
+    if (engine == null) {
+      await checkConnection();
+      return;
+    }
+    await (full ? engine.fullSync() : engine.syncNow());
+  }
+
+  /// 打开格位时顺手缓存服务端的 base.hlc，离线编辑才有前置条件。
+  Future<void> refreshSlotBase(String boxUid, int row, int col) async {
+    await sync?.refreshSlotBase(boxUid, row, col);
+  }
+
+  Future<void> resolveConflictMine(OutboxEntry entry) async {
+    final engine = sync;
+    if (engine == null) throw SyncException('同步器还没准备好。');
+    await engine.resolveMine(entry);
+  }
+
+  Future<void> resolveConflictTheirs(OutboxEntry entry) async {
+    final engine = sync;
+    if (engine == null) throw SyncException('同步器还没准备好。');
+    await engine.resolveTheirs(entry);
   }
 
   /// `POST /api/pair` 的 `platform`（≤ 64 字符，`<系统> <版本>`）
@@ -295,6 +376,11 @@ class AppState extends ChangeNotifier {
     discovered = const [];
     recoveredOrigin = null;
     _ensureApi();
+    if (database != null) {
+      // 换了一台电脑（或重新配对）：本地旧状态与发件箱都不能带进新会话。
+      await database!.resetForNewServer();
+    }
+    _startSync();
     // 从离线页 / 设置页推进来的配对页还在栈上：配对成功就回到根部（主界面）。
     navigatorKey.currentState?.popUntil((route) => route.isFirst);
     notifyListeners();
@@ -321,6 +407,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _clearLocal() async {
     _resetLocal();
+    await database?.clearOutbox();
     await _store.clear();
   }
 
@@ -328,6 +415,9 @@ class AppState extends ChangeNotifier {
   /// 「已经没有会话了」，否则 401 之后还会拿着废 token 去 mDNS 里找电脑。
   void _resetLocal() {
     session = null;
+    sync?.stop();
+    sync?.dispose();
+    sync = null;
     api?.close();
     api = null;
     serverInfo = null;
@@ -350,8 +440,9 @@ class AppState extends ChangeNotifier {
     if (session == null) return;
     notice = '这台设备已与电脑断开，可能已在电脑上被吊销。请重新配对。';
     _resetLocal();
-    // 删存储不用等：状态已经清掉了，UI 也已经回配对页。
+    // 401 后发件箱里的改动已无权限提交（契约 §2.6），清掉；只读缓存保留。
     _forgetStored();
+    database?.clearOutbox();
   }
 
   Future<void> _forgetStored() async {
@@ -368,6 +459,7 @@ class AppState extends ChangeNotifier {
     if (session == null) return;
     _ensureApi();
     await _probe(allowRecovery: false, showOffline: false);
+    if (conn == ConnState.online) await sync?.onResume();
   }
 
   /// 离线页 / 启动时的「重试」：先用记下的地址试，不行再 mDNS 找一轮。
@@ -377,6 +469,7 @@ class AppState extends ChangeNotifier {
     offlineReason = null;
     _ensureApi();
     await _probe(allowRecovery: true, showOffline: true);
+    if (conn == ConnState.online) await sync?.onResume();
   }
 
   /// 配对页「测试连接」：不碰会话，只对某个地址问一次 `/api/health`。
@@ -542,6 +635,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    sync?.dispose();
     api?.close();
     super.dispose();
   }
