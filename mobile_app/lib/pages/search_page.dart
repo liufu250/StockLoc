@@ -2,14 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../api.dart';
+import '../data/sync_engine.dart';
 import '../models.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'slot_page.dart';
 
-/// 首页搜索：`GET /api/inventory/search`（契约 §3.3）。
+/// 首页搜索：只查本地库（契约 §3.3 的 q 语义在 `LocalDatabase.search` 里复刻）。
+/// 下拉刷新才去电脑拉增量。
 class SearchPage extends StatefulWidget {
   const SearchPage({super.key});
 
@@ -25,12 +26,12 @@ class _SearchPageState extends State<SearchPage> {
   bool _loading = true;
   bool _loadingMore = false;
   String? _error;
-  String? _cursor;
   bool _hasMore = false;
   int _total = 0;
 
   AppState? _app;
   bool _started = false;
+  int _seenVersion = -1;
 
   @override
   void didChangeDependencies() {
@@ -38,11 +39,20 @@ class _SearchPageState extends State<SearchPage> {
     if (_started) return;
     _started = true;
     _app = AppScope.read(context);
+    _app!.addListener(_onAppChanged);
+    _load();
+  }
+
+  void _onAppChanged() {
+    final version = _app!.dataVersion;
+    if (version == _seenVersion) return;
+    _seenVersion = version;
     _load();
   }
 
   @override
   void dispose() {
+    _app?.removeListener(_onAppChanged);
     _debounce?.cancel();
     _ctrl.dispose();
     super.dispose();
@@ -54,9 +64,15 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> _load({bool more = false}) async {
-    final api = _app?.api;
-    if (api == null) return;
-    if (more && (_cursor == null || !_hasMore || _loadingMore)) return;
+    final db = _app?.database;
+    if (db == null) {
+      setState(() {
+        _loading = false;
+        _error = '本地数据还没准备好。';
+      });
+      return;
+    }
+    if (more && (!_hasMore || _loadingMore)) return;
     setState(() {
       if (more) {
         _loadingMore = true;
@@ -66,14 +82,14 @@ class _SearchPageState extends State<SearchPage> {
       _error = null;
     });
     try {
-      final result = await api.search(
-        q: _ctrl.text.trim(),
-        cursor: more ? _cursor : null,
+      final result = await db.search(
+        _ctrl.text.trim(),
+        limit: 50,
+        offset: more ? _items.length : 0,
       );
       if (!mounted) return;
       setState(() {
         if (more) {
-          // 偏移游标翻页期间数据可能变化，按 (box_uid,row,col) 去重（契约 §1.6）
           final seen = {
             for (final item in _items) '${item.boxUid}/${item.row}/${item.col}',
           };
@@ -86,20 +102,24 @@ class _SearchPageState extends State<SearchPage> {
         } else {
           _items = result.items;
         }
-        _cursor = result.cursor;
         _hasMore = result.hasMore;
         _total = result.totalEstimate;
         _loading = false;
         _loadingMore = false;
       });
-    } on ApiException catch (e) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _loadingMore = false;
-        _error = friendlyError(e);
+        _error = '读本地库失败：$error';
       });
     }
+  }
+
+  Future<void> _refresh() async {
+    await _app!.syncNow();
+    await _load();
   }
 
   void _openSlot(SearchItem item) {
@@ -163,12 +183,11 @@ class _SearchPageState extends State<SearchPage> {
                 )
               : null,
         ),
-        if (_error != null)
-          ErrorBar(message: _error!, onRetry: () => _load()),
+        if (_error != null) ErrorBar(message: _error!, onRetry: _load),
         Expanded(
           child: RefreshIndicator(
             color: AppColors.accent,
-            onRefresh: _load,
+            onRefresh: _refresh,
             child: _items.isEmpty
                 ? ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
@@ -190,9 +209,8 @@ class _SearchPageState extends State<SearchPage> {
                           padding: const EdgeInsets.symmetric(vertical: 8),
                           child: Center(
                             child: TextButton(
-                              onPressed: _loadingMore
-                                  ? null
-                                  : () => _load(more: true),
+                              onPressed:
+                                  _loadingMore ? null : () => _load(more: true),
                               child: Text(
                                 _loadingMore
                                     ? '加载中…'
@@ -206,6 +224,7 @@ class _SearchPageState extends State<SearchPage> {
                       final item = _items[index];
                       return _SearchTile(
                         item: item,
+                        offline: _app!.sync?.phase != SyncPhase.online,
                         onTap: () => _openSlot(item),
                       );
                     },
@@ -218,10 +237,15 @@ class _SearchPageState extends State<SearchPage> {
 }
 
 class _SearchTile extends StatelessWidget {
-  const _SearchTile({required this.item, required this.onTap});
+  const _SearchTile({
+    required this.item,
+    required this.onTap,
+    this.offline = false,
+  });
 
   final SearchItem item;
   final VoidCallback onTap;
+  final bool offline;
 
   @override
   Widget build(BuildContext context) {
@@ -277,6 +301,18 @@ class _SearchTile extends StatelessWidget {
                           if (item.voltage.isNotEmpty)
                             TagChip(
                               item.voltage,
+                              color: AppColors.muted,
+                              background: AppColors.lineSoft,
+                            ),
+                          if (item.conflict)
+                            const TagChip(
+                              '冲突',
+                              color: Colors.white,
+                              background: AppColors.warn,
+                            ),
+                          if (offline)
+                            TagChip(
+                              '本地',
                               color: AppColors.muted,
                               background: AppColors.lineSoft,
                             ),

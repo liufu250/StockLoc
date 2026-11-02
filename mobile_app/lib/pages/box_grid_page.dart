@@ -2,15 +2,15 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../api.dart';
 import '../models.dart';
+import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'slot_page.dart';
 
-/// 库位图：`GET /api/boxes/{uid}/grid`（契约 §3.6）。
+/// 库位图：读本地库（空格位按 rows×cols 现补）。下拉刷新拉增量。
 ///
-/// 格子里的 `label` 一律用服务端给的（分区盒子的「区-序号」不许客户端重算）。
+/// 格子里的 `label` 有料时用服务端下发并存库的值，空格位用同一套公式补。
 class BoxGridPage extends StatefulWidget {
   const BoxGridPage({super.key, required this.box});
 
@@ -22,55 +22,89 @@ class BoxGridPage extends StatefulWidget {
 
 class _BoxGridPageState extends State<BoxGridPage> {
   BoxGrid? _grid;
+  BoxSummary? _box;
   bool _loading = true;
   String? _error;
 
+  late final AppState _app;
+  bool _started = false;
+  int _seenVersion = -1;
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    _app = AppScope.read(context);
+    _app.addListener(_onAppChanged);
     _load();
   }
 
+  void _onAppChanged() {
+    if (_app.dataVersion == _seenVersion) return;
+    _seenVersion = _app.dataVersion;
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _app.removeListener(_onAppChanged);
+    super.dispose();
+  }
+
   Future<void> _load() async {
-    final api = AppScope.read(context).api;
-    if (api == null) return;
+    final db = _app.database;
+    if (db == null) {
+      setState(() {
+        _loading = false;
+        _error = '本地数据还没准备好。';
+      });
+      return;
+    }
     setState(() {
       _loading = _grid == null;
       _error = null;
     });
     try {
-      final grid = await api.grid(widget.box.uid);
+      final grid = await db.boxGrid(widget.box.uid);
+      final box = await db.box(widget.box.uid);
       if (!mounted) return;
       setState(() {
         _grid = grid;
+        _box = box;
         _loading = false;
       });
-    } on ApiException catch (e) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = friendlyError(e);
+        _error = '读本地库失败：$error';
       });
     }
   }
 
+  Future<void> _refresh() async {
+    await _app.syncNow();
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final box = widget.box;
+    final box = _box ?? widget.box;
     return Scaffold(
       appBar: AppBar(
         title: Text(box.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
           IconButton(
             tooltip: '刷新',
-            onPressed: _load,
+            onPressed: _refresh,
             icon: const Icon(Icons.refresh_rounded, size: 20),
           ),
         ],
       ),
       body: RefreshIndicator(
         color: AppColors.accent,
-        onRefresh: _load,
+        onRefresh: _refresh,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(14, 4, 14, 20),
@@ -134,7 +168,8 @@ class _BoxGridPageState extends State<BoxGridPage> {
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 4),
                 child: Text(
-                  '点格位看详情 · 蓝边格表示有料 · 竖线为盒子的物理分区',
+                  '点格位看详情/修改 · 蓝边格表示有料 · '
+                  '橙色点表示这一格有同步冲突 · 竖线为盒子的物理分区',
                   style: TextStyle(fontSize: 11.5, color: AppColors.placeholder),
                 ),
               ),
@@ -149,10 +184,10 @@ class _BoxGridPageState extends State<BoxGridPage> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => SlotPage(
-          boxUid: widget.box.uid,
+          boxUid: (widget.box.uid),
           row: cell.row,
           col: cell.col,
-          boxName: widget.box.name,
+          boxName: (_box ?? widget.box).name,
           label: cell.label,
         ),
       ),
@@ -279,48 +314,67 @@ class _CellTile extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(5),
             border: Border.all(
-              color: has ? AppColors.accentLine : AppColors.line,
-              width: has ? 1.2 : 1,
+              color: item?.conflict == true
+                  ? AppColors.warn
+                  : (has ? AppColors.accentLine : AppColors.line),
+              width: has || item?.conflict == true ? 1.2 : 1,
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.center,
+          child: Stack(
             children: [
-              Text(
-                item?.label ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.clip,
-                style: const TextStyle(
-                  fontSize: 8,
-                  height: 1.1,
-                  color: AppColors.placeholder,
-                ),
-              ),
-              Expanded(
-                child: Center(
-                  child: Text(
-                    has ? item!.pn : '',
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Text(
+                    item?.label ?? '',
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.clip,
                     style: const TextStyle(
-                      fontSize: 9.5,
-                      height: 1.15,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.text,
+                      fontSize: 8,
+                      height: 1.1,
+                      color: AppColors.placeholder,
+                    ),
+                  ),
+                  Expanded(
+                    child: Center(
+                      child: Text(
+                        has ? item!.pn : '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          height: 1.15,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.text,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Text(
+                    has ? formatQty(item!.qty) : '',
+                    maxLines: 1,
+                    style: const TextStyle(
+                      fontSize: 8,
+                      height: 1.1,
+                      color: AppColors.muted,
+                    ),
+                  ),
+                ],
+              ),
+              if (item?.conflict == true)
+                Positioned(
+                  right: 1,
+                  top: 1,
+                  child: Container(
+                    width: 5,
+                    height: 5,
+                    decoration: const BoxDecoration(
+                      color: AppColors.warn,
+                      shape: BoxShape.circle,
                     ),
                   ),
                 ),
-              ),
-              Text(
-                has ? formatQty(item!.qty) : '',
-                maxLines: 1,
-                style: const TextStyle(
-                  fontSize: 8,
-                  height: 1.1,
-                  color: AppColors.muted,
-                ),
-              ),
             ],
           ),
         ),

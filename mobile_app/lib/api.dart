@@ -212,6 +212,56 @@ class ApiClient {
     return _decode(response);
   }
 
+  Future<Map<String, dynamic>> patchJson(
+    String path,
+    Map<String, Object?> body, {
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final http.Response response;
+    try {
+      response = await _client
+          .patch(
+            _uri(path),
+            headers: {
+              ..._headers(write: true),
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(timeout);
+    } on TimeoutException {
+      throw ApiException.network('连接电脑超时');
+    } catch (_) {
+      throw ApiException.network('连不上电脑');
+    }
+    return _decode(response);
+  }
+
+  Future<Map<String, dynamic>> deleteJson(
+    String path,
+    Map<String, Object?> body, {
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final http.Response response;
+    try {
+      response = await _client
+          .delete(
+            _uri(path),
+            headers: {
+              ..._headers(write: true),
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(timeout);
+    } on TimeoutException {
+      throw ApiException.network('连接电脑超时');
+    } catch (_) {
+      throw ApiException.network('连不上电脑');
+    }
+    return _decode(response);
+  }
+
   // ---------------- 接口（路径严格照契约附录 B） ----------------
 
   Future<HealthInfo> health() async => HealthInfo.fromJson(
@@ -296,4 +346,73 @@ class ApiClient {
       SlotDetail.fromJson(
         await getJson('/api/slots/$boxUid/$row/$col'),
       );
+
+  /// 原样的格位详情 JSON（同步层要用其中的 `base.hlc`，不走展示模型）。
+  Future<Map<String, dynamic>> slotJson(String boxUid, int row, int col) =>
+      getJson('/api/slots/$boxUid/$row/$col');
+
+  // ---------------- 同步（契约 §4） ----------------
+
+  /// `GET /api/meta`（T）→ 鉴权探活，同时顺手拿服务端游标与能力开关。
+  Future<Map<String, dynamic>> meta() async => getJson('/api/meta');
+
+  /// `GET /api/snapshot`（T）→ 全量状态。服务端可能 gzip，`http` 会自动解。
+  Future<Map<String, dynamic>> snapshot() async => getJson(
+        '/api/snapshot',
+        timeout: const Duration(seconds: 30),
+      );
+
+  /// `GET /api/changes?since=<hlc>`（T）→ 增量。游标原样回传，不解析。
+  Future<Map<String, dynamic>> changes({
+    required String since,
+    int limit = 500,
+  }) async =>
+      getJson('/api/changes', query: {
+        'since': since,
+        'limit': '$limit',
+      });
+
+  // ---------------- 写入（契约 §6） ----------------
+
+  /// `PATCH /api/slots/{box_uid}/{row}/{col}`（T+W）
+  Future<Map<String, dynamic>> patchSlot(
+    String boxUid,
+    int row,
+    int col,
+    Map<String, Object?> payload,
+  ) async =>
+      patchJson('/api/slots/$boxUid/$row/$col', payload);
+
+  /// `DELETE /api/slots/{box_uid}/{row}/{col}`（T+W）
+  Future<Map<String, dynamic>> deleteSlot(
+    String boxUid,
+    int row,
+    int col,
+    Map<String, Object?> payload,
+  ) async =>
+      deleteJson('/api/slots/$boxUid/$row/$col', payload);
+
+  /// `POST /api/pending`（T+W）
+  Future<Map<String, dynamic>> addPending(Map<String, Object?> payload) async =>
+      postJson('/api/pending', payload);
+
+  /// `PATCH /api/pending/{pn}`（T+W）
+  Future<Map<String, dynamic>> patchPending(
+    String pn,
+    Map<String, Object?> payload,
+  ) async =>
+      patchJson('/api/pending/${Uri.encodeComponent(pn)}', payload);
+
+  /// `DELETE /api/pending/{pn}`（T+W）
+  Future<Map<String, dynamic>> deletePending(
+    String pn,
+    Map<String, Object?> payload,
+  ) async =>
+      deleteJson('/api/pending/${Uri.encodeComponent(pn)}', payload);
+
+  /// `POST /api/stock-in/commit`（T+W）
+  Future<Map<String, dynamic>> stockInCommit(
+    Map<String, Object?> payload,
+  ) async =>
+      postJson('/api/stock-in/commit', payload);
 }

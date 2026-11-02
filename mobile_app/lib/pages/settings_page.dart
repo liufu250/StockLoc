@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api.dart';
+import '../data/sync_engine.dart';
 import '../install.dart';
 import '../models.dart';
 import '../session.dart';
@@ -27,6 +28,10 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver {
   bool _unpairing = false;
+  bool _statsStarted = false;
+  Map<String, int>? _stats;
+  AppState? _app;
+  int _seenVersion = -1;
 
   /// OTA：检查/下载/安装的临时状态都留在这个页面上，离开再回来也不丢。
   bool _checking = false;
@@ -54,8 +59,36 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
 
   @override
   void dispose() {
+    _app?.removeListener(_onAppChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_statsStarted) return;
+    _statsStarted = true;
+    _app = AppScope.read(context);
+    _app!.addListener(_onAppChanged);
+    _refreshStats();
+  }
+
+  void _onAppChanged() {
+    if (_app!.dataVersion == _seenVersion) return;
+    _seenVersion = _app!.dataVersion;
+    _refreshStats();
+  }
+
+  Future<void> _refreshStats() async {
+    final db = AppScope.read(context).database;
+    if (db == null) return;
+    try {
+      final stats = await db.stats();
+      if (mounted) setState(() => _stats = stats);
+    } catch (_) {
+      // 统计失败不影响设置页其它功能
+    }
   }
 
   /// App 启动时先看本地有没有下好的包：有就直接显示「安装更新」，不再下载。
@@ -448,6 +481,125 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     return _checkUpdate;
   }
 
+  Future<void> _confirmFullSync(AppState app) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('重新同步全部数据？', style: TextStyle(fontSize: 16)),
+        content: const Text(
+          '会从电脑重新拉一份全量库存覆盖本机缓存；'
+          '本机还没同步的修改（发件箱）会保留，并在之后按顺序重发。',
+          style: TextStyle(fontSize: 13.5, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('重新同步'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await app.syncNow(full: true);
+    await _refreshStats();
+  }
+
+  Widget _syncCard(AppState app) {
+    final sync = app.sync;
+    final (text, color) = switch (sync?.phase) {
+      SyncPhase.syncing => ('正在同步…', AppColors.accent),
+      SyncPhase.online => ('在线，已和电脑同步', AppColors.ok),
+      SyncPhase.offline => ('离线，数据在本机可用', AppColors.warn),
+      _ => ('等待第一次同步', AppColors.muted),
+    };
+    final stats = _stats;
+    return SectionCard(
+      title: '本地数据与同步',
+      trailing: sync == null
+          ? null
+          : Text(
+              sync.pendingCount > 0
+                  ? '${sync.pendingCount} 条待同步'
+                  : (sync.conflictCount > 0
+                      ? '${sync.conflictCount} 条冲突'
+                      : '已同步'),
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: sync.conflictCount > 0 ? AppColors.warn : AppColors.muted,
+              ),
+            ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            text,
+            style: TextStyle(
+                fontSize: 13, fontWeight: FontWeight.w600, color: color),
+          ),
+          const SizedBox(height: 4),
+          KvRow(
+            label: '最后同步',
+            value: sync?.lastSyncAt == null ? '' : _time(sync!.lastSyncAt),
+          ),
+          KvRow(label: '待同步', value: '${sync?.pendingCount ?? 0} 条'),
+          KvRow(label: '冲突', value: '${sync?.conflictCount ?? 0} 条'),
+          if (stats != null) ...[
+            KvRow(
+              label: '本机库存',
+              value: '${stats['boxes']} 个盒子 · ${stats['slots']} 个有料格位',
+            ),
+            KvRow(
+              label: '料号 / 待入库',
+              value: '${stats['parts']} / ${stats['pending']}',
+            ),
+          ],
+          if (sync?.lastError != null && sync!.lastError!.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              sync.lastError!,
+              style: const TextStyle(
+                  fontSize: 12, height: 1.5, color: AppColors.warn),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: sync == null || sync.busy
+                    ? null
+                    : () async {
+                        await app.syncNow();
+                        await _refreshStats();
+                      },
+                icon: const Icon(Icons.sync_rounded, size: 18),
+                label: Text(sync?.busy == true ? '同步中…' : '立即同步'),
+              ),
+              OutlinedButton(
+                onPressed: sync == null || sync.busy
+                    ? null
+                    : () => _confirmFullSync(app),
+                child: const Text('重新同步全部'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '电脑不在线也能查、能改；改动用发件箱存在本机，连上电脑后自动按顺序同步。',
+            style: TextStyle(
+                fontSize: 11.5, height: 1.45, color: AppColors.placeholder),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
@@ -637,8 +789,9 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
               const Padding(
                 padding: EdgeInsets.only(top: 6),
                 child: Text(
-                  '本期为只读查询版：搜索、盒子、库位图、格位详情。'
-                  '修改数量/备注、拍照识图、焊接扣减都在后续版本。',
+                  '搜索、盒子、库位图、格位详情、待入库都可以离线查看；'
+                  '改数量/备注/料号、清空格位、待入库增删改会先存本机，'
+                  '回网后自动同步到电脑。',
                   style: TextStyle(
                       fontSize: 12, height: 1.5, color: AppColors.muted),
                 ),
@@ -646,6 +799,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
             ],
           ),
         ),
+        const SizedBox(height: 10),
+        _syncCard(app),
         const SizedBox(height: 14),
         OutlinedButton(
           onPressed: _unpairing ? null : _confirmUnpair,

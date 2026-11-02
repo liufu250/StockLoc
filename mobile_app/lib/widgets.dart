@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'data/sync_engine.dart';
 import 'discovery.dart';
 import 'session.dart';
 import 'theme.dart';
@@ -151,6 +152,99 @@ class ConnBadge extends StatelessWidget {
   }
 }
 
+/// 顶部同步状态：`在线 / 离线 / 同步中` + 最后同步时间 + 待同步条数。
+///
+/// 失败不弹框，只在这里说人话；点一下立刻重试。
+class SyncBadge extends StatelessWidget {
+  const SyncBadge({
+    super.key,
+    required this.phase,
+    required this.conn,
+    this.lastSyncAt,
+    this.pending = 0,
+    this.conflicts = 0,
+    this.onTap,
+  });
+
+  final SyncPhase phase;
+  final ConnState conn;
+  final DateTime? lastSyncAt;
+  final int pending;
+  final int conflicts;
+  final VoidCallback? onTap;
+
+  static String _time(DateTime? time) {
+    if (time == null) return '';
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(time.hour)}:${two(time.minute)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (color, label) = switch (phase) {
+      SyncPhase.syncing => (AppColors.accent, '同步中…'),
+      _ when conflicts > 0 => (AppColors.warn, '冲突 $conflicts 条'),
+      SyncPhase.online => (
+          AppColors.ok,
+          lastSyncAt == null
+              ? '在线 · 还没同步过'
+              : '在线 · 已同步 ${_time(lastSyncAt)}',
+        ),
+      SyncPhase.offline => (
+          AppColors.muted,
+          lastSyncAt == null
+              ? '离线 · 还没有本地数据'
+              : '离线 · 数据截至 ${_time(lastSyncAt)}',
+        ),
+      SyncPhase.idle => (
+          conn == ConnState.online ? AppColors.ok : AppColors.placeholder,
+          conn == ConnState.online ? '在线' : '等待同步',
+        ),
+    };
+    final suffix = pending > 0 ? ' · $pending 条待同步' : '';
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (phase == SyncPhase.syncing)
+              const SizedBox(
+                width: 9,
+                height: 9,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.5,
+                  color: AppColors.accent,
+                ),
+              )
+            else
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                '$label$suffix',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: color,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// 一行「名称 — 值」，值可选中复制。
 class KvRow extends StatelessWidget {
   const KvRow({
@@ -297,7 +391,7 @@ class TagChip extends StatelessWidget {
 
 /// 页头：图标 + App 名 + 一句副标题（配对页 / 离线页共用）。
 class BrandHeader extends StatelessWidget {
-  const BrandHeader({super.key, this.subtitle = '手机端 · 只读查询'});
+  const BrandHeader({super.key, this.subtitle = '手机端 · 可离线查询与修改'});
 
   final String subtitle;
 

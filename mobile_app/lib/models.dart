@@ -18,6 +18,21 @@ double? _d(Object? v) => v is num ? v.toDouble() : double.tryParse(_s(v));
 
 bool _b(Object? v) => v == true;
 
+/// 格位编号：与服务端 `store.cell_label` 同一套规则。
+///
+/// 契约 §7.7 要求「永远用服务端给的 label」。本地库在离线时必须能给空格位
+/// 显示编号（快照只下发有料的格位），所以这里复刻一份；这份实现只用于
+/// **本地补空格位**，有料格位的 label 仍然来自服务端并原样存库。
+String cellLabel(int row, int col, int cols, int blocks) {
+  if (blocks > 1 && cols % blocks == 0) {
+    final width = cols ~/ blocks;
+    final block = col ~/ width;
+    final offset = col % width;
+    return '${block + 1}-${row * width + offset + 1}';
+  }
+  return '${row * cols + col + 1}';
+}
+
 /// 数量的显示规则（契约 §7.7）：`null` → `—`；整数去掉 `.0`；小数最多 3 位。
 /// **未知数量绝不显示 0。**
 String formatQty(double? qty) {
@@ -136,6 +151,7 @@ class SearchItem {
     required this.col,
     required this.label,
     required this.cellNumber,
+    this.conflict = false,
   });
 
   final String pn;
@@ -154,6 +170,9 @@ class SearchItem {
   final String label;
   final int cellNumber;
 
+  /// 本地库里的这一行有「同步冲突」（服务端拒绝覆盖），列表/库位图上要标出来。
+  final bool conflict;
+
   factory SearchItem.fromJson(Map<String, dynamic> json) => SearchItem(
         pn: _s(json['pn']),
         name: _s(json['name']),
@@ -170,6 +189,7 @@ class SearchItem {
         col: _i(json['col']),
         label: _s(json['label']),
         cellNumber: _i(json['cell_number']),
+        conflict: _b(json['conflict']),
       );
 }
 
@@ -275,6 +295,7 @@ class GridCell {
     required this.qty,
     required this.unit,
     required this.note,
+    this.conflict = false,
   });
 
   final int row;
@@ -286,6 +307,7 @@ class GridCell {
   final double? qty;
   final String unit;
   final String note;
+  final bool conflict;
 
   factory GridCell.fromJson(Map<String, dynamic> json) => GridCell(
         row: _i(json['row']),
@@ -297,6 +319,7 @@ class GridCell {
         qty: _d(json['qty']),
         unit: _s(json['unit']),
         note: _s(json['note']),
+        conflict: _b(json['conflict']),
       );
 }
 
@@ -435,6 +458,7 @@ class PendingItem {
     required this.qty,
     required this.voltage,
     required this.lcsc,
+    this.conflict = false,
   });
 
   final String pn;
@@ -444,6 +468,7 @@ class PendingItem {
   final double? qty;
   final String voltage;
   final String lcsc;
+  final bool conflict;
 
   factory PendingItem.fromJson(Map<String, dynamic> json) => PendingItem(
         pn: _s(json['pn']),
@@ -453,6 +478,7 @@ class PendingItem {
         qty: _d(json['qty']),
         voltage: _s(json['voltage']),
         lcsc: _s(json['lcsc']),
+        conflict: _b(json['conflict']),
       );
 }
 
@@ -470,6 +496,8 @@ class SlotDetail {
     required this.samePn,
     required this.samePnTruncated,
     required this.pending,
+    this.conflict = false,
+    this.baseHlc = const {},
   });
 
   final String boxUid;
@@ -489,6 +517,13 @@ class SlotDetail {
   final bool samePnTruncated;
   final List<PendingItem> pending;
 
+  /// 本地这一行被服务端 409 拒绝过（还没选「用我的 / 用对方的」）。
+  final bool conflict;
+
+  /// 逐字段的写入前置 HLC（契约 §3.9 的 `base.hlc`）。
+  /// 离线编辑时原样带回；没有缓存过就是空 map（服务端会按 412/409 处理）。
+  final Map<String, String?> baseHlc;
+
   bool get isEmpty => cell == null || cell!.pn.isEmpty;
 
   /// 与本格料号相关的待入库项（同料号、或其 `base_pn` 相同）。
@@ -507,6 +542,8 @@ class SlotDetail {
   factory SlotDetail.fromJson(Map<String, dynamic> json) {
     final cell = json['cell'];
     final part = json['part'];
+    final base = json['base'];
+    final hlc = base is Map ? base['hlc'] : null;
     return SlotDetail(
       boxUid: _s(json['box_uid']),
       row: _i(json['row']),
@@ -520,6 +557,11 @@ class SlotDetail {
       samePn: _maps(json['same_pn']).map(SameLocation.fromJson).toList(),
       samePnTruncated: _b(json['same_pn_truncated']),
       pending: _maps(json['pending']).map(PendingItem.fromJson).toList(),
+      conflict: _b(json['conflict']),
+      baseHlc: hlc is Map
+          ? hlc.map((key, value) =>
+              MapEntry(key.toString(), value?.toString()))
+          : const {},
     );
   }
 }
@@ -534,6 +576,21 @@ String formatBytes(int bytes) {
   if (bytes >= mb) return '${(bytes / mb).toStringAsFixed(1)} MB';
   if (bytes >= kb) return '${(bytes / kb).toStringAsFixed(0)} KB';
   return '$bytes B';
+}
+
+/// `GET /api/bom/rows` 的一行（BOM 原始行）。
+class BomRow {
+  BomRow({required this.parent, required this.child, required this.qty});
+
+  final String parent;
+  final String child;
+  final double qty;
+
+  factory BomRow.fromJson(Map<String, dynamic> json) => BomRow(
+        parent: _s(json['parent']),
+        child: _s(json['child']),
+        qty: _d(json['qty']) ?? 0,
+      );
 }
 
 /// `GET /api/app/latest`（带 token）：电脑上发布的最新 Android 包。
