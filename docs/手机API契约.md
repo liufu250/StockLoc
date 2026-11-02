@@ -590,6 +590,59 @@ BOM 原始行（`bom` 表）。字段与桌面一致。
 - 排序：`bom.pending_sort_key(display_pn)`（与桌面一致：按料号自然序，不是字母序）。
 - 本期**手机不改待入库**（增删改都在 PC）。见 §10。
 
+### 3.12 `GET /api/weld/exports`（T）
+
+焊接页导出的立创「交互式 BOM」HTML 列表。目录固定为 `<数据目录>/exports`，与桌面
+`ui/online_page.py` 的 `OnlinePage.export_dir` 是同一处（WebView2 下载落地的目录），
+不要另配路径。
+
+```json
+{"api": 1, "count": 1,
+ "items": [
+   {"name": "InteractiveBOM_PCB1_2026-10-30.html",
+    "size": 19153993,
+    "mtime": "2026-10-30T02:02:20Z",
+    "board": "PCB1",
+    "url": "/api/weld/exports/InteractiveBOM_PCB1_2026-10-30.html"}
+ ],
+ "exports": [ ... 与 items 内容相同 ... ]}
+```
+
+- 只列 `*.html`（后缀大小写不敏感），目录里的其它文件、同名目录都不出现。
+- `name`：文件名（不含路径）。
+- `size`：整份文件的字节数。
+- `mtime`：文件修改时间，ISO8601 UTC、秒精度、`Z` 结尾（§1.4 的墙上时间格式）。
+  例：资源管理器里显示 10:02:20（+08:00）的文件，这里下发 `02:02:20Z`。
+- `board`：从文件名解析 `InteractiveBOM_<板名>_<YYYY-MM-DD>.html` 的板名；板名自己可以带下划线
+  （`InteractiveBOM_PCB6_3_2026-10-28.html` → `PCB6_3`）；解析不出就是空串。
+- `url`：**相对路径**。客户端必须拼上自己连的 origin（`scheme://host:port`）才能下载；
+  不做绝对地址，是因为同一台电脑可能同时有 IP 与 mDNS 两个名字。
+- `exports`：1.1.2 安卓客户端读的旧键（只用 `name`/`size`），与 `items` 内容相同；
+  新实现以 `items` 为准。两键并存只是为了避免旧包失效。
+- 排序：`mtime` 倒序；同一秒写入的按 `name` 倒序（顺序稳定）。
+- `exports/` 不存在或读不了 → **200 + 空列表**（`items: []`, `count: 0`），不是错误；
+  手机端据此显示「电脑上还没有导出」。
+
+错误：无 / 错 / 已吊销 token → `401 unauthorized`（§2.6）。
+
+### 3.13 `GET /api/weld/exports/{name}`（T）
+
+原样返回导出文件的字节。手机拿到 §3.12 的 `url` 拼上 origin 直接 GET 即可。
+
+- `name` 只接受 `^[A-Za-z0-9._-]+\.html$`（后缀大小写不敏感），且 `resolve()` 后必须仍在
+  `exports/` 里。含 `/`、`\`、`..`、控制字符、没有 `.html` 后缀、指向目录外的符号链接
+  一律 **404 not_found**，不区分「名字不合法」和「文件不存在」（别给探测留信息）。
+- 成功：`200`，`Content-Type: text/html; charset=utf-8`，带 `Content-Length`、
+  `Content-Disposition: attachment; filename="<name>"`、`Accept-Ranges: bytes`。
+  19MB 的文件按 256KiB 分块流式发送，服务端不整份读进内存。
+- `Range`（单段）：
+  - `bytes=0-1023` → `206`，`Content-Range: bytes 0-1023/<size>`，`Content-Length: 1024`；
+  - `bytes=100-` → 从 100 到文件末尾；`bytes=-1024` → 最后 1024 字节；
+  - `end` 超过文件末尾 → 夹到最后一个字节；
+  - `start >= size`、`end < start`、`bytes=-0` → `416`，`Content-Range: bytes */<size>`，无正文。
+  - 多段 `bytes=0-1,5-6`、非 `bytes` 单位、语法解析不了 → 忽略该头，整份 `200`（RFC 7233 允许）。
+- 手机弱网中断后用同一个 `Range` 续传即可；文件被删/改名 → 404，重新拉 §3.12 列表。
+
 ---
 
 ## 4. 增量与离线
@@ -1488,6 +1541,8 @@ W = {**H, "X-StockLoc-Write": "1"}
 | A49 | job 过期 | `410 job_gone` |
 | A50 | 关服务 | 端口释放；无残留 `serve_forever` 线程 |
 | A51 | 重放一致性 | 手机写入后 `replay.apply_ops` 到空库 == 实库（复用 `tests/test_ops.py` 的 `assert_same`） |
+| A52 | `GET /api/weld/exports` | 只列 `exports/` 下的 `*.html`（大小写不敏感），按 `mtime` 倒序；`board` 由文件名解析；目录不存在 → `items: []`、`count: 0` |
+| A53 | 下载导出 + `Range` | 200 字节与源文件一致（sha256 相同）；`Range: bytes=0-1023` → 206 + `Content-Range`；越界 → 416；`../`、`%2e%2e/`、`a/b.html`、无扩展名 → 404；无 token → 401 |
 
 A51 是**最重要的机械门禁**：它证明「手机写入产生的 op」与桌面写入同构。
 
@@ -1620,6 +1675,8 @@ A51 是**最重要的机械门禁**：它证明「手机写入产生的 op」与
 | 30 | POST | `/api/ocr/jobs/{id}/confirm` | T+W+C | 4 |
 | 31 | GET | `/api/app/latest` | T | 5（侧载 OTA） |
 | 32 | GET | `/api/app/download/{version_code}` | T | 5（侧载 OTA） |
+| 33 | GET | `/api/weld/exports` | T | 焊接模块 |
+| 34 | GET | `/api/weld/exports/{name}` | T | 焊接模块 |
 
 （第 1 条同时是 `/api/ping` 的别名。`/api/me` 保留，返回 `/api/meta` 的子集，新客户端
 不再使用；`/api/unpair` 是阶段 1 的规划，本期未实现，吊销 token 走 PC 面板。）
