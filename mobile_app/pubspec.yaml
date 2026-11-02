@@ -2,7 +2,7 @@ name: stockloc_mobile
 description: "库位管家 StockLoc 手机端（可离线查询与修改）"
 publish_to: 'none'
 
-version: 1.1.1+12
+version: 1.1.2+13
 
 environment:
   sdk: ^3.13.7
