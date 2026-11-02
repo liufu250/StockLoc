@@ -15,6 +15,7 @@ import ipaddress
 import json
 import logging
 import re
+import socket
 import socketserver
 import ssl
 import threading
@@ -25,6 +26,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .. import __version__
 from . import API_VERSION, APP_NAME
 from .api_read import ApiError, ReadApi
+from .api_weld import RangeNotSatisfiable, export_path, list_exports, parse_range
 from . import snapshot as snapshot_api
 
 log = logging.getLogger("stockloc.mobile")
@@ -77,6 +79,15 @@ _ROUTES: tuple[tuple[str, re.Pattern[str], bool, str], ...] = (
     ("GET", re.compile(r"^/api/changes$"), True, "changes"),
     ("GET", re.compile(r"^/api/ops$"), True, "ops"),
     ("GET", re.compile(r"^/api/snapshot$"), True, "snapshot"),
+    # 焊接页导出的立创 HTML（契约 §3.12 / §3.13）：只读、只认 *.html，
+    # 名字里出现 /、.. 之类的路径一律匹配不上或由 api_weld.export_path 回 404。
+    ("GET", re.compile(r"^/api/weld/exports$"), True, "weld_exports"),
+    (
+        "GET",
+        re.compile(r"^/api/weld/exports/(?P<name>[^/]+)$"),
+        True,
+        "weld_export",
+    ),
     # OTA：只认整数 version_code，路径里出现别的字符直接不匹配（404），也就没有穿越风险。
     ("GET", re.compile(r"^/api/app/latest$"), True, "app_latest"),
     (
@@ -86,6 +97,26 @@ _ROUTES: tuple[tuple[str, re.Pattern[str], bool, str], ...] = (
         "app_download",
     ),
 )
+
+
+def port_is_free(port: int, host: str = "0.0.0.0") -> bool:
+    """试绑一次端口，判断现在能不能监听。
+
+    不能只看 ``ThreadingHTTPServer`` 自己 bind 是否失败：Windows 上
+    ``allow_reuse_address`` 打开后（SO_REUSEADDR），第二个 socket 也能绑同一个
+    端口，会「抢」走别人的监听。这里用不带 SO_REUSEADDR 的临时 socket 试绑，
+    两端系统都能如实报出占用。
+    """
+    if int(port) <= 0:
+        return True
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind((host, int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
 
 
 class _ThreadingHTTPServer(ThreadingHTTPServer):
@@ -457,6 +488,61 @@ class _Handler(BaseHTTPRequestHandler):
             self.api, with_gzip="gzip" in accept
         )
         self._send(200, body, "application/json; charset=utf-8", headers)
+
+    # ---------------- 焊接导出文件（契约 §3.12 / §3.13） ----------------
+    def _api_weld_exports(self, device, groups, params) -> None:
+        self._json(200, list_exports(self.backend))
+
+    def _api_weld_export(self, device, groups, params) -> None:
+        path = export_path(self.backend, unquote(groups["name"]))
+        # 先打开再发头：文件在这一瞬间被删就还能干净地回 404。
+        try:
+            handle = path.open("rb")
+        except OSError:
+            raise ApiError(404, "not_found", "导出文件不存在") from None
+        with handle:
+            size = handle.seek(0, 2)
+            handle.seek(0)
+            try:
+                span = parse_range(self.headers.get("Range", ""), size)
+            except RangeNotSatisfiable:
+                # 416 不带正文；Content-Range: bytes */size 告诉客户端文件到底多大。
+                self._start_response(
+                    416,
+                    "text/plain; charset=utf-8",
+                    0,
+                    {
+                        "Accept-Ranges": "bytes",
+                        "Content-Range": f"bytes */{size}",
+                    },
+                )
+                return
+
+            headers = {
+                "Accept-Ranges": "bytes",
+                "Content-Disposition": f'attachment; filename="{path.name}"',
+            }
+            if span is None:
+                status, start, length = 200, 0, size
+            else:
+                end = span[1]
+                status = 206
+                start, length = span[0], end - span[0] + 1
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+                handle.seek(start)
+
+            # 19MB 的导出不能整份读进内存：先发头，再按块把文件抄给客户端。
+            self._start_response(status, "text/html; charset=utf-8", length, headers)
+            try:
+                remaining = length
+                while remaining > 0:
+                    chunk = handle.read(min(256 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
 
     # ---------------- 手机 App 的 OTA ----------------
     def _api_app_latest(self, device, groups, params) -> None:

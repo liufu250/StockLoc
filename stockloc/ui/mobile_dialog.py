@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QImage, QIntValidator, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -38,7 +38,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..mobile.app import DEFAULT_PLAIN_PORT, DEFAULT_PORT, MobileApp
+from ..mobile.app import (
+    DEFAULT_PLAIN_PORT,
+    DEFAULT_PORT,
+    PORT_MAX,
+    PORT_MIN,
+    MobileApp,
+    is_drift_port,
+)
 from ..mobile.certs import DEFAULT_HOST, normalize_host
 from ..mobile.ota import read_apk_version
 from ..store import Store
@@ -93,16 +100,22 @@ def _origin(url: str) -> str:
     return f"{parts.scheme.lower()}://{parts.netloc}"
 
 
-def pair_payload(origin: str, code: str) -> str:
-    """扫码载荷：stockloc://pair?host=<urlquote(origin)>&code=<6 位码>&v=1。
+def pair_payload(origin: str, code: str, alt: str = "") -> str:
+    """扫码载荷：stockloc://pair?host=<urlquote(origin)>&alt=<urlquote(alt)>&code=..&v=1。
 
-    origin 或码不合法时返回空串——调用方据此只显示文字，不画一张错的二维码。
+    host 是主地址（现在是局域网 IP，Android 直接连）；alt 是可选的备用地址
+    （域名，iOS 能解析 mDNS）。手机端不认识 alt 就忽略。origin 或码不合法时
+    返回空串——调用方据此只显示文字，不画一张错的二维码。
     """
     clean = _origin(origin)
     text = str(code or "").strip()
     if not clean or not (len(text) == 6 and text.isascii() and text.isdigit()):
         return ""
-    return f"{PAIR_SCHEME}?host={quote(clean, safe='')}&code={text}&v=1"
+    query = f"host={quote(clean, safe='')}"
+    alt_clean = _origin(alt)
+    if alt_clean:
+        query += f"&alt={quote(alt_clean, safe='')}"
+    return f"{PAIR_SCHEME}?{query}&code={text}&v=1"
 
 
 def pair_qr_image(payload: str) -> QImage | None:
@@ -148,15 +161,46 @@ def _saved_tls() -> bool:
         return False
 
 
-def _saved_port(*, tls: bool) -> int:
-    """沿用保存的端口；没保存过时，明文默认 8760、HTTPS 默认 8761。"""
+# 一次性提示（例如旧版漂移端口迁回 8760）：谁先刷新界面谁取走，取走即清空。
+_NOTICES: list[str] = []
+
+
+def take_notices() -> list[str]:
+    """取走待显示的一次性提示；重复调用不会重复提示。"""
+    taken = list(_NOTICES)
+    _NOTICES.clear()
+    return taken
+
+
+def _note(message: str) -> None:
+    if message and message not in _NOTICES:
+        _NOTICES.append(message)
+
+
+def _saved_port(*, tls: bool, settings: QSettings | None = None) -> int:
+    """沿用保存的端口；旧版漂移出来的临时端口启动时迁回 8760。
+
+    「漂移」= 保存值在 8755–8770 之外（旧逻辑一路 +1 会落到 12498 这类值），
+    且用户没有在面板里显式保存过端口（port_explicit）。用户手填的端口一律保留。
+    迁移只写一次配置，并把提示留给状态栏 / 面板显示一次。
+    """
     default = DEFAULT_PORT if tls else DEFAULT_PLAIN_PORT
-    settings = QSettings("stockloc", "mobile")
+    settings = settings or QSettings("stockloc", "mobile")
+    explicit = bool(settings.value("port_explicit", False, type=bool))
     try:
         port = int(settings.value("port", default) or default)
     except (TypeError, ValueError):
-        return default
-    return port if 0 < port < 65536 else default
+        port = default
+    if not 0 < port < 65536:
+        port = default
+    if not explicit and is_drift_port(port):
+        settings.setValue("port", DEFAULT_PLAIN_PORT)
+        settings.setValue("port_explicit", False)
+        _note(
+            f"手机访问端口 {port} 是旧版自动漂移的临时端口，已改回 {DEFAULT_PLAIN_PORT}"
+        )
+        return DEFAULT_PLAIN_PORT
+    return port
 
 
 def mobile_service(store: Store) -> MobileApp:
@@ -187,19 +231,24 @@ def autostart_mobile(store: Store) -> tuple[str, bool]:
     if not QSettings("stockloc", "mobile").value("enabled", False, type=bool):
         return "", False
     service = mobile_service(store)
+    noticed = "；".join(take_notices())
+    prefix = f"{noticed}；" if noticed else ""
     if service.running:
-        return f"手机访问已在监听：{service.primary_url}", False
+        return f"{prefix}手机访问已在监听：{service.primary_url}", False
     try:
         service.start()
     except Exception as exc:  # 自动启动失败不能影响主程序
-        return f"手机访问自动启动失败：{exc}（设置 → 手机访问 里可重试）", True
+        return (
+            f"{prefix}手机访问自动启动失败：{exc}（设置 → 手机访问 里可重试）",
+            True,
+        )
 
     # 面板没打开过也要在退出时停服务：释放端口并收回 mDNS 广播。
     app = QApplication.instance()
     if app is not None and not _QUIT_HOOKED:
         app.aboutToQuit.connect(service.stop)
         _QUIT_HOOKED = True
-    return f"手机访问已监听：{service.primary_url}", False
+    return f"{prefix}手机访问已监听：{service.primary_url}", False
 
 
 class MobileDialog(QDialog):
@@ -215,6 +264,8 @@ class MobileDialog(QDialog):
         self._settings = QSettings("stockloc", "mobile")
         # 服务实例与启动自动监听共用，避免两边各开一个抢同一个端口。
         self._service = mobile_service(store)
+        # 一次性提示（例如端口从 12498 迁回 8760），显示一次就没了。
+        self._notice = "；".join(take_notices())
         self._ticks = 0
         # 二维码状态：payload 给测试与保存按钮看，_qr_key 用来跳过没变化的重复绘制。
         self.qr_payload = ""
@@ -225,10 +276,10 @@ class MobileDialog(QDialog):
         title = QLabel("手机访问")
         title.setObjectName("mobileTitle")
         subtitle = QLabel(
-            "在同一个 Wi-Fi 下，用手机打开下面的 HTTP 地址（默认 "
-            f"{DEFAULT_HOST}）。电脑会通过 mDNS 广播这个名字；"
-            "解析不了 .local 的手机用备用 IP 地址。传输默认不加密，只在可信网络使用；"
-            "需要加密时在下面的「HTTPS（可选）」里打开。"
+            "在同一个 Wi-Fi 下，用手机打开下面的地址（主地址是本机的局域网 IP，"
+            f"安卓也能直接连；{DEFAULT_HOST} 需要手机能解析 mDNS，作为备用地址）。"
+            "端口固定从 8760 开始，被占用时依次试 8761、8762，都占用就停止启动。"
+            "传输默认不加密，只在可信网络使用；需要加密时在下面的「HTTPS（可选）」里打开。"
             "开关打开后，服务随程序启动自动监听端口（不用先打开这个面板）。"
         )
         subtitle.setObjectName("hint")
@@ -298,6 +349,10 @@ class MobileDialog(QDialog):
         self.switch.setChecked(bool(saved))
         self.switch.blockSignals(False)
         self._refresh_all()
+        if self._notice:
+            # 迁移提示放在状态行最前面，同时留在主窗口状态栏一次。
+            self._set_status(f"{self._notice}。{self.status.text()}", ok=False)
+            self._notify_status_bar(self._notice)
         if saved:
             # 等窗口显示后再启动，失败只写在状态行里，不弹模态框。
             QTimer.singleShot(0, self._start_service)
@@ -317,7 +372,7 @@ class MobileDialog(QDialog):
     def _address_card(self) -> QFrame:
         frame, box = self._card("访问地址")
 
-        # 主地址：域名，第一行、稍大、一键复制。
+        # 主地址：局域网 IP，第一行、稍大、一键复制（安卓不解析 .local）。
         self.primary_addr = QLabel("服务未启动")
         self.primary_addr.setObjectName("primaryAddr")
         self.primary_addr.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -328,6 +383,26 @@ class MobileDialog(QDialog):
         primary_row.setSpacing(10)
         primary_row.addWidget(self.primary_addr, 1)
         primary_row.addWidget(self.copy_addr_btn)
+
+        # 端口：固定 8760/8761/8762 退避；都占用时用户在这里改。
+        self.port_edit = QLineEdit()
+        self.port_edit.setPlaceholderText(str(DEFAULT_PLAIN_PORT))
+        self.port_edit.setMaximumWidth(90)
+        self.port_edit.setValidator(QIntValidator(PORT_MIN, PORT_MAX, self))
+        self.port_edit.returnPressed.connect(self._apply_port)
+        self.apply_port_btn = QPushButton("保存端口")
+        self.apply_port_btn.clicked.connect(self._apply_port)
+        self.port_hint = QLabel(
+            f"端口 {PORT_MIN}–{PORT_MAX}；保存后会按新端口重启服务。"
+        )
+        self.port_hint.setObjectName("hint")
+        self.port_hint.setWordWrap(True)
+        port_row = QHBoxLayout()
+        port_row.setSpacing(8)
+        port_row.addWidget(QLabel("端口："))
+        port_row.addWidget(self.port_edit)
+        port_row.addWidget(self.apply_port_btn)
+        port_row.addWidget(self.port_hint, 1)
 
         # mDNS 广播状态：广播中 / 未装 zeroconf / 广播失败。
         self.mdns_label = QLabel("")
@@ -354,9 +429,9 @@ class MobileDialog(QDialog):
         host_row.addWidget(self.apply_host_btn)
         host_row.addStretch(1)
 
-        # 备用 IP：默认折叠，只有安卓解析不了 .local 时才需要。
+        # 备用地址：默认折叠。第一行是域名（iOS 可解析 mDNS），其余是 IP。
         self.fallback_toggle = QToolButton()
-        self.fallback_toggle.setText("备用地址（部分安卓不解析 .local）")
+        self.fallback_toggle.setText("备用地址（iOS 可解析 mDNS / 其他 IP）")
         self.fallback_toggle.setCheckable(True)
         self.fallback_toggle.setAutoRaise(True)
         self.fallback_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -368,7 +443,7 @@ class MobileDialog(QDialog):
         self.addr_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.addr_list.setVisible(False)
         self.addr_list.itemSelectionChanged.connect(self._sync_copy_fallback)
-        self.copy_fallback_btn = QPushButton("复制所选 IP 地址")
+        self.copy_fallback_btn = QPushButton("复制所选地址")
         self.copy_fallback_btn.clicked.connect(self._copy_fallback)
         self.copy_fallback_btn.setVisible(False)
 
@@ -380,6 +455,7 @@ class MobileDialog(QDialog):
         box.addWidget(self.mdns_label)
         box.addWidget(self.identity_label)
         box.addLayout(host_row)
+        box.addLayout(port_row)
         box.addWidget(self.fallback_toggle)
         box.addWidget(self.addr_list)
         box.addWidget(self.copy_fallback_btn)
@@ -607,13 +683,28 @@ class MobileDialog(QDialog):
             self.switch.blockSignals(False)
             self._settings.setValue("enabled", False)
             self._refresh_all()
-            self._set_status(f"启动失败：{exc}", error=True)
+            text = f"启动失败：{exc}"
+            self._set_status(text, error=True)
+            # 端口/证书/权限失败不能静默：主窗口状态栏也留一条，直到下一次状态刷新。
+            self._notify_status_bar(text)
             return
 
         self._settings.setValue("enabled", True)
-        self._settings.setValue("port", self._service.port)
+        # 注意：不把本次实际端口写回配置。8760 被占用退避到 8761 只是本次事实，
+        # 下次启动仍优先试保存的 8760；只有用户在「端口」里显式保存才写。
         self._timer.start()
         self._refresh_all()
+
+    def _notify_status_bar(self, text: str) -> None:
+        """把失败原因同步到主窗口状态栏；测试里没有主窗口就只留在面板状态行。"""
+        window = self.parent()
+        bar = getattr(window, "statusBar", None)
+        if not callable(bar):
+            return
+        try:
+            bar().showMessage(text, 0)
+        except Exception:
+            pass
 
     def _stop_service(self) -> None:
         self._service.stop()
@@ -624,7 +715,9 @@ class MobileDialog(QDialog):
     def _on_toggle_tls(self, checked: bool) -> None:
         """切换传输方式：停服务 → 换实例（HTTPS 才生成证书）→ 按原开关重启。"""
         was_running = self._service.running
-        port = self._service.port if was_running else _saved_port(tls=checked)
+        port = (
+            self._service.requested_port if was_running else _saved_port(tls=checked)
+        )
         self._service.stop()
         service = _replace_service(self.store, tls=checked, port=port)
         self._service = service
@@ -648,13 +741,12 @@ class MobileDialog(QDialog):
             self.switch.blockSignals(False)
             self._timer.stop()
             self._refresh_all()
-            self._set_status(
-                f"切换为{'HTTPS' if checked else '明文 HTTP'}失败：{exc}", error=True
-            )
+            text = f"切换为{'HTTPS' if checked else '明文 HTTP'}失败：{exc}"
+            self._set_status(text, error=True)
+            self._notify_status_bar(text)
             return
 
         self._settings.setValue("enabled", True)
-        self._settings.setValue("port", service.port)
         self._timer.start()
         self._refresh_all()
         if checked:
@@ -663,6 +755,46 @@ class MobileDialog(QDialog):
             )
         else:
             self._set_status(f"已切换为明文 HTTP，端口 {service.port}", ok=True)
+
+    def _apply_port(self) -> None:
+        """用户显式改端口：写 QSettings 并按新端口重启（运行中才重启）。"""
+        raw = self.port_edit.text().strip()
+        if not raw.isdigit() or not (PORT_MIN <= int(raw) <= PORT_MAX):
+            self._set_status(
+                f"端口要填 {PORT_MIN}–{PORT_MAX} 之间的整数", error=True
+            )
+            return
+        target = int(raw)
+        if target == self._service.requested_port:
+            self._set_status(f"端口未变化：{target}", ok=False)
+            return
+
+        # 只有这条路径写端口；成功启动后不会回写试探出来的端口。
+        self._settings.setValue("port", target)
+        self._settings.setValue("port_explicit", True)
+        try:
+            port = self._service.apply_port(target)
+        except Exception as exc:
+            self.switch.blockSignals(True)
+            self.switch.setChecked(self._service.running)
+            self.switch.blockSignals(False)
+            self._settings.setValue("enabled", self._service.running)
+            self._refresh_all()
+            text = f"改端口为 {target} 失败：{exc}"
+            self._set_status(text, error=True)
+            self._notify_status_bar(text)
+            return
+
+        running = self._service.running
+        self._settings.setValue("enabled", running)
+        self.switch.blockSignals(True)
+        self.switch.setChecked(running)
+        self.switch.blockSignals(False)
+        self._refresh_all()
+        if running:
+            self._set_status(f"端口已改为 {port}，服务已按新端口重启", ok=True)
+        else:
+            self._set_status(f"端口已改为 {target}，打开开关后生效", ok=True)
 
     def _on_quit(self) -> None:
         self._service.stop()
@@ -681,11 +813,20 @@ class MobileDialog(QDialog):
     def _refresh_status(self) -> None:
         if self._service.running:
             scheme = "HTTPS" if self._service.tls else "HTTP（明文）"
-            self._set_status(
+            text = (
                 f"运行中 · {scheme} · 端口 {self._service.port} · "
-                f"已配对 {self._service.paired_count} 台设备",
-                ok=True,
+                f"已配对 {self._service.paired_count} 台设备"
             )
+            if self._service.port != self._service.requested_port:
+                text += (
+                    f"（保存的端口 {self._service.requested_port} 被占用，"
+                    f"本次改用 {self._service.port}）"
+                )
+            self._set_status(text, ok=True)
+            return
+        reason = self._service.last_error
+        if reason:
+            self._set_status(f"未启动 · {reason}", error=True)
         else:
             self._set_status("未启动 · 不会监听任何端口", ok=False)
 
@@ -700,34 +841,55 @@ class MobileDialog(QDialog):
         self.status.setStyleSheet(f"color: {color};")
 
     def _refresh_addresses(self) -> None:
+        self._refresh_primary()
+        self._refresh_secondary()
+
+    def _refresh_primary(self) -> None:
+        """主地址只读 service：IP 变了这里立刻跟着变（二维码走同一份数据）。"""
         url = self._service.primary_url
-        self.primary_addr.setText(url or "服务未启动")
+        expected = url or "服务未启动"
+        if self.primary_addr.text() != expected:
+            self.primary_addr.setText(expected)
         self.copy_addr_btn.setEnabled(bool(url))
 
+    def _refresh_secondary(self) -> None:
+        host = self._service.host
         if self._service.tls:
             self.addr_hint.setText(
-                "手机和电脑要在同一个局域网；Windows 防火墙第一次询问时只勾「专用网络」。"
-                "换 Wi-Fi 或 IP 变了，关掉再打开开关会重签证书；改域名也会重签，"
-                "手机需要重新信任一次证书。"
+                "主地址是本机当前局域网 IP（安卓不查 mDNS，IP 最稳）；域名 "
+                f"{host} 作为备用。手机和电脑要在同一个局域网；Windows 防火墙第一次"
+                "询问时只勾「专用网络」。换 Wi-Fi 或 IP 变了，关掉再打开开关会重签证书；"
+                "改域名也会重签，手机需要重新信任一次证书。"
             )
         else:
             self.addr_hint.setText(
-                "手机和电脑要在同一个局域网；Windows 防火墙第一次询问时只勾「专用网络」。"
-                "改域名后手机要用新地址打开；传输走明文 HTTP，别在公共/公司网络使用。"
+                "主地址是本机当前局域网 IP（安卓不查 mDNS，IP 最稳）；域名 "
+                f"{host} 作为备用（iOS 可解析）。手机和电脑要在同一个局域网；"
+                "Windows 防火墙第一次询问时只勾「专用网络」。换 Wi-Fi 或 IP 变了，"
+                "关掉再打开开关会换成新地址。传输走明文 HTTP，别在公共/公司网络使用。"
             )
 
         self.addr_list.clear()
         addresses = self._service.addresses()
+        domain_url = self._service.alt_url
         for address in addresses:
-            text = address + ("（本机测试）" if "127.0.0.1" in address else "")
+            if address == domain_url:
+                text = address + "（备用域名，iOS 可解析 mDNS）"
+            elif "127.0.0.1" in address:
+                text = address + "（本机测试）"
+            else:
+                text = address
             self.addr_list.addItem(text)
         if addresses:
             self.addr_list.setCurrentRow(0)
         self._sync_copy_fallback()
 
-        # 别在用户正打字时把输入框改掉。
+        # 别在用户正打字/改端口时把输入框改掉。
         if not self.host_edit.hasFocus():
-            self.host_edit.setText(self._service.host)
+            self.host_edit.setText(host)
+        if not self.port_edit.hasFocus():
+            # 显示保存的端口（意图），实际监听端口看上面的地址与状态行。
+            self.port_edit.setText(str(self._service.requested_port))
 
     def _sync_copy_fallback(self) -> None:
         has_rows = self.addr_list.count() > 0
@@ -759,9 +921,16 @@ class MobileDialog(QDialog):
             host = discovery.host
             fqdn = host if host.endswith(".local") else f"{host}.local"
             text = f"mDNS 广播中：{discovery.instance}（{fqdn}:{discovery.port}）→ {ips}"
+            color = "#197a45"
+            if discovery.port and discovery.port != self._service.port:
+                # 理论上不会发生：启动后已按实际监听端口重新广播；留一行便于现场排查。
+                text += (
+                    f"；警告：广播端口与实际监听 {self._service.port} 不一致，"
+                    "服务启动自检会重新广播"
+                )
+                color = "#9a5b00"
             if discovery.name_conflict:
                 text += f"；实例名冲突，已改为 {discovery.instance}"
-            color = "#197a45"
         elif discovery.state == "error":
             text = (
                 f"mDNS 广播失败：{discovery.error or '未知原因'}。"
@@ -796,7 +965,8 @@ class MobileDialog(QDialog):
         item = self.addr_list.currentItem()
         if item is None:
             return
-        address = item.text().replace("（本机测试）", "").strip()
+        # 列表项带「（备用域名…）」这类后缀，复制时只取地址本身。
+        address = item.text().split("（", 1)[0].strip()
         if not address:
             return
         QApplication.clipboard().setText(address)
@@ -871,15 +1041,19 @@ class MobileDialog(QDialog):
         self._refresh_qr()
 
     def _refresh_qr(self) -> None:
-        """按「当前主地址 + 当前配对码」重建二维码。
+        """按「当前主地址（IP）+ 备用域名 + 当前配对码」重建二维码。
 
-        码刷新、换域名、换端口、切 HTTP/HTTPS 都会走到这里（都经 _refresh_all）；
-        内容没变就不重画，倒计时每秒喊一次也不会闪。
+        码刷新、换 IP、换域名、换端口、切 HTTP/HTTPS 都会走到这里（都经
+        _refresh_all / _tick）；载荷字符串没变就不重画，倒计时每秒喊一次也不会闪。
         """
         payload = ""
         if self._service.running:
             code, _left = self._service.pairing_code()
-            payload = pair_payload(self._service.primary_url, code or "")
+            payload = pair_payload(
+                self._service.primary_url,
+                code or "",
+                self._service.alt_url,
+            )
 
         key = (payload, _segno is not None)
         if key == self._qr_key:
@@ -1087,6 +1261,8 @@ class MobileDialog(QDialog):
     def _tick(self) -> None:
         if not self.isVisible():
             return
+        # IP 变了：主地址与二维码都要立刻跟上（二维码载荷里带 IP，字符串变了就重画）。
+        self._refresh_primary()
         self._refresh_code()
         self._refresh_mdns()
         self._ticks += 1

@@ -599,14 +599,24 @@ class AppHostTest(unittest.TestCase):
         with urllib.request.urlopen(request, context=self.ctx, timeout=8) as response:
             return response.status
 
-    def test_primary_url_uses_configured_host(self):
-        self.assertEqual(
-            self.app.primary_url, f"https://mybox.local:{self.app.port}"
-        )
-        self.assertEqual(
-            self.app.cert_download_url(),
-            f"https://mybox.local:{self.app.port}/cert.crt",
-        )
+    def test_primary_url_uses_lan_ip_and_keeps_host_as_alt(self):
+        # 主地址必须是 IP（安卓不查 mDNS）；域名只作为备用地址。
+        with patch(
+            "stockloc.mobile.app.lan_ipv4_addresses", return_value=["10.1.2.3"]
+        ):
+            self.assertEqual(
+                self.app.primary_url, f"https://10.1.2.3:{self.app.port}"
+            )
+            self.assertEqual(
+                self.app.alt_url, f"https://mybox.local:{self.app.port}"
+            )
+            self.assertEqual(
+                self.app.cert_download_url(),
+                f"https://10.1.2.3:{self.app.port}/cert.crt",
+            )
+            self.assertEqual(
+                self.app.addresses()[0], f"https://mybox.local:{self.app.port}"
+            )
         self.assertIn("mybox.local", self.app.allowed_hosts)
         self.assertEqual(self._ping("mybox.local"), 200)
         with self.assertRaises(urllib.error.HTTPError) as ctx:

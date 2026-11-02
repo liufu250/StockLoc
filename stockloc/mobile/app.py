@@ -37,14 +37,56 @@ from .discovery import Discovery
 from .identity import ServerIdentity, load_server_identity
 from .intents import INTENT_DIR, INTENT_FILE, IntentLog
 from .ota import AppDist, DIST_DIR_NAME
-from .server import APP_NAME, API_VERSION, MobileServer
+from .server import APP_NAME, API_VERSION, MobileServer, port_is_free
 
 log = logging.getLogger("stockloc.mobile")
 
 DEFAULT_PORT = 8761  # HTTPS（可选）
 DEFAULT_PLAIN_PORT = 8760  # 明文 HTTP（主路径）
-PORT_TRIES = 10
+# 端口固定：保存的端口被占用时，只在这几个标准端口里退避，绝不漂到随机高端口。
+STANDARD_PORTS = (8760, 8761, 8762)
+# 旧版「端口 +1」最多漂 10 次，会落到 8755–8770 之外（线上见过 12498）。
+# 落在区间外、又不是用户显式保存的端口，启动时迁回默认端口。
+DRIFT_PORT_MIN = 8755
+DRIFT_PORT_MAX = 8770
+PORT_MIN = 1024
+PORT_MAX = 65535
+PORT_BUSY_MESSAGE = (
+    "端口 8760-8762 都被占用，请关闭占用端口的程序，或在面板里改端口"
+)
 WRITE_QUEUE_SIZE = 64
+
+
+def port_candidates(requested: int) -> list[int]:
+    """候选端口：保存的端口优先，其后按 8760 → 8761 → 8762，最多 3 个。
+
+    ``requested=0`` 是自动化测试用的「随便给一个空闲端口」，不参与退避。
+    """
+    port = int(requested)
+    if port <= 0:
+        return [0]
+    order = [port]
+    for candidate in STANDARD_PORTS:
+        if candidate not in order:
+            order.append(candidate)
+    return order[:3]
+
+
+def is_drift_port(port: int) -> bool:
+    """这个端口是不是旧版「端口 +1」漂出来的临时值。
+
+    8755–8770 是旧逻辑会连续试到的区间；区间外（例如 12498）一律算漂移。
+    用户显式保存的端口不算漂移，由面板的 port_explicit 标记区分。
+    """
+    try:
+        value = int(port)
+    except (TypeError, ValueError):
+        return True
+    return not (DRIFT_PORT_MIN <= value <= DRIFT_PORT_MAX)
+
+
+class PortUnavailable(RuntimeError):
+    """8760–8762 都试过且都不能监听。不要再漂到随机高端口。"""
 
 
 def _configured_host() -> str:
@@ -205,6 +247,8 @@ class MobileApp:
         self.dist = AppDist(self.root / DIST_DIR_NAME)
         self._queue: queue.Queue[WriteIntent] = queue.Queue(WRITE_QUEUE_SIZE)
         self._qtimer: QTimer | None = None
+        # 最近一次启动失败的原因（证书 / 端口 / 权限），面板重新打开时也要能看到。
+        self._last_error = ""
 
     # ---------------- 生命周期 ----------------
     @property
@@ -214,6 +258,15 @@ class MobileApp:
     @property
     def port(self) -> int:
         return self._server.actual_port if self._server is not None else self._port
+
+    @property
+    def requested_port(self) -> int:
+        """用户保存的端口；实际监听端口看 ``port``（被占用时可能退避过）。"""
+        return self._requested_port
+
+    @property
+    def last_error(self) -> str:
+        return self._last_error
 
     @property
     def tls(self) -> bool:
@@ -301,9 +354,31 @@ class MobileApp:
     def read_store(self) -> ReadStore | None:
         return self._read
 
+    def apply_port(self, port: int) -> int:
+        """改监听端口：面板保存后调用。
+
+        只改内存里的请求端口，QSettings 由面板在用户显式保存时写；运行中会先停
+        服务再按新端口重开，重开失败就把异常抛给面板（服务保持停止）。
+        """
+        value = int(port)
+        if not (PORT_MIN <= value <= PORT_MAX):
+            raise ValueError(f"端口要在 {PORT_MIN}–{PORT_MAX} 之间")
+        if value == self._requested_port:
+            return self.port
+        was_running = self.running
+        if was_running:
+            self.stop()
+        self._requested_port = value
+        self._port = value
+        self._last_error = ""
+        if was_running:
+            self.start()
+        return self.port
+
     def start(self) -> int:
         if self.running:
             return self.port
+        self._last_error = ""
         try:
             self._cert = (
                 ensure_cert(self.root / "tls", host=self._host) if self._tls else None
@@ -317,15 +392,14 @@ class MobileApp:
                 log.warning("重建手机更新包索引失败：%s", exc)
 
             last_error: OSError | None = None
-            ports = (
-                [self._requested_port]
-                if self._requested_port == 0
-                else list(
-                    range(self._requested_port, self._requested_port + PORT_TRIES)
-                )
-            )
             server = None
-            for candidate in ports:
+            for candidate in port_candidates(self._requested_port):
+                if candidate and not port_is_free(candidate):
+                    # Windows 的 SO_REUSEADDR 允许两个 socket 抢同一端口，
+                    # 不能等 HTTPServer 自己 bind 失败；先单独试一次。
+                    last_error = OSError(f"端口 {candidate} 已被占用")
+                    log.warning("手机访问端口 %s 已被占用，换下一个", candidate)
+                    continue
                 attempt = MobileServer(
                     self,
                     port=candidate,
@@ -343,17 +417,18 @@ class MobileApp:
                     last_error = exc
                     continue
             if server is None:
-                if last_error is not None:
-                    raise last_error
-                raise RuntimeError("手机访问服务启动失败")
+                # 不再像旧版那样一路 +1 漂到 876x/1xxxx：停在这里，把原因交给面板。
+                raise PortUnavailable(PORT_BUSY_MESSAGE) from last_error
 
             self._server = server
             self.auth.issue_code()
             self._start_timer()
             # 广播失败只影响手机能不能用域名找到电脑，不影响服务本身。
             self._discovery.start(self.port)
-        except Exception:
+            self._check_discovery_port()
+        except Exception as exc:
             # 启动失败时别留下没人关的 SQLite 连接 / 半个监听 socket。
+            self._last_error = str(exc) or exc.__class__.__name__
             self._discovery.stop()
             read, self._read = self._read, None
             if read is not None:
@@ -366,6 +441,26 @@ class MobileApp:
         log.info("手机访问已启动，端口 %s", self._port)
         return self._port
 
+    def _check_discovery_port(self) -> None:
+        """启动后自检：mDNS 的 SRV 端口必须等于实际监听端口。
+
+        广播里报的端口和手机真正该连的端口不一致时，手机永远连不上。这里发现
+        不一致就按实际端口重新广播，并在日志里留一条错误（面板显示仍以 service
+        实例为准，不各自读配置）。
+        """
+        if not self._discovery.running:
+            return
+        expected = self.port
+        actual = self._discovery.port
+        if actual == expected:
+            return
+        log.error(
+            "mDNS 广播端口 %s 与实际监听端口 %s 不一致，按实际端口重新广播",
+            actual,
+            expected,
+        )
+        self._discovery.set_port(expected)
+
     def stop(self) -> None:
         self._stop_timer()
         self._discovery.stop()
@@ -376,6 +471,7 @@ class MobileApp:
         if read is not None:
             read.close()
         self._discard_queue()
+        self._last_error = ""
         try:
             self.intents.close()  # 顺手压实一次幂等日志（不影响已写入的记录）
         except Exception:
@@ -421,21 +517,48 @@ class MobileApp:
         return "https" if self._tls else "http"
 
     @property
+    def primary_ip(self) -> str:
+        """当前局域网 IPv4：取第一块非回环地址；没有就返回空串。
+
+        每次现取而不缓存：换了 Wi-Fi / 插拔网线后，面板、二维码、mDNS 要同时
+        跟着变（二维码靠载荷字符串变化自动重建）。
+        """
+        for ip in lan_ipv4_addresses():
+            if not ip.startswith("127."):
+                return ip
+        return ""
+
+    @property
     def primary_url(self) -> str:
-        """面板的主地址：域名优先，手机不用记 IP。服务没开时返回空串。"""
+        """面板与二维码的主地址：IP 优先。
+
+        Android 系统不查 mDNS，``stockloc.local`` 解析不了；IP 是所有手机都能
+        直接连的。取不到局域网 IP 时才退回域名（总比给空地址好）。服务没开时
+        返回空串。
+        """
+        if not self.running:
+            return ""
+        host = self.primary_ip or self._host
+        return f"{self._scheme}://{host}:{self.port}"
+
+    @property
+    def alt_url(self) -> str:
+        """备用域名地址（iOS 能解析 mDNS）；主地址已经是 IP。"""
         if not self.running:
             return ""
         return f"{self._scheme}://{self._host}:{self.port}"
 
     def addresses(self) -> list[str]:
-        """备用地址：按 IP 直连，给不解析 .local 的安卓用。"""
+        """备用地址：域名（iOS 可解析 mDNS）在前，然后是各 IP 直连与本机测试。"""
         if not self.running:
             return []
-        result: list[str] = []
-        ips = self._cert.ips if self._cert is not None else tuple(lan_ipv4_addresses())
-        for ip in ips:
-            if not ip.startswith("127."):
-                result.append(f"{self._scheme}://{ip}:{self.port}")
+        result: list[str] = [self.alt_url]
+        for ip in lan_ipv4_addresses():
+            if ip.startswith("127."):
+                continue
+            url = f"{self._scheme}://{ip}:{self.port}"
+            if url not in result:
+                result.append(url)
         result.append(f"{self._scheme}://127.0.0.1:{self.port}")
         return result
 
