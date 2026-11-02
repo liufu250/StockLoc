@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../ai/settings.dart';
 import '../api.dart';
 import '../install.dart';
 import '../models.dart';
@@ -9,6 +10,8 @@ import '../theme.dart';
 import '../update.dart';
 import '../update_store.dart';
 import '../widgets.dart';
+import 'ai_photo_page.dart';
+import 'ai_settings_page.dart';
 
 /// 安装流程的状态机：没有在装 / 等用户在系统设置里授权 / 已拉起安装器。
 enum _InstallStage { none, awaitingPermission, launched }
@@ -44,12 +47,41 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
 
   late final PendingUpdateStore _store;
 
+  /// AI 配置（Key 在安全存储里，这里只读来显示「已配置 / 未配置」）。
+  final AiSettingsStore _aiStore = SecureAiSettingsStore();
+  AiSettings? _ai;
+
   @override
   void initState() {
     super.initState();
     _store = widget.store ?? PendingUpdateStore();
     WidgetsBinding.instance.addObserver(this);
     _restorePending();
+    _loadAi();
+  }
+
+  Future<void> _loadAi() async {
+    AiSettings settings;
+    try {
+      settings = await _aiStore.read();
+    } catch (_) {
+      settings = const AiSettings();
+    }
+    if (!mounted) return;
+    setState(() => _ai = settings);
+  }
+
+  Future<void> _openAiSettings() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const AiSettingsPage()),
+    );
+    await _loadAi();
+  }
+
+  Future<void> _openAiPhoto() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const AiPhotoPage()),
+    );
   }
 
   @override
@@ -542,6 +574,45 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         ),
         const SizedBox(height: 10),
         SectionCard(
+          title: 'AI 识图',
+          trailing: _ai?.configured == true
+              ? const TagChip('已配置')
+              : TagChip('未配置',
+                  color: AppColors.muted, background: AppColors.lineSoft),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                _ai?.configured == true
+                    ? '${_ai!.model} · ${_ai!.host}'
+                    : '拍完照直接在这台手机上识别料号，不经过电脑。'
+                        '接口地址、模型和 Key 都由你自己填，密钥只存在这台手机里。',
+                style: const TextStyle(
+                    fontSize: 12.5, height: 1.5, color: AppColors.text),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _openAiSettings,
+                      child: const Text('接口设置'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _openAiPhoto,
+                      child: const Text('拍照识图'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        SectionCard(
           title: '版本与更新',
           trailing: _downloading
               ? const Text(
@@ -637,8 +708,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
               const Padding(
                 padding: EdgeInsets.only(top: 6),
                 child: Text(
-                  '本期为只读查询版：搜索、盒子、库位图、格位详情。'
-                  '修改数量/备注、拍照识图、焊接扣减都在后续版本。',
+                  '本期支持：搜索、盒子、库位图、格位详情、蓝牙标签打印、OTA 更新、'
+                  '手机直连 AI 拍照识图（识别后可逐格确认并写回电脑）。',
                   style: TextStyle(
                       fontSize: 12, height: 1.5, color: AppColors.muted),
                 ),

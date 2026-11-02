@@ -34,6 +34,8 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            // 离线 OCR：只带中文模型，忽略插件里引用的其它脚本（见 proguard-rules.pro）。
+            proguardFile("proguard-rules.pro")
         }
     }
 }
@@ -46,4 +48,10 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // 离线 OCR：google_mlkit_text_recognition 默认只带拉丁字母模型，
+    // 中文脚本（含标签上的数字/字母）要显式加这个依赖才会打进 APK。
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 }

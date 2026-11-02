@@ -2,7 +2,7 @@ name: stockloc_mobile
 description: "库位管家 StockLoc 手机端（只读 MVP）"
 publish_to: 'none'
 
-version: 1.0.6+7
+version: 1.0.9+10
 
 environment:
   sdk: ^3.13.7
@@ -20,6 +20,9 @@ dependencies:
   mobile_scanner: ^7.4.2 # 扫码配对：扫电脑面板上的二维码，自动填地址与配对码
   nsd: ^5.0.1 # 发现附近的电脑：系统 NsdManager（mDNS），插件自己拿 MulticastLock
   flutter_blue_plus: ^1.35.5 # 手机直连汉印 HM-T260L（BLE 扫描/连接/FF02 写入/FF01 通知）
+  image: ^4.12.0 # AI 识图：纯 Dart 压缩/裁剪照片（长边 1600、≤1.5MB）
+  image_picker: ^1.2.4 # AI 识图：相机拍照 / 相册多选
+  google_mlkit_text_recognition: ^0.17.1 # 离线 OCR 兜底：中文脚本含拉丁字母，逐格识别不用网络
 
 dev_dependencies:
   flutter_test:
