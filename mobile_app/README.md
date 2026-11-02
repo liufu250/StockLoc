@@ -30,6 +30,99 @@ C:\src\flutter\bin\flutter.bat --no-version-check test
 C:\src\flutter\bin\flutter.bat --no-version-check build apk --release
 ```
 
+## 焊接辅助（1.1.1）
+
+顶部第 4 个选项「焊接」：**上板图 + 下原生清单**。手机自己画清单，不往立创 HTML 里
+注入列/样式/DOM（电脑端那条路已废弃）。
+
+### 数据从哪来
+
+| 路径 | 现状 | 说明 |
+| --- | --- | --- |
+| 系统文件选择器 | **现在唯一能用的** | 把电脑 `data/exports/InteractiveBOM_*.html` 传到手机后选一次；文件会复制到应用私有目录 `weld/<板子 hash>.html`，原文件挪走/删掉都不影响下次打开 |
+| 局域网直连电脑 | 已实现，等 PC 侧接口 | 约定 `GET /api/weld/exports`（列表，`{"exports":[{"name","size"}]}`）和 `GET /api/weld/exports/<文件名>`（原始字节），沿用配对 token。当前 PC 版本（≤1.1.0）没有这两个接口，会返回 404，App 会明确提示改走文件选择器 |
+
+取舍：19MB 的 HTML 直连取最省事，但电脑端还没有「取文件」接口；文件选择器多一步拷文件，
+却是现在就能用的路径。
+
+### 解析口径
+
+从 HTML 的 `window.files.bom_merge.data` 读 `comp_info` + `designator_info`（不需要渲染页面）：
+
+- 一行 = 一个（立创编号, 封装名）组合，位号分顶层/底层（`innerHTML` 里的 designator 列表）；
+- `参数` = 元件 `cm`（回退 `value`），`型号` = `Manufacturer Part`（没有就留空），`封装` = `ft_name`；
+- `用量` = 位号个数。真实板 `InteractiveBOM_PCB1_2026-10-30.html` 解析出 **82 行 / 188 个位号**
+  （与页面 `check_info.assembler_total_num = 188`、表格「用量」列逐行相加一致）；
+- 同一编号不同封装（`C0603` 与 `C0603_NEW`）不合并；缺字段（没有 `comp_info`）也能出行的骨架；
+- 还支持 KiCad InteractiveHtmlBom 的 `pcbdata` 作为退路。
+
+与电脑端页面表格的差异（已核对）：
+
+- 页面「器件型号」列是**显示名**（有 `value` 时显示 value，如 `2.4GHz`；没有才显示 MPN），
+  手机用 `Manufacturer Part`（如 `ESP32-S3-WROOM-1U-N16R8`），芯片更容易认对；阻容本来就按值匹配，不受影响。
+- 页面「位号」单元格里混了「N 个器件 / 详情」链接文字，电脑端的 `split_refs` 在这块板上会丢掉
+  每行最后一个位号（C1591 那行 15 个只认到 14 个），PC 内部 `need` 合计 **98**；
+  手机直接从内嵌数据取位号，合计 **188**，与页面「用量」列逐行相加、`check_info.assembler_total_num` 一致。
+
+### 匹配
+
+`lib/weld/weld_match.dart` 是 `stockloc/weld.py` 的移植：`norm_token`、`pkg_key`、阻容值归一、
+封装别名、型号品牌前缀/包装后缀归一、数字骨架硬闸、候选 Top-3，连 `difflib.SequenceMatcher.ratio()`
+也按同样算法实现了。
+
+对拍：`py tests/vectors/build_weld_vectors.py` 生成 `tests/vectors/weld_match_vectors.json`
+（真实库存库 144 个库位 + 真实 BOM 82 行 + 24 条构造用例），
+`flutter test test/weld_match_vectors_test.dart` 逐条比匹配库位、说明、候选与分数。
+
+已知的唯一差异：Python 里「多个同长度型号主体同时命中」时说明文字用 set 迭代顺序，
+Dart 用字典序定死；对拍里这一句按排序后的两个名字比较。其余文字与顺序完全一致。
+
+### 扣库存与恢复
+
+- 勾选 = 已焊 + 从该库位扣这一行用量（`saveSlot` → 本地库立即生效 + 发件箱，允许负库存）；取消则还回去。
+- 未匹配的行只有「已焊」标记，不扣库存；候选库位点一下只改「去哪拿料」。
+- 按板子（整张 BOM 行 token 的 sha256）把勾选与扣减记录存在本地库 `meta`（`weld.board.<hash>`），
+  重开恢复时校验「当前数量 == 扣前值 − 已扣量」，对不上就跳过，绝不重复扣。
+- 「开始下一块板」清空勾选，库存保持已扣（与电脑端一致）。
+
+### 板图（3D / 简图）
+
+- 用 `webview_flutter` 打开导入的那份 HTML；和电脑端一样**经本机环回 HTTP 服务**加载
+  （`file://` 会挡住页面 fetch，3D 会黑屏），只服务这一份文件。
+- 默认不点任何按钮 = 页面自己的「简图」；点右上「3D」用页面自己的模式按钮切换。
+  3 秒内没有 canvas 就提示「WebGL 不可用」并退回简图。
+- 联动只有三种，且都不改 DOM：点清单行 → 页面 `scrollIntoView` + 点它自己的行单元格；
+  点页面行 → capture 监听回传位号、清单高亮；勾选已焊 → 单向驱动原生 checkbox（原生事件不回写）。
+- 桥接脚本（`lib/weld/weld_web.dart` 的 `weldBridgeJs`）里没有
+  `appendChild/insertBefore/removeChild/innerHTML/style./setAttribute/colgroup`；单测会检查。
+- 验收用的 DOM 结构对比：真实 HTML 经本机 HTTP 打开，注入桥前/后元素总数都是 8512、
+  结构指纹 hash 都是 `b01cdf8b…`（简图模式 8515，是页面自己切换模式多了 3 个元素）。
+
+### 范围外
+
+不做 PCB 走线图 / Gerber 视图、不往立创页面注入任何东西、不做焊接动画；
+板图就是用户导入的那份立创页面本身。
+
+### 推荐焊接顺序
+
+排序模式「推荐顺序」：尺寸秩从小到大（0201 → 0402 → 0603 → 0805 → 1206 → 1210 → 1812 →
+2010 → 2512 → 小信号管 → 中等 IC → 大 IC → 插件 → 大件/模块），同秩用量多的先、再按位号自然序；
+未匹配的行照常待在自己的秩里。清单左侧显示序号，分组头显示「0402 · 12 颗」。
+公制/英制尺寸码互认（`1005→0402`、`1608→0603`…）；`0201` 没有公制别名——公制 `0603`
+就是英制 `0201`，但 BOM 里写 `0603` 几乎都是英制 0603，硬合并会把顺序排反。
+
+### 测试
+
+```powershell
+py -3.12 tests/vectors/build_weld_vectors.py   # 需要 data/stock.db（真实库）
+flutter test test/weld_parse_test.dart test/weld_match_vectors_test.dart `
+  test/weld_order_test.dart test/weld_desk_test.dart test/weld_view_test.dart `
+  test/weld_page_test.dart test/weld_web_test.dart
+```
+
+真实 HTML 的解析测试读 `data/exports/InteractiveBOM_PCB1_2026-10-30.html`（gitignored），
+没有这份文件时该条 skip，其余用例用手工构造的同结构 HTML。
+
 ## 蓝牙标签打印（汉印 HM-T260L）
 
 - 协议：`lib/label/hanma.dart`（每 10 行一条 `GS v 0` + LZO，1=黑；整包前缀 260 个 0 + `GS setp 01`，末尾 `12 0C`）。

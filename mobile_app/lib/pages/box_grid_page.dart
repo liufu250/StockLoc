@@ -12,9 +12,18 @@ import 'slot_page.dart';
 ///
 /// 格子里的 `label` 有料时用服务端下发并存库的值，空格位用同一套公式补。
 class BoxGridPage extends StatefulWidget {
-  const BoxGridPage({super.key, required this.box});
+  const BoxGridPage({
+    super.key,
+    required this.box,
+    this.highlightRow,
+    this.highlightCol,
+  });
 
   final BoxSummary box;
+
+  /// 从焊接清单跳过来时要选中的格位（只画一圈高亮，不改数据）。
+  final int? highlightRow;
+  final int? highlightCol;
 
   @override
   State<BoxGridPage> createState() => _BoxGridPageState();
@@ -162,6 +171,8 @@ class _BoxGridPageState extends State<BoxGridPage> {
                   grid: _grid!,
                   box: box,
                   onTapCell: _openSlot,
+                  highlightRow: widget.highlightRow,
+                  highlightCol: widget.highlightCol,
                 ),
               ),
               const SizedBox(height: 10),
@@ -200,11 +211,15 @@ class _GridBoard extends StatelessWidget {
     required this.grid,
     required this.box,
     required this.onTapCell,
+    this.highlightRow,
+    this.highlightCol,
   });
 
   final BoxGrid grid;
   final BoxSummary box;
   final void Function(GridCell cell) onTapCell;
+  final int? highlightRow;
+  final int? highlightCol;
 
   @override
   Widget build(BuildContext context) {
@@ -255,6 +270,8 @@ class _GridBoard extends StatelessWidget {
                         child: _CellTile(
                           cell: cells[row * cols + col],
                           onTap: onTapCell,
+                          highlight:
+                              row == highlightRow && col == highlightCol,
                         ),
                       ),
                     ],
@@ -293,18 +310,27 @@ class _ColumnGap extends StatelessWidget {
 }
 
 class _CellTile extends StatelessWidget {
-  const _CellTile({required this.cell, required this.onTap});
+  const _CellTile({
+    required this.cell,
+    required this.onTap,
+    this.highlight = false,
+  });
 
   /// `null` = 服务端没给这一格（理论上不会，grid 给全量）
   final GridCell? cell;
   final void Function(GridCell cell) onTap;
+
+  /// 从焊接清单跳过来时选中的那一格。
+  final bool highlight;
 
   @override
   Widget build(BuildContext context) {
     final item = cell;
     final has = item?.has ?? false;
     return Material(
-      color: has ? AppColors.card : AppColors.empty,
+      color: highlight
+          ? AppColors.accentSoft
+          : (has ? AppColors.card : AppColors.empty),
       borderRadius: BorderRadius.circular(5),
       child: InkWell(
         onTap: item == null ? null : () => onTap(item),
@@ -314,10 +340,12 @@ class _CellTile extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(5),
             border: Border.all(
-              color: item?.conflict == true
-                  ? AppColors.warn
-                  : (has ? AppColors.accentLine : AppColors.line),
-              width: has || item?.conflict == true ? 1.2 : 1,
+              color: highlight
+                  ? AppColors.accent
+                  : (item?.conflict == true
+                      ? AppColors.warn
+                      : (has ? AppColors.accentLine : AppColors.line)),
+              width: highlight || has || item?.conflict == true ? 1.6 : 1,
             ),
           ),
           child: Stack(

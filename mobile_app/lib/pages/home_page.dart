@@ -7,6 +7,7 @@ import 'boxes_page.dart';
 import 'pending_page.dart';
 import 'search_page.dart';
 import 'settings_page.dart';
+import 'weld_page.dart';
 
 /// 主界面：顶部选项框（搜索 / 盒子 / 设置），下方是白色工作区。
 class HomeShell extends StatefulWidget {
@@ -23,6 +24,7 @@ class _HomeShellState extends State<HomeShell> {
     (label: '库存查询', icon: Icons.search_rounded),
     (label: '盒子', icon: Icons.grid_view_rounded),
     (label: '待入库', icon: Icons.inbox_rounded),
+    (label: '焊接', icon: Icons.handyman_rounded),
     (label: '设置', icon: Icons.settings_outlined),
   ];
 
@@ -95,6 +97,7 @@ class _HomeShellState extends State<HomeShell> {
                   SearchPage(),
                   BoxesPage(),
                   PendingPage(),
+                  WeldPage(),
                   SettingsPage(),
                 ],
               ),

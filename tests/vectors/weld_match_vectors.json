@@ -1,0 +1,5757 @@
+{
+ "board": {
+  "file": "InteractiveBOM_PCB1_2026-10-30.html",
+  "matched_rows": 40,
+  "row_count": 82,
+  "rows": [
+   {
+    "matched": [],
+    "name": "0V",
+    "note": "",
+    "row": {
+     "footprint": "测试点",
+     "model": "",
+     "refs": [
+      "0V",
+      "0V",
+      "+5V",
+      "A3.3V",
+      "GND",
+      "VIN"
+     ],
+     "value": "测试点"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "C1",
+    "note": "",
+    "row": {
+     "footprint": "C0805",
+     "model": "CGA0805X5R476M100MT",
+     "refs": [
+      "C1"
+     ],
+     "value": "47uF"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "22",
+      "name": "贴片电容(MLCC)",
+      "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；104K",
+      "pn": "100nF",
+      "qty": 21.0,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": "50V"
+     },
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 7,
+      "label": "2-24",
+      "name": "贴片电容(MLCC)",
+      "note": "",
+      "pn": "100nF",
+      "qty": null,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "C2",
+    "note": "",
+    "row": {
+     "footprint": "C0603",
+     "model": "CL10B104KB8NNNC",
+     "refs": [
+      "C2",
+      "C11",
+      "C14",
+      "C16",
+      "C24",
+      "C25",
+      "C27",
+      "C28",
+      "C29",
+      "C33",
+      "C34",
+      "C64",
+      "C71",
+      "C67",
+      "C69"
+     ],
+     "value": "100nF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "8",
+       "box_name": "0402电容",
+       "col": 0,
+       "label": "5",
+       "name": "贴片电容(MLCC)",
+       "note": "电容",
+       "pn": "100nF",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "16V 10%"
+      },
+      "why": "同值但封装不同（BOM C0603 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 3,
+      "label": "24",
+      "name": "贴片电容(MLCC)",
+      "note": "X5R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；106K",
+      "pn": "10uF",
+      "qty": 34.0,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": "10V"
+     }
+    ],
+    "name": "C3",
+    "note": "",
+    "row": {
+     "footprint": "C0603",
+     "model": "CL10A106MA8NRNC",
+     "refs": [
+      "C3",
+      "C8",
+      "C9",
+      "C10",
+      "C13",
+      "C72"
+     ],
+     "value": "10uF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "8",
+       "box_name": "0402电容",
+       "col": 3,
+       "label": "8",
+       "name": "贴片电容(MLCC)",
+       "note": "电容",
+       "pn": "10uF",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "16V 20%"
+      },
+      "why": "同值但封装不同（BOM C0603 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 6,
+      "label": "2-23",
+      "name": "MLCC",
+      "note": "",
+      "pn": "1uF",
+      "qty": -5.0,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": "50V"
+     }
+    ],
+    "name": "C4",
+    "note": "",
+    "row": {
+     "footprint": "C0603",
+     "model": "CL10A105KB8NNNC",
+     "refs": [
+      "C4",
+      "C6",
+      "C7",
+      "C17",
+      "C26"
+     ],
+     "value": "1uF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "1",
+       "box_name": "电阻",
+       "col": 2,
+       "label": "1-23",
+       "name": "MLCC",
+       "note": "",
+       "pn": "1uF",
+       "qty": null,
+       "row": 5,
+       "spec": "0805",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM C0603 / 库存 0805）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "C5",
+    "note": "",
+    "row": {
+     "footprint": "CAP-SMD_BD6.3-L6.6-W6.6-FD",
+     "model": "JVJ50V47M6x8",
+     "refs": [
+      "C5"
+     ],
+     "value": "47uF"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 3,
+      "label": "24",
+      "name": "贴片电容(MLCC)",
+      "note": "X5R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；106K",
+      "pn": "10uF",
+      "qty": 34.0,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": "10V"
+     }
+    ],
+    "name": "C12",
+    "note": "",
+    "row": {
+     "footprint": "C0603",
+     "model": "CL10A106MA8NRNC",
+     "refs": [
+      "C12"
+     ],
+     "value": "10uF/25V"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "8",
+       "box_name": "0402电容",
+       "col": 3,
+       "label": "8",
+       "name": "贴片电容(MLCC)",
+       "note": "电容",
+       "pn": "10uF",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "16V 20%"
+      },
+      "why": "同值但封装不同（BOM C0603 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "C22",
+    "note": "",
+    "row": {
+     "footprint": "CAP-SMD_L6.0-W3.2-R-RD",
+     "model": "TAJC226K025RNJ",
+     "refs": [
+      "C22"
+     ],
+     "value": "22uF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "8",
+       "box_name": "0402电容",
+       "col": 0,
+       "label": "9",
+       "name": "贴片电容(MLCC)",
+       "note": "电容",
+       "pn": "22uF",
+       "qty": null,
+       "row": 2,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "16V 20%"
+      },
+      "why": "同值但封装不同（BOM CAP-SMD_L6.0-W3.2-R-RD / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "C30",
+    "note": "",
+    "row": {
+     "footprint": "C1206",
+     "model": "GRM31C5C1H104JA01L",
+     "refs": [
+      "C30",
+      "C32",
+      "C46",
+      "C48"
+     ],
+     "value": "100nF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "8",
+       "box_name": "0402电容",
+       "col": 0,
+       "label": "5",
+       "name": "贴片电容(MLCC)",
+       "note": "电容",
+       "pn": "100nF",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "16V 10%"
+      },
+      "why": "同值但封装不同（BOM C1206 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 0,
+      "label": "21",
+      "name": "贴片电容(MLCC)",
+      "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；103K",
+      "pn": "10nF",
+      "qty": 50.0,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": "50V"
+     }
+    ],
+    "name": "C31",
+    "note": "",
+    "row": {
+     "footprint": "C0603",
+     "model": "0603B103J500NT",
+     "refs": [
+      "C31",
+      "C35",
+      "C39",
+      "C45",
+      "C47",
+      "C49",
+      "C50",
+      "C51"
+     ],
+     "value": "10nF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "8",
+       "box_name": "0402电容",
+       "col": 3,
+       "label": "4",
+       "name": "贴片电容(MLCC)",
+       "note": "电容",
+       "pn": "10nF",
+       "qty": null,
+       "row": 0,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "50V 10%"
+      },
+      "why": "同值但封装不同（BOM C0603 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "7",
+      "box_name": "芯片",
+      "col": 0,
+      "label": "25",
+      "name": "贴片电容(MLCC)",
+      "note": "",
+      "pn": "10uF",
+      "qty": -2.0,
+      "row": 6,
+      "spec": "1206",
+      "unit": "个",
+      "voltage": "50V"
+     }
+    ],
+    "name": "C42",
+    "note": "",
+    "row": {
+     "footprint": "C1206",
+     "model": "HGC1206R5106K500NSPJ",
+     "refs": [
+      "C42",
+      "C43"
+     ],
+     "value": "10uF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "8",
+       "box_name": "0402电容",
+       "col": 3,
+       "label": "8",
+       "name": "贴片电容(MLCC)",
+       "note": "电容",
+       "pn": "10uF",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "16V 20%"
+      },
+      "why": "同值但封装不同（BOM C1206 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "CN1",
+    "note": "",
+    "row": {
+     "footprint": "CONN-TH_WJ2EDGRC-5.08-5P",
+     "model": "WJ2EDGRC-5.08-05P-14-00A",
+     "refs": [
+      "CN1",
+      "CN2"
+     ],
+     "value": "WJ2EDGRC-5.08-05P-14-00A"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "D2",
+    "note": "",
+    "row": {
+     "footprint": "SOD-123_L2.7-W1.6-LS3.7-FD",
+     "model": "B5819W",
+     "refs": [
+      "D2"
+     ],
+     "value": "B5819W"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "D3",
+    "note": "",
+    "row": {
+     "footprint": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL",
+     "model": "SRV05-4",
+     "refs": [
+      "D3",
+      "D7"
+     ],
+     "value": "SRV05-4"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 2,
+      "label": "3",
+      "name": "肖特基二极管",
+      "note": "https://item.taobao.com/item.htm?id=848014510626&mi_id=0000pJLbkQne6_uzuXS_5-vlczNJT0w1qpU4IHsI8_tp3DQ；丝印KL4，0.2A",
+      "pn": "BAT54S",
+      "qty": 100.0,
+      "row": 0,
+      "spec": "SOT-23",
+      "unit": "个",
+      "voltage": "30V"
+     }
+    ],
+    "name": "D6",
+    "note": "型号归一 BAT54S215→BAT54S",
+    "row": {
+     "footprint": "SOT-23-3_L3.0-W1.7-P0.95-LS2.9-BR",
+     "model": "BAT54S,215",
+     "refs": [
+      "D6",
+      "D1",
+      "D10",
+      "D15",
+      "D16"
+     ],
+     "value": "BAT54S,215"
+    },
+    "suggestions": [
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 2,
+       "label": "3",
+       "name": "肖特基二极管",
+       "note": "https://item.taobao.com/item.htm?id=848014510626&mi_id=0000pJLbkQne6_uzuXS_5-vlczNJT0w1qpU4IHsI8_tp3DQ；丝印KL4，0.2A",
+       "pn": "BAT54S",
+       "qty": 100.0,
+       "row": 0,
+       "spec": "SOT-23",
+       "unit": "个",
+       "voltage": "30V"
+      },
+      "why": "型号相似 1.00，封装一致"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "F1",
+    "note": "",
+    "row": {
+     "footprint": "F1206",
+     "model": "nSMD005",
+     "refs": [
+      "F1"
+     ],
+     "value": "nSMD005"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "F5",
+    "note": "",
+    "row": {
+     "footprint": "F1206",
+     "model": "SMD1206-100-30",
+     "refs": [
+      "F5"
+     ],
+     "value": "SMD1206-100-30"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "FPC1",
+    "note": "",
+    "row": {
+     "footprint": "FPC-SMD_6P-P0.50_XUNPU_FPC-05F-6PH20",
+     "model": "FPC-05F-6PH20",
+     "refs": [
+      "FPC1"
+     ],
+     "value": "FPC-05F-6PH20"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "4",
+      "box_name": "电源",
+      "col": 0,
+      "label": "21",
+      "name": "",
+      "note": "NR4018",
+      "pn": "47uH",
+      "qty": -1.0,
+      "row": 5,
+      "spec": "",
+      "unit": "",
+      "voltage": ""
+     },
+     {
+      "box": "4",
+      "box_name": "电源",
+      "col": 1,
+      "label": "22",
+      "name": "",
+      "note": "NR3015",
+      "pn": "4.7uH",
+      "qty": null,
+      "row": 5,
+      "spec": "",
+      "unit": "",
+      "voltage": ""
+     }
+    ],
+    "name": "L1",
+    "note": "同型号多料号",
+    "row": {
+     "footprint": "IND-SMD_L7.0-W6.6",
+     "model": "FXL0630-4R7-M",
+     "refs": [
+      "L1"
+     ],
+     "value": "4.7uH"
+    },
+    "suggestions": [
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "4",
+       "box_name": "电源",
+       "col": 0,
+       "label": "21",
+       "name": "",
+       "note": "NR4018",
+       "pn": "47uH",
+       "qty": -1.0,
+       "row": 5,
+       "spec": "",
+       "unit": "",
+       "voltage": ""
+      },
+      "why": "型号相似 1.00，封装未登记"
+     },
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "4",
+       "box_name": "电源",
+       "col": 1,
+       "label": "22",
+       "name": "",
+       "note": "NR3015",
+       "pn": "4.7uH",
+       "qty": null,
+       "row": 5,
+       "spec": "",
+       "unit": "",
+       "voltage": ""
+      },
+      "why": "型号相似 1.00，封装未登记"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "L2",
+    "note": "",
+    "row": {
+     "footprint": "L0603",
+     "model": "BLM18AG601SN1D",
+     "refs": [
+      "L2"
+     ],
+     "value": "BLM18AG601SN1D"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "4",
+      "box_name": "电源",
+      "col": 0,
+      "label": "21",
+      "name": "",
+      "note": "NR4018",
+      "pn": "47uH",
+      "qty": -1.0,
+      "row": 5,
+      "spec": "",
+      "unit": "",
+      "voltage": ""
+     },
+     {
+      "box": "4",
+      "box_name": "电源",
+      "col": 1,
+      "label": "22",
+      "name": "",
+      "note": "NR3015",
+      "pn": "4.7uH",
+      "qty": null,
+      "row": 5,
+      "spec": "",
+      "unit": "",
+      "voltage": ""
+     }
+    ],
+    "name": "L4",
+    "note": "同型号多料号",
+    "row": {
+     "footprint": "IND-SMD_L4.6-W4.1-A",
+     "model": "SRG0420-4R7-M",
+     "refs": [
+      "L4"
+     ],
+     "value": "4.7uH"
+    },
+    "suggestions": [
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "4",
+       "box_name": "电源",
+       "col": 0,
+       "label": "21",
+       "name": "",
+       "note": "NR4018",
+       "pn": "47uH",
+       "qty": -1.0,
+       "row": 5,
+       "spec": "",
+       "unit": "",
+       "voltage": ""
+      },
+      "why": "型号相似 1.00，封装未登记"
+     },
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "4",
+       "box_name": "电源",
+       "col": 1,
+       "label": "22",
+       "name": "",
+       "note": "NR3015",
+       "pn": "4.7uH",
+       "qty": null,
+       "row": 5,
+       "spec": "",
+       "unit": "",
+       "voltage": ""
+      },
+      "why": "型号相似 1.00，封装未登记"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "L5",
+    "note": "",
+    "row": {
+     "footprint": "L0603",
+     "model": "CBG160808U121T",
+     "refs": [
+      "L5"
+     ],
+     "value": "CBG160808U121T"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "SCREW3",
+    "note": "",
+    "row": {
+     "footprint": "M3螺丝孔",
+     "model": "",
+     "refs": [
+      "SCREW3"
+     ],
+     "value": "M3螺丝"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 6,
+      "label": "2-7",
+      "name": "直插可调电阻",
+      "note": "",
+      "pn": "10K",
+      "qty": -6.0,
+      "row": 1,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R2",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "0603WAF1002T5E",
+     "refs": [
+      "R2",
+      "R13"
+     ],
+     "value": "10kΩ"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "6",
+       "box_name": "0402电阻",
+       "col": 1,
+       "label": "6",
+       "name": "直插可调电阻",
+       "note": "电阻",
+       "pn": "10K",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "1%"
+      },
+      "why": "同值但封装不同（BOM R0603 / 库存 0402）"
+     },
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 0,
+       "label": "9",
+       "name": "可调电阻 / 电位器",
+       "note": "https://item.taobao.com/item.htm?id=771447371526&mi_id=0000HN9EWX-QnK5BwTPY1lSLHwL9k0yuRielruSZDKm49Ck；金属陶瓷微调电位器",
+       "pn": "10K-3x3",
+       "qty": 10.0,
+       "row": 2,
+       "spec": "3x3",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM R0603 / 库存 3X3）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "R3",
+    "note": "",
+    "row": {
+     "footprint": "RES-TH_L16.5-W3.5-P7.50-D0.8-S2.10",
+     "model": "14D470K",
+     "refs": [
+      "R3"
+     ],
+     "value": "4.3nF@1kHz"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 6,
+      "label": "2-7",
+      "name": "直插可调电阻",
+      "note": "",
+      "pn": "10K",
+      "qty": -6.0,
+      "row": 1,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R4",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "0603WAF1002T5E",
+     "refs": [
+      "R4",
+      "R6"
+     ],
+     "value": "10K"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "6",
+       "box_name": "0402电阻",
+       "col": 1,
+       "label": "6",
+       "name": "直插可调电阻",
+       "note": "电阻",
+       "pn": "10K",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "1%"
+      },
+      "why": "同值但封装不同（BOM R0603 / 库存 0402）"
+     },
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 0,
+       "label": "9",
+       "name": "可调电阻 / 电位器",
+       "note": "https://item.taobao.com/item.htm?id=771447371526&mi_id=0000HN9EWX-QnK5BwTPY1lSLHwL9k0yuRielruSZDKm49Ck；金属陶瓷微调电位器",
+       "pn": "10K-3x3",
+       "qty": 10.0,
+       "row": 2,
+       "spec": "3x3",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM R0603 / 库存 3X3）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "R5",
+    "note": "",
+    "row": {
+     "footprint": "R1206",
+     "model": "ERA-8VRW5111V",
+     "refs": [
+      "R5",
+      "R22"
+     ],
+     "value": "5.11kΩ"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 3,
+      "label": "16",
+      "name": "贴片电阻",
+      "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+      "pn": "1K",
+      "qty": 100.0,
+      "row": 3,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     },
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 7,
+      "label": "2-4",
+      "name": "贴片电阻",
+      "note": "",
+      "pn": "1K",
+      "qty": null,
+      "row": 0,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R8",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "AR03BTB1001",
+     "refs": [
+      "R8",
+      "R9",
+      "R12",
+      "R15",
+      "R16",
+      "R21",
+      "R23",
+      "R24",
+      "R34",
+      "R44",
+      "R47"
+     ],
+     "value": "1kΩ"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "6",
+       "box_name": "0402电阻",
+       "col": 2,
+       "label": "3",
+       "name": "贴片电阻",
+       "note": "电阻",
+       "pn": "1K",
+       "qty": null,
+       "row": 0,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "1%"
+      },
+      "why": "同值但封装不同（BOM R0603 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "R11",
+    "note": "",
+    "row": {
+     "footprint": "R1206",
+     "model": "FRC1206F1R20TS",
+     "refs": [
+      "R11"
+     ],
+     "value": "1.2Ω"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "R18",
+    "note": "",
+    "row": {
+     "footprint": "R0805",
+     "model": "0805W8F1500T5E",
+     "refs": [
+      "R18"
+     ],
+     "value": "150Ω"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 1,
+       "label": "14",
+       "name": "贴片电阻",
+       "note": "±1%；https://item.taobao.com/item.htm?id=946942231371&mi_id=0000t_UMkFyc--Pzb2U3RC7KEaqgaXmus5Xk6adgHbqqRsE",
+       "pn": "150R",
+       "qty": 100.0,
+       "row": 3,
+       "spec": "0603",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM R0805 / 库存 0603）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 4,
+      "label": "2-1",
+      "name": "贴片电阻",
+      "note": "标签模糊 疑为 0Ω",
+      "pn": "0R",
+      "qty": null,
+      "row": 0,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R29",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "0603WAF0000T5E",
+     "refs": [
+      "R29",
+      "R31"
+     ],
+     "value": "0"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "1",
+       "box_name": "电阻",
+       "col": 0,
+       "label": "1-1",
+       "name": "贴片电阻",
+       "note": "",
+       "pn": "0R",
+       "qty": null,
+       "row": 0,
+       "spec": "0805",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM R0603 / 库存 0805）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "SCREW1",
+    "note": "",
+    "row": {
+     "footprint": "M3螺丝",
+     "model": "",
+     "refs": [
+      "SCREW1",
+      "SCREW2",
+      "SCREW4"
+     ],
+     "value": "M3螺丝"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "BOOT",
+    "note": "",
+    "row": {
+     "footprint": "SW-SMD_4P-L4.2-W3.2-P2.15-LS4.6-1",
+     "model": "TS3425BA",
+     "refs": [
+      "BOOT",
+      "RES"
+     ],
+     "value": "TS3425BA"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "U2",
+    "note": "",
+    "row": {
+     "footprint": "VQFN-20_L5.0-W5.0-P0.65-TL-EP3.2",
+     "model": "TPS7A4701MRGWREP",
+     "refs": [
+      "U2"
+     ],
+     "value": "TPS7A4701MRGWREP"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "U3",
+    "note": "",
+    "row": {
+     "footprint": "PWRM-TH_B0505S-1WR3",
+     "model": "B0505S-1WR3",
+     "refs": [
+      "U3"
+     ],
+     "value": "200kHz~340kHz"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "U4",
+    "note": "",
+    "row": {
+     "footprint": "WIRELM-SMD_ESP32-S3-WROOM-1U",
+     "model": "ESP32-S3-WROOM-1U-N16R8",
+     "refs": [
+      "U4"
+     ],
+     "value": "2.4GHz"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "6",
+      "name": "芯片",
+      "note": "https://item.taobao.com/item.htm?id=846499291521&mi_id=0000mQyJQu8wWZccbBQiMwwSegtgXTFkpNmOammPCWo_NZk；丝印SZL，LED背光驱动",
+      "pn": "TPS61169DCKR",
+      "qty": 9.0,
+      "row": 1,
+      "spec": "SC70-5",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "U5",
+    "note": "",
+    "row": {
+     "footprint": "SC-70-5_L2.1-W1.3-P0.65-LS2.1-BR",
+     "model": "TPS61169DCKR",
+     "refs": [
+      "U5"
+     ],
+     "value": "TPS61169DCKR"
+    },
+    "suggestions": [
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 1,
+       "label": "6",
+       "name": "芯片",
+       "note": "https://item.taobao.com/item.htm?id=846499291521&mi_id=0000mQyJQu8wWZccbBQiMwwSegtgXTFkpNmOammPCWo_NZk；丝印SZL，LED背光驱动",
+       "pn": "TPS61169DCKR",
+       "qty": 9.0,
+       "row": 1,
+       "spec": "SC70-5",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "型号相似 1.00，封装一致"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 3,
+      "label": "8",
+      "name": "静电和浪涌保护(TVS / ESD)",
+      "note": "https://item.taobao.com/item.htm?id=1063511122007&mi_id=0000kw00-2KeogpM7womNGSBegL-W9szQZZjBc5kXFXEYNg；单向，兼容P6KE13A",
+      "pn": "SMBJ13A",
+      "qty": 9.0,
+      "row": 1,
+      "spec": "DO-214AA",
+      "unit": "个",
+      "voltage": "13V"
+     }
+    ],
+    "name": "U6",
+    "note": "",
+    "row": {
+     "footprint": "SMB_L4.6-W3.5-LS5.3-RD",
+     "model": "SMBJ13A",
+     "refs": [
+      "U6"
+     ],
+     "value": "SMBJ13A"
+    },
+    "suggestions": [
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 3,
+       "label": "8",
+       "name": "静电和浪涌保护(TVS / ESD)",
+       "note": "https://item.taobao.com/item.htm?id=1063511122007&mi_id=0000kw00-2KeogpM7womNGSBegL-W9szQZZjBc5kXFXEYNg；单向，兼容P6KE13A",
+       "pn": "SMBJ13A",
+       "qty": 9.0,
+       "row": 1,
+       "spec": "DO-214AA",
+       "unit": "个",
+       "voltage": "13V"
+      },
+      "why": "型号相似 1.00，封装一致"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "U7",
+    "note": "",
+    "row": {
+     "footprint": "SOIC-16_L9.9-W3.9-P1.27-LS6.0-BL",
+     "model": "CA-IS3761HN",
+     "refs": [
+      "U7"
+     ],
+     "value": "CA-IS3761HN"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "U8",
+    "note": "",
+    "row": {
+     "footprint": "TSSOP-24_L7.8-W4.4-P0.65-LS6.4-BL",
+     "model": "AD7124-4BRUZ",
+     "refs": [
+      "U8"
+     ],
+     "value": "AD7124-4BRUZ"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "U15",
+    "note": "",
+    "row": {
+     "footprint": "CAP-TH_L6.5-W2.5-P7.50-D0.6",
+     "model": "70Y20125",
+     "refs": [
+      "U15",
+      "U16"
+     ],
+     "value": "1nF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "1",
+       "box_name": "电阻",
+       "col": 1,
+       "label": "1-18",
+       "name": "MLCC",
+       "note": "",
+       "pn": "1nF",
+       "qty": null,
+       "row": 4,
+       "spec": "0805",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM CAP-TH_L6.5-W2.5-P7.50-D0.6 / 库存 0805）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "U44",
+    "note": "",
+    "row": {
+     "footprint": "SOT-89-3_L4.5-W2.5-P1.50-LS4.2-BR",
+     "model": "HT7333-A",
+     "refs": [
+      "U44",
+      "U13"
+     ],
+     "value": "HT7333-A"
+    },
+    "suggestions": [
+     {
+      "score": 0.93,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 0,
+       "label": "5",
+       "name": "线性稳压器(LDO)",
+       "note": "https://item.taobao.com/item.htm?id=558102024556&mi_id=0000LnxYwEsT7yiEnxh7LPASDS3c42BNVQ_lwHylWjWMxk0；3.3V输出，低功耗三端稳压",
+       "pn": "HT7333A-1",
+       "qty": 15.0,
+       "row": 1,
+       "spec": "SOT-89",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "型号相似 0.93，封装一致"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "USBC1",
+    "note": "",
+    "row": {
+     "footprint": "USB-C_SMD-TYPE-C-31-M-12_1",
+     "model": "TYPE-C-31-M-12",
+     "refs": [
+      "USBC1"
+     ],
+     "value": "TYPE-C-31-M-12"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "CN4",
+    "note": "",
+    "row": {
+     "footprint": "CONN-TH_2P-P5.08_WJ2EDGRC-5.08-2P",
+     "model": "WJ2EDGRC-5.08-02P-14-00A",
+     "refs": [
+      "CN4",
+      "CN3"
+     ],
+     "value": "WJ2EDGRC-5.08-02P-14-00A"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 2,
+      "label": "23",
+      "name": "贴片电容(MLCC)",
+      "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；475K",
+      "pn": "4.7uF",
+      "qty": 41.0,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": "16V"
+     }
+    ],
+    "name": "C18",
+    "note": "",
+    "row": {
+     "footprint": "C0603_NEW",
+     "model": "CL10A475KA8NQNC",
+     "refs": [
+      "C18",
+      "C38",
+      "C54",
+      "C55",
+      "C56",
+      "C57",
+      "C58",
+      "C59",
+      "C61"
+     ],
+     "value": "4.7uF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "1",
+       "box_name": "电阻",
+       "col": 3,
+       "label": "1-24",
+       "name": "贴片电容(MLCC)",
+       "note": "",
+       "pn": "4.7uF",
+       "qty": null,
+       "row": 5,
+       "spec": "0805",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM C0603_NEW / 库存 0805）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "22",
+      "name": "贴片电容(MLCC)",
+      "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；104K",
+      "pn": "100nF",
+      "qty": 21.0,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": "50V"
+     },
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 7,
+      "label": "2-24",
+      "name": "贴片电容(MLCC)",
+      "note": "",
+      "pn": "100nF",
+      "qty": null,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "C19",
+    "note": "",
+    "row": {
+     "footprint": "C0603",
+     "model": "",
+     "refs": [
+      "C19",
+      "C21",
+      "C36",
+      "C41",
+      "C52",
+      "C53",
+      "C65",
+      "C20",
+      "C66",
+      "C68"
+     ],
+     "value": "100nF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "8",
+       "box_name": "0402电容",
+       "col": 0,
+       "label": "5",
+       "name": "贴片电容(MLCC)",
+       "note": "电容",
+       "pn": "100nF",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "16V 10%"
+      },
+      "why": "同值但封装不同（BOM C0603 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 5,
+      "label": "2-26",
+      "name": "贴片电容(MLCC)",
+      "note": "",
+      "pn": "22uF",
+      "qty": -3.0,
+      "row": 6,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": "16V"
+     }
+    ],
+    "name": "C23",
+    "note": "",
+    "row": {
+     "footprint": "C0603",
+     "model": "",
+     "refs": [
+      "C23",
+      "C44",
+      "C15"
+     ],
+     "value": "22uF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "8",
+       "box_name": "0402电容",
+       "col": 0,
+       "label": "9",
+       "name": "贴片电容(MLCC)",
+       "note": "电容",
+       "pn": "22uF",
+       "qty": null,
+       "row": 2,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "16V 20%"
+      },
+      "why": "同值但封装不同（BOM C0603 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "22",
+      "name": "贴片电容(MLCC)",
+      "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；104K",
+      "pn": "100nF",
+      "qty": 21.0,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": "50V"
+     },
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 7,
+      "label": "2-24",
+      "name": "贴片电容(MLCC)",
+      "note": "",
+      "pn": "100nF",
+      "qty": null,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "C37",
+    "note": "",
+    "row": {
+     "footprint": "C0603_NEW",
+     "model": "CC0603KRX7R9BB104",
+     "refs": [
+      "C37",
+      "C40",
+      "C60",
+      "C62"
+     ],
+     "value": "100nF"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "8",
+       "box_name": "0402电容",
+       "col": 0,
+       "label": "5",
+       "name": "贴片电容(MLCC)",
+       "note": "电容",
+       "pn": "100nF",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "16V 10%"
+      },
+      "why": "同值但封装不同（BOM C0603_NEW / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 6,
+      "label": "2-23",
+      "name": "MLCC",
+      "note": "",
+      "pn": "1uF",
+      "qty": -5.0,
+      "row": 5,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": "50V"
+     }
+    ],
+    "name": "C63",
+    "note": "",
+    "row": {
+     "footprint": "C0603",
+     "model": "",
+     "refs": [
+      "C63"
+     ],
+     "value": "1uF/0603/25V"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "1",
+       "box_name": "电阻",
+       "col": 2,
+       "label": "1-23",
+       "name": "MLCC",
+       "note": "",
+       "pn": "1uF",
+       "qty": null,
+       "row": 5,
+       "spec": "0805",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM C0603 / 库存 0805）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "CN5",
+    "note": "",
+    "row": {
+     "footprint": "OUT2  RGBTFT  7寸",
+     "model": "KH-CL0.5-H2.0-50PS",
+     "refs": [
+      "CN5"
+     ],
+     "value": "OUT2  RGBTFT  7寸"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "CN6",
+    "note": "",
+    "row": {
+     "footprint": "CONN-TH_4P-P5.08_JP4",
+     "model": "LAIL-PTB5.08-4P-GN-02-WC",
+     "refs": [
+      "CN6"
+     ],
+     "value": "LAIL-PTB5.08-4P-GN-02-WC"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "D9",
+    "note": "",
+    "row": {
+     "footprint": "LL-34_L3.5-W1.5-RD",
+     "model": "ZMM16",
+     "refs": [
+      "D9"
+     ],
+     "value": "ZMM16"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 0,
+      "label": "1",
+      "name": "稳压二极管",
+      "note": "https://item.taobao.com/item.htm?id=1060275844363&mi_id=0000X0lOvp3A4dwAIpZ-JR3y9hUWJ8VE8j4m0B_Usad3-LY；圆柱型，0.5W",
+      "pn": "ZMM6V8",
+      "qty": 99.0,
+      "row": 0,
+      "spec": "LL-34",
+      "unit": "个",
+      "voltage": "6.8V"
+     }
+    ],
+    "name": "D11",
+    "note": "",
+    "row": {
+     "footprint": "LL-34_L3.5-W1.5-RD",
+     "model": "ZMM6V8",
+     "refs": [
+      "D11"
+     ],
+     "value": "ZMM6V8"
+    },
+    "suggestions": [
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 0,
+       "label": "1",
+       "name": "稳压二极管",
+       "note": "https://item.taobao.com/item.htm?id=1060275844363&mi_id=0000X0lOvp3A4dwAIpZ-JR3y9hUWJ8VE8j4m0B_Usad3-LY；圆柱型，0.5W",
+       "pn": "ZMM6V8",
+       "qty": 99.0,
+       "row": 0,
+       "spec": "LL-34",
+       "unit": "个",
+       "voltage": "6.8V"
+      },
+      "why": "型号相似 1.00，封装一致"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "D12",
+    "note": "",
+    "row": {
+     "footprint": "SOD-123_L2.7-W1.6-LS3.7-R-RD",
+     "model": "1N5819W",
+     "refs": [
+      "D12"
+     ],
+     "value": "1N5819W"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "2",
+      "name": "通用二极管",
+      "note": "https://item.taobao.com/item.htm?id=540463522240&mi_id=0000Xs-eepSRuKYSKlbjARDmUAjEi8aS2XgY1q_FCp2UW3E；丝印T4",
+      "pn": "1N4148WS",
+      "qty": 99.0,
+      "row": 0,
+      "spec": "SOD-323",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "D14",
+    "note": "",
+    "row": {
+     "footprint": "SOD-323_L1.8-W1.3-LS2.5-RD",
+     "model": "1N4148WS",
+     "refs": [
+      "D14"
+     ],
+     "value": "1N4148WS"
+    },
+    "suggestions": [
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 1,
+       "label": "2",
+       "name": "通用二极管",
+       "note": "https://item.taobao.com/item.htm?id=540463522240&mi_id=0000Xs-eepSRuKYSKlbjARDmUAjEi8aS2XgY1q_FCp2UW3E；丝印T4",
+       "pn": "1N4148WS",
+       "qty": 99.0,
+       "row": 0,
+       "spec": "SOD-323",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "型号相似 1.00，封装一致"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "L3",
+    "note": "",
+    "row": {
+     "footprint": "IND-SMD_L2.5-W2.0_MHCHL2520",
+     "model": "1239AS-H-100M=P2",
+     "refs": [
+      "L3"
+     ],
+     "value": "10uH"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "L6",
+    "note": "",
+    "row": {
+     "footprint": "IND-SMD_L4.0-W4.0",
+     "model": "PNR4020-100-M",
+     "refs": [
+      "L6",
+      "L8"
+     ],
+     "value": "10uH"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "LED1",
+    "note": "",
+    "row": {
+     "footprint": "LED_0805",
+     "model": "",
+     "refs": [
+      "LED1"
+     ],
+     "value": "LED_0805-R"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 6,
+      "label": "2-11",
+      "name": "贴片电阻",
+      "note": "",
+      "pn": "24K",
+      "qty": -2.0,
+      "row": 2,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R1",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "",
+     "refs": [
+      "R1",
+      "R25"
+     ],
+     "value": "24K"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 6,
+      "label": "2-15",
+      "name": "贴片电阻",
+      "note": "",
+      "pn": "75K",
+      "qty": -1.0,
+      "row": 3,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R7",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "",
+     "refs": [
+      "R7"
+     ],
+     "value": "75K"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 6,
+      "label": "2-7",
+      "name": "直插可调电阻",
+      "note": "",
+      "pn": "10K",
+      "qty": -6.0,
+      "row": 1,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R10",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "",
+     "refs": [
+      "R10",
+      "R14",
+      "R41",
+      "R48"
+     ],
+     "value": "10K"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "6",
+       "box_name": "0402电阻",
+       "col": 1,
+       "label": "6",
+       "name": "直插可调电阻",
+       "note": "电阻",
+       "pn": "10K",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "1%"
+      },
+      "why": "同值但封装不同（BOM R0603 / 库存 0402）"
+     },
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 0,
+       "label": "9",
+       "name": "可调电阻 / 电位器",
+       "note": "https://item.taobao.com/item.htm?id=771447371526&mi_id=0000HN9EWX-QnK5BwTPY1lSLHwL9k0yuRielruSZDKm49Ck；金属陶瓷微调电位器",
+       "pn": "10K-3x3",
+       "qty": 10.0,
+       "row": 2,
+       "spec": "3x3",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM R0603 / 库存 3X3）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 6,
+      "label": "2-7",
+      "name": "直插可调电阻",
+      "note": "",
+      "pn": "10K",
+      "qty": -6.0,
+      "row": 1,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R17",
+    "note": "",
+    "row": {
+     "footprint": "R0603_NEW",
+     "model": "0603WAF1002T5E",
+     "refs": [
+      "R17",
+      "R19",
+      "R30",
+      "R35",
+      "R36",
+      "R37",
+      "R38",
+      "R39",
+      "R40"
+     ],
+     "value": "10kΩ"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "6",
+       "box_name": "0402电阻",
+       "col": 1,
+       "label": "6",
+       "name": "直插可调电阻",
+       "note": "电阻",
+       "pn": "10K",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "1%"
+      },
+      "why": "同值但封装不同（BOM R0603_NEW / 库存 0402）"
+     },
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 0,
+       "label": "9",
+       "name": "可调电阻 / 电位器",
+       "note": "https://item.taobao.com/item.htm?id=771447371526&mi_id=0000HN9EWX-QnK5BwTPY1lSLHwL9k0yuRielruSZDKm49Ck；金属陶瓷微调电位器",
+       "pn": "10K-3x3",
+       "qty": 10.0,
+       "row": 2,
+       "spec": "3x3",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM R0603_NEW / 库存 3X3）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "7",
+      "box_name": "芯片",
+      "col": 3,
+      "label": "4",
+      "name": "直插可调电阻",
+      "note": "蓝白可调电阻 直插",
+      "pn": "10K",
+      "qty": null,
+      "row": 0,
+      "spec": "",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R20",
+    "note": "",
+    "row": {
+     "footprint": "RES-ADJ-SMD_3P-L3.0-W3.8-P1.75-BR",
+     "model": "TC33X-2-103E",
+     "refs": [
+      "R20"
+     ],
+     "value": "10kΩ"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "6",
+       "box_name": "0402电阻",
+       "col": 1,
+       "label": "6",
+       "name": "直插可调电阻",
+       "note": "电阻",
+       "pn": "10K",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "1%"
+      },
+      "why": "同值但封装不同（BOM RES-ADJ-SMD_3P-L3.0-W3.8-P1.75-BR / 库存 0402）"
+     },
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 0,
+       "label": "9",
+       "name": "可调电阻 / 电位器",
+       "note": "https://item.taobao.com/item.htm?id=771447371526&mi_id=0000HN9EWX-QnK5BwTPY1lSLHwL9k0yuRielruSZDKm49Ck；金属陶瓷微调电位器",
+       "pn": "10K-3x3",
+       "qty": 10.0,
+       "row": 2,
+       "spec": "3x3",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM RES-ADJ-SMD_3P-L3.0-W3.8-P1.75-BR / 库存 3X3）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 2,
+      "label": "19",
+      "name": "贴片电阻",
+      "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+      "pn": "130K",
+      "qty": 99.0,
+      "row": 4,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R26",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "",
+     "refs": [
+      "R26"
+     ],
+     "value": "130K"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 4,
+      "label": "2-17",
+      "name": "贴片电阻",
+      "note": "",
+      "pn": "120K",
+      "qty": null,
+      "row": 4,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R27",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "0603WAF1203T5E",
+     "refs": [
+      "R27"
+     ],
+     "value": "120kΩ"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 2,
+      "label": "15",
+      "name": "贴片电阻",
+      "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+      "pn": "470R",
+      "qty": 99.0,
+      "row": 3,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R28",
+    "note": "",
+    "row": {
+     "footprint": "R0603_NEW",
+     "model": "0603WAF4700T5E",
+     "refs": [
+      "R28"
+     ],
+     "value": "470Ω"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 6,
+      "label": "2-7",
+      "name": "直插可调电阻",
+      "note": "",
+      "pn": "10K",
+      "qty": -6.0,
+      "row": 1,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R32",
+    "note": "",
+    "row": {
+     "footprint": "R0603_NEW",
+     "model": "WR06X103JTL",
+     "refs": [
+      "R32"
+     ],
+     "value": "10kΩ"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "6",
+       "box_name": "0402电阻",
+       "col": 1,
+       "label": "6",
+       "name": "直插可调电阻",
+       "note": "电阻",
+       "pn": "10K",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "1%"
+      },
+      "why": "同值但封装不同（BOM R0603_NEW / 库存 0402）"
+     },
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 0,
+       "label": "9",
+       "name": "可调电阻 / 电位器",
+       "note": "https://item.taobao.com/item.htm?id=771447371526&mi_id=0000HN9EWX-QnK5BwTPY1lSLHwL9k0yuRielruSZDKm49Ck；金属陶瓷微调电位器",
+       "pn": "10K-3x3",
+       "qty": 10.0,
+       "row": 2,
+       "spec": "3x3",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "同值但封装不同（BOM R0603_NEW / 库存 3X3）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 3,
+      "label": "20",
+      "name": "贴片电阻",
+      "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+      "pn": "150K",
+      "qty": 100.0,
+      "row": 4,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R33",
+    "note": "",
+    "row": {
+     "footprint": "R0603_NEW",
+     "model": "0603WAF1503T5E",
+     "refs": [
+      "R33"
+     ],
+     "value": "150kΩ"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 4,
+      "label": "2-9",
+      "name": "贴片电阻",
+      "note": "",
+      "pn": "20K",
+      "qty": -1.0,
+      "row": 2,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R42",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "",
+     "refs": [
+      "R42"
+     ],
+     "value": "20K"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 0,
+      "label": "17",
+      "name": "贴片电阻",
+      "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+      "pn": "39K",
+      "qty": 99.0,
+      "row": 4,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R43",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "",
+     "refs": [
+      "R43"
+     ],
+     "value": "39K"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "18",
+      "name": "贴片电阻",
+      "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+      "pn": "100K",
+      "qty": 98.0,
+      "row": 4,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     },
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 7,
+      "label": "2-16",
+      "name": "贴片电阻",
+      "note": "",
+      "pn": "100K",
+      "qty": null,
+      "row": 3,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R45",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "",
+     "refs": [
+      "R45",
+      "R50"
+     ],
+     "value": "100K"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "6",
+       "box_name": "0402电阻",
+       "col": 1,
+       "label": "10",
+       "name": "贴片电阻",
+       "note": "电阻",
+       "pn": "100K",
+       "qty": null,
+       "row": 2,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "1%"
+      },
+      "why": "同值但封装不同（BOM R0603 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 7,
+      "label": "2-8",
+      "name": "贴片电阻",
+      "note": "",
+      "pn": "13K",
+      "qty": -1.0,
+      "row": 1,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "R46",
+    "note": "",
+    "row": {
+     "footprint": "R0603",
+     "model": "",
+     "refs": [
+      "R46"
+     ],
+     "value": "13K"
+    },
+    "suggestions": [
+     {
+      "score": 0.6,
+      "slot": {
+       "box": "6",
+       "box_name": "0402电阻",
+       "col": 2,
+       "label": "7",
+       "name": "贴片电阻",
+       "note": "电阻",
+       "pn": "13K",
+       "qty": null,
+       "row": 1,
+       "spec": "0402",
+       "unit": "个",
+       "voltage": "1%"
+      },
+      "why": "同值但封装不同（BOM R0603 / 库存 0402）"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "R49",
+    "note": "",
+    "row": {
+     "footprint": "R0805",
+     "model": "CR0603J10K0P05Z",
+     "refs": [
+      "R49"
+     ],
+     "value": "100"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "10",
+      "name": "DC-DC电源芯片",
+      "note": "https://item.taobao.com/item.htm?id=758533162242&mi_id=0000s1W2FPNqbOHLJ3bDqM4vSBJaDuJVPN21ujWjUo8mVB8；同步整流降压",
+      "pn": "SGM61410XN6G/TR",
+      "qty": 12.0,
+      "row": 2,
+      "spec": "SOT-23-6",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "U1",
+    "note": "型号相近 SGM61410XN6GJSM/SGM61410XN6G",
+    "row": {
+     "footprint": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL_3",
+     "model": "SGM61410XN6G-JSM",
+     "refs": [
+      "U1",
+      "U9"
+     ],
+     "value": "SGM61410XN6G-JSM"
+    },
+    "suggestions": [
+     {
+      "score": 0.89,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 1,
+       "label": "10",
+       "name": "DC-DC电源芯片",
+       "note": "https://item.taobao.com/item.htm?id=758533162242&mi_id=0000s1W2FPNqbOHLJ3bDqM4vSBJaDuJVPN21ujWjUo8mVB8；同步整流降压",
+       "pn": "SGM61410XN6G/TR",
+       "qty": 12.0,
+       "row": 2,
+       "spec": "SOT-23-6",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "型号相似 0.89，封装一致"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "U10",
+    "note": "",
+    "row": {
+     "footprint": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL",
+     "model": "SX1308",
+     "refs": [
+      "U10"
+     ],
+     "value": "SX1308"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "7",
+      "box_name": "芯片",
+      "col": 0,
+      "label": "17",
+      "name": "保险丝",
+      "note": "快充诱骗芯片",
+      "pn": "CH224A",
+      "qty": -1.0,
+      "row": 4,
+      "spec": "",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "U11",
+    "note": "",
+    "row": {
+     "footprint": "ESSOP-10_L4.9-W3.9-P1.0-LS6.0-TL-EP",
+     "model": "CH224A",
+     "refs": [
+      "U11"
+     ],
+     "value": "CH224A"
+    },
+    "suggestions": [
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "7",
+       "box_name": "芯片",
+       "col": 0,
+       "label": "17",
+       "name": "保险丝",
+       "note": "快充诱骗芯片",
+       "pn": "CH224A",
+       "qty": -1.0,
+       "row": 4,
+       "spec": "",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "型号相似 1.00，封装未登记"
+     }
+    ]
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 2,
+      "label": "7",
+      "name": "模数转换芯片ADC",
+      "note": "https://item.taobao.com/item.htm?id=859121128561&mi_id=00008_ktkN0-IqLh1GA-uRKuN-fr5CCn3bBETMrifUhakt4；16位",
+      "pn": "ADS1115IDGSR",
+      "qty": 5.0,
+      "row": 1,
+      "spec": "VSSOP-10",
+      "unit": "个",
+      "voltage": ""
+     }
+    ],
+    "name": "U12",
+    "note": "",
+    "row": {
+     "footprint": "MSOP-10_L3.0-W3.0-P0.50-LS5.0-BL",
+     "model": "ADS1115IDGSR",
+     "refs": [
+      "U12"
+     ],
+     "value": "ADS1115IDGSR"
+    },
+    "suggestions": [
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 2,
+       "label": "7",
+       "name": "模数转换芯片ADC",
+       "note": "https://item.taobao.com/item.htm?id=859121128561&mi_id=00008_ktkN0-IqLh1GA-uRKuN-fr5CCn3bBETMrifUhakt4；16位",
+       "pn": "ADS1115IDGSR",
+       "qty": 5.0,
+       "row": 1,
+       "spec": "VSSOP-10",
+       "unit": "个",
+       "voltage": ""
+      },
+      "why": "型号相似 1.00，封装一致"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "D18",
+    "note": "",
+    "row": {
+     "footprint": "SMA_L4.3-W2.6-LS5.0-FD",
+     "model": "SS34",
+     "refs": [
+      "D18"
+     ],
+     "value": "SS34"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "Q1",
+    "note": "",
+    "row": {
+     "footprint": "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR",
+     "model": "AO3400A",
+     "refs": [
+      "Q1"
+     ],
+     "value": "AO3400A"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [
+     {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 3,
+      "label": "4",
+      "name": "静电和浪涌保护(TVS / ESD)",
+      "note": "https://item.taobao.com/item.htm?id=810512492487&mi_id=0000H2BCEyz4Ev07AyvsWifp_d2k6bXDrujGuU2RIYWUbw8；单向",
+      "pn": "SMAJ33A",
+      "qty": 28.0,
+      "row": 0,
+      "spec": "DO-214AC",
+      "unit": "个",
+      "voltage": "33V"
+     }
+    ],
+    "name": "D4",
+    "note": "",
+    "row": {
+     "footprint": "SMA_L4.3-W2.6-LS5.0-RD",
+     "model": "SMAJ33A",
+     "refs": [
+      "D4",
+      "D8",
+      "D13",
+      "D19"
+     ],
+     "value": "SMAJ33A"
+    },
+    "suggestions": [
+     {
+      "score": 1.0,
+      "slot": {
+       "box": "10",
+       "box_name": "温度计",
+       "col": 3,
+       "label": "4",
+       "name": "静电和浪涌保护(TVS / ESD)",
+       "note": "https://item.taobao.com/item.htm?id=810512492487&mi_id=0000H2BCEyz4Ev07AyvsWifp_d2k6bXDrujGuU2RIYWUbw8；单向",
+       "pn": "SMAJ33A",
+       "qty": 28.0,
+       "row": 0,
+       "spec": "DO-214AC",
+       "unit": "个",
+       "voltage": "33V"
+      },
+      "why": "型号相似 1.00，封装一致"
+     }
+    ]
+   },
+   {
+    "matched": [],
+    "name": "D5",
+    "note": "",
+    "row": {
+     "footprint": "SMA_L4.3-W2.6-LS5.0-RD",
+     "model": "SS56",
+     "refs": [
+      "D5",
+      "D17"
+     ],
+     "value": "SS56"
+    },
+    "suggestions": []
+   },
+   {
+    "matched": [],
+    "name": "F2",
+    "note": "",
+    "row": {
+     "footprint": "F0805",
+     "model": "0805L005/60XR",
+     "refs": [
+      "F2"
+     ],
+     "value": "0805L005/60XR"
+    },
+    "suggestions": []
+   }
+  ],
+  "suggestion_rows": 5,
+  "title": "PCB1"
+ },
+ "cases": [
+  {
+   "matched": [
+    {
+     "box": "10",
+     "box_name": "温度计",
+     "col": 1,
+     "label": "22",
+     "name": "贴片电容(MLCC)",
+     "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；104K",
+     "pn": "100nF",
+     "qty": 21.0,
+     "row": 5,
+     "spec": "0603",
+     "unit": "个",
+     "voltage": "50V"
+    },
+    {
+     "box": "1",
+     "box_name": "电阻",
+     "col": 7,
+     "label": "2-24",
+     "name": "贴片电容(MLCC)",
+     "note": "",
+     "pn": "100nF",
+     "qty": null,
+     "row": 5,
+     "spec": "0603",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "阻容-贴片封装英制",
+   "note": "",
+   "row": {
+    "footprint": "C0603",
+    "model": "",
+    "refs": [],
+    "value": "100nF"
+   },
+   "suggestions": [
+    {
+     "score": 0.6,
+     "slot": {
+      "box": "8",
+      "box_name": "0402电容",
+      "col": 0,
+      "label": "5",
+      "name": "贴片电容(MLCC)",
+      "note": "电容",
+      "pn": "100nF",
+      "qty": null,
+      "row": 1,
+      "spec": "0402",
+      "unit": "个",
+      "voltage": "16V 10%"
+     },
+     "why": "同值但封装不同（BOM C0603 / 库存 0402）"
+    }
+   ]
+  },
+  {
+   "matched": [
+    {
+     "box": "10",
+     "box_name": "温度计",
+     "col": 1,
+     "label": "22",
+     "name": "贴片电容(MLCC)",
+     "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；104K",
+     "pn": "100nF",
+     "qty": 21.0,
+     "row": 5,
+     "spec": "0603",
+     "unit": "个",
+     "voltage": "50V"
+    },
+    {
+     "box": "1",
+     "box_name": "电阻",
+     "col": 7,
+     "label": "2-24",
+     "name": "贴片电容(MLCC)",
+     "note": "",
+     "pn": "100nF",
+     "qty": null,
+     "row": 5,
+     "spec": "0603",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "阻容-公制封装别名",
+   "note": "",
+   "row": {
+    "footprint": "1608",
+    "model": "",
+    "refs": [],
+    "value": "100nF"
+   },
+   "suggestions": [
+    {
+     "score": 0.6,
+     "slot": {
+      "box": "8",
+      "box_name": "0402电容",
+      "col": 0,
+      "label": "5",
+      "name": "贴片电容(MLCC)",
+      "note": "电容",
+      "pn": "100nF",
+      "qty": null,
+      "row": 1,
+      "spec": "0402",
+      "unit": "个",
+      "voltage": "16V 10%"
+     },
+     "why": "同值但封装不同（BOM 1608 / 库存 0402）"
+    }
+   ]
+  },
+  {
+   "matched": [],
+   "name": "阻容-四环写法",
+   "note": "",
+   "row": {
+    "footprint": "0603",
+    "model": "",
+    "refs": [],
+    "value": "4K7"
+   },
+   "suggestions": [
+    {
+     "score": 0.6,
+     "slot": {
+      "box": "6",
+      "box_name": "0402电阻",
+      "col": 3,
+      "label": "4",
+      "name": "贴片电阻",
+      "note": "电阻",
+      "pn": "4.7K",
+      "qty": null,
+      "row": 0,
+      "spec": "0402",
+      "unit": "个",
+      "voltage": "1%"
+     },
+     "why": "同值但封装不同（BOM 0603 / 库存 0402）"
+    }
+   ]
+  },
+  {
+   "matched": [
+    {
+     "box": "1",
+     "box_name": "电阻",
+     "col": 6,
+     "label": "2-7",
+     "name": "直插可调电阻",
+     "note": "",
+     "pn": "10K",
+     "qty": -6.0,
+     "row": 1,
+     "spec": "0603",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "阻容-Ω与详情后缀",
+   "note": "",
+   "row": {
+    "footprint": "R0603",
+    "model": "",
+    "refs": [],
+    "value": "10kΩ详情"
+   },
+   "suggestions": [
+    {
+     "score": 0.6,
+     "slot": {
+      "box": "6",
+      "box_name": "0402电阻",
+      "col": 1,
+      "label": "6",
+      "name": "直插可调电阻",
+      "note": "电阻",
+      "pn": "10K",
+      "qty": null,
+      "row": 1,
+      "spec": "0402",
+      "unit": "个",
+      "voltage": "1%"
+     },
+     "why": "同值但封装不同（BOM R0603 / 库存 0402）"
+    },
+    {
+     "score": 0.6,
+     "slot": {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 0,
+      "label": "9",
+      "name": "可调电阻 / 电位器",
+      "note": "https://item.taobao.com/item.htm?id=771447371526&mi_id=0000HN9EWX-QnK5BwTPY1lSLHwL9k0yuRielruSZDKm49Ck；金属陶瓷微调电位器",
+      "pn": "10K-3x3",
+      "qty": 10.0,
+      "row": 2,
+      "spec": "3x3",
+      "unit": "个",
+      "voltage": ""
+     },
+     "why": "同值但封装不同（BOM R0603 / 库存 3X3）"
+    }
+   ]
+  },
+  {
+   "matched": [
+    {
+     "box": "10",
+     "box_name": "温度计",
+     "col": 1,
+     "label": "22",
+     "name": "贴片电容(MLCC)",
+     "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；104K",
+     "pn": "100nF",
+     "qty": 21.0,
+     "row": 5,
+     "spec": "0603",
+     "unit": "个",
+     "voltage": "50V"
+    },
+    {
+     "box": "1",
+     "box_name": "电阻",
+     "col": 7,
+     "label": "2-24",
+     "name": "贴片电容(MLCC)",
+     "note": "",
+     "pn": "100nF",
+     "qty": null,
+     "row": 5,
+     "spec": "0603",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "阻容-容差介质",
+   "note": "介质 X7R、容差 ±10%（未参与匹配）",
+   "row": {
+    "footprint": "0603",
+    "model": "",
+    "refs": [],
+    "value": "100nF ±10% 50V X7R"
+   },
+   "suggestions": [
+    {
+     "score": 0.6,
+     "slot": {
+      "box": "8",
+      "box_name": "0402电容",
+      "col": 0,
+      "label": "5",
+      "name": "贴片电容(MLCC)",
+      "note": "电容",
+      "pn": "100nF",
+      "qty": null,
+      "row": 1,
+      "spec": "0402",
+      "unit": "个",
+      "voltage": "16V 10%"
+     },
+     "why": "同值但封装不同（BOM 0603 / 库存 0402）"
+    }
+   ]
+  },
+  {
+   "matched": [],
+   "name": "阻容-带频率后缀",
+   "note": "",
+   "row": {
+    "footprint": "0603",
+    "model": "",
+    "refs": [],
+    "value": "4.3nF@1kHz"
+   },
+   "suggestions": []
+  },
+  {
+   "matched": [
+    {
+     "box": "1",
+     "box_name": "电阻",
+     "col": 4,
+     "label": "2-1",
+     "name": "贴片电阻",
+     "note": "标签模糊 疑为 0Ω",
+     "pn": "0R",
+     "qty": null,
+     "row": 0,
+     "spec": "0603",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "阻容-0欧",
+   "note": "",
+   "row": {
+    "footprint": "R0603",
+    "model": "",
+    "refs": [],
+    "value": "0"
+   },
+   "suggestions": [
+    {
+     "score": 0.6,
+     "slot": {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 0,
+      "label": "1-1",
+      "name": "贴片电阻",
+      "note": "",
+      "pn": "0R",
+      "qty": null,
+      "row": 0,
+      "spec": "0805",
+      "unit": "个",
+      "voltage": ""
+     },
+     "why": "同值但封装不同（BOM R0603 / 库存 0805）"
+    }
+   ]
+  },
+  {
+   "matched": [
+    {
+     "box": "1",
+     "box_name": "电阻",
+     "col": 0,
+     "label": "1-1",
+     "name": "贴片电阻",
+     "note": "",
+     "pn": "0R",
+     "qty": null,
+     "row": 0,
+     "spec": "0805",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "阻容-0R",
+   "note": "",
+   "row": {
+    "footprint": "0805",
+    "model": "",
+    "refs": [],
+    "value": "0R"
+   },
+   "suggestions": [
+    {
+     "score": 0.6,
+     "slot": {
+      "box": "1",
+      "box_name": "电阻",
+      "col": 4,
+      "label": "2-1",
+      "name": "贴片电阻",
+      "note": "标签模糊 疑为 0Ω",
+      "pn": "0R",
+      "qty": null,
+      "row": 0,
+      "spec": "0603",
+      "unit": "个",
+      "voltage": ""
+     },
+     "why": "同值但封装不同（BOM 0805 / 库存 0603）"
+    }
+   ]
+  },
+  {
+   "matched": [
+    {
+     "box": "8",
+     "box_name": "0402电容",
+     "col": 3,
+     "label": "8",
+     "name": "贴片电容(MLCC)",
+     "note": "电容",
+     "pn": "10uF",
+     "qty": null,
+     "row": 1,
+     "spec": "0402",
+     "unit": "个",
+     "voltage": "16V 20%"
+    },
+    {
+     "box": "10",
+     "box_name": "温度计",
+     "col": 3,
+     "label": "24",
+     "name": "贴片电容(MLCC)",
+     "note": "X5R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；106K",
+     "pn": "10uF",
+     "qty": 34.0,
+     "row": 5,
+     "spec": "0603",
+     "unit": "个",
+     "voltage": "10V"
+    },
+    {
+     "box": "1",
+     "box_name": "电阻",
+     "col": 1,
+     "label": "1-26",
+     "name": "贴片电容(MLCC)",
+     "note": "",
+     "pn": "10uF",
+     "qty": null,
+     "row": 6,
+     "spec": "0805",
+     "unit": "个",
+     "voltage": "25V 10%"
+    },
+    {
+     "box": "7",
+     "box_name": "芯片",
+     "col": 0,
+     "label": "25",
+     "name": "贴片电容(MLCC)",
+     "note": "",
+     "pn": "10uF",
+     "qty": -2.0,
+     "row": 6,
+     "spec": "1206",
+     "unit": "个",
+     "voltage": "50V"
+    }
+   ],
+   "name": "阻容-同值多封装",
+   "note": "同值多封装",
+   "row": {
+    "footprint": "",
+    "model": "",
+    "refs": [],
+    "value": "10uF"
+   },
+   "suggestions": [
+    {
+     "score": 0.7,
+     "slot": {
+      "box": "8",
+      "box_name": "0402电容",
+      "col": 3,
+      "label": "8",
+      "name": "贴片电容(MLCC)",
+      "note": "电容",
+      "pn": "10uF",
+      "qty": null,
+      "row": 1,
+      "spec": "0402",
+      "unit": "个",
+      "voltage": "16V 20%"
+     },
+     "why": "同值，库存没登记封装"
+    }
+   ]
+  },
+  {
+   "matched": [],
+   "name": "阻容-封装对不上",
+   "note": "",
+   "row": {
+    "footprint": "1206",
+    "model": "",
+    "refs": [],
+    "value": "100nF"
+   },
+   "suggestions": [
+    {
+     "score": 0.6,
+     "slot": {
+      "box": "8",
+      "box_name": "0402电容",
+      "col": 0,
+      "label": "5",
+      "name": "贴片电容(MLCC)",
+      "note": "电容",
+      "pn": "100nF",
+      "qty": null,
+      "row": 1,
+      "spec": "0402",
+      "unit": "个",
+      "voltage": "16V 10%"
+     },
+     "why": "同值但封装不同（BOM 1206 / 库存 0402）"
+    }
+   ]
+  },
+  {
+   "matched": [],
+   "name": "阻容-库里没有的值",
+   "note": "",
+   "row": {
+    "footprint": "0603",
+    "model": "",
+    "refs": [],
+    "value": "47uF"
+   },
+   "suggestions": []
+  },
+  {
+   "matched": [
+    {
+     "box": "10",
+     "box_name": "温度计",
+     "col": 1,
+     "label": "2",
+     "name": "通用二极管",
+     "note": "https://item.taobao.com/item.htm?id=540463522240&mi_id=0000Xs-eepSRuKYSKlbjARDmUAjEi8aS2XgY1q_FCp2UW3E；丝印T4",
+     "pn": "1N4148WS",
+     "qty": 99.0,
+     "row": 0,
+     "spec": "SOD-323",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "型号-原样",
+   "note": "",
+   "row": {
+    "footprint": "SOD-323",
+    "model": "1N4148WS",
+    "refs": [],
+    "value": ""
+   },
+   "suggestions": [
+    {
+     "score": 1.0,
+     "slot": {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "2",
+      "name": "通用二极管",
+      "note": "https://item.taobao.com/item.htm?id=540463522240&mi_id=0000Xs-eepSRuKYSKlbjARDmUAjEi8aS2XgY1q_FCp2UW3E；丝印T4",
+      "pn": "1N4148WS",
+      "qty": 99.0,
+      "row": 0,
+      "spec": "SOD-323",
+      "unit": "个",
+      "voltage": ""
+     },
+     "why": "型号相似 1.00，封装一致"
+    }
+   ]
+  },
+  {
+   "matched": [
+    {
+     "box": "10",
+     "box_name": "温度计",
+     "col": 1,
+     "label": "2",
+     "name": "通用二极管",
+     "note": "https://item.taobao.com/item.htm?id=540463522240&mi_id=0000Xs-eepSRuKYSKlbjARDmUAjEi8aS2XgY1q_FCp2UW3E；丝印T4",
+     "pn": "1N4148WS",
+     "qty": 99.0,
+     "row": 0,
+     "spec": "SOD-323",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "型号-去掉包装后缀",
+   "note": "",
+   "row": {
+    "footprint": "SOD-323",
+    "model": "1N4148",
+    "refs": [],
+    "value": ""
+   },
+   "suggestions": [
+    {
+     "score": 1.0,
+     "slot": {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "2",
+      "name": "通用二极管",
+      "note": "https://item.taobao.com/item.htm?id=540463522240&mi_id=0000Xs-eepSRuKYSKlbjARDmUAjEi8aS2XgY1q_FCp2UW3E；丝印T4",
+      "pn": "1N4148WS",
+      "qty": 99.0,
+      "row": 0,
+      "spec": "SOD-323",
+      "unit": "个",
+      "voltage": ""
+     },
+     "why": "型号相似 1.00，封装一致"
+    }
+   ]
+  },
+  {
+   "matched": [
+    {
+     "box": "7",
+     "box_name": "芯片",
+     "col": 2,
+     "label": "7",
+     "name": "存储芯片",
+     "note": "存储芯片",
+     "pn": "W25Q64FVSIG",
+     "qty": null,
+     "row": 1,
+     "spec": "",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "型号-后缀归一",
+   "note": "",
+   "row": {
+    "footprint": "",
+    "model": "W25Q64FVSIG",
+    "refs": [],
+    "value": ""
+   },
+   "suggestions": [
+    {
+     "score": 1.0,
+     "slot": {
+      "box": "7",
+      "box_name": "芯片",
+      "col": 2,
+      "label": "7",
+      "name": "存储芯片",
+      "note": "存储芯片",
+      "pn": "W25Q64FVSIG",
+      "qty": null,
+      "row": 1,
+      "spec": "",
+      "unit": "个",
+      "voltage": ""
+     },
+     "why": "型号相似 1.00，封装未登记"
+    }
+   ]
+  },
+  {
+   "matched": [],
+   "name": "型号-数字骨架挡住",
+   "note": "",
+   "row": {
+    "footprint": "",
+    "model": "W25Q32FVSIG",
+    "refs": [],
+    "value": ""
+   },
+   "suggestions": []
+  },
+  {
+   "matched": [
+    {
+     "box": "4",
+     "box_name": "电源",
+     "col": 0,
+     "label": "21",
+     "name": "",
+     "note": "NR4018",
+     "pn": "47uH",
+     "qty": -1.0,
+     "row": 5,
+     "spec": "",
+     "unit": "",
+     "voltage": ""
+    }
+   ],
+   "name": "型号-电感值相近但不认",
+   "note": "",
+   "row": {
+    "footprint": "",
+    "model": "47uH",
+    "refs": [],
+    "value": "47uH"
+   },
+   "suggestions": [
+    {
+     "score": 1.0,
+     "slot": {
+      "box": "4",
+      "box_name": "电源",
+      "col": 0,
+      "label": "21",
+      "name": "",
+      "note": "NR4018",
+      "pn": "47uH",
+      "qty": -1.0,
+      "row": 5,
+      "spec": "",
+      "unit": "",
+      "voltage": ""
+     },
+     "why": "型号相似 1.00，封装未登记"
+    }
+   ]
+  },
+  {
+   "matched": [
+    {
+     "box": "4",
+     "box_name": "电源",
+     "col": 1,
+     "label": "22",
+     "name": "",
+     "note": "NR3015",
+     "pn": "4.7uH",
+     "qty": null,
+     "row": 5,
+     "spec": "",
+     "unit": "",
+     "voltage": ""
+    }
+   ],
+   "name": "型号-4.7uH 也不认 47uH",
+   "note": "",
+   "row": {
+    "footprint": "",
+    "model": "",
+    "refs": [],
+    "value": "4.7uH"
+   },
+   "suggestions": [
+    {
+     "score": 1.0,
+     "slot": {
+      "box": "4",
+      "box_name": "电源",
+      "col": 1,
+      "label": "22",
+      "name": "",
+      "note": "NR3015",
+      "pn": "4.7uH",
+      "qty": null,
+      "row": 5,
+      "spec": "",
+      "unit": "",
+      "voltage": ""
+     },
+     "why": "型号相似 1.00，封装未登记"
+    }
+   ]
+  },
+  {
+   "matched": [],
+   "name": "型号-立创编号不是型号",
+   "note": "",
+   "row": {
+    "footprint": "0603",
+    "model": "C1591",
+    "refs": [],
+    "value": ""
+   },
+   "suggestions": []
+  },
+  {
+   "matched": [],
+   "name": "型号-测试点不匹配",
+   "note": "",
+   "row": {
+    "footprint": "",
+    "model": "测试点",
+    "refs": [],
+    "value": ""
+   },
+   "suggestions": []
+  },
+  {
+   "matched": [
+    {
+     "box": "10",
+     "box_name": "温度计",
+     "col": 1,
+     "label": "10",
+     "name": "DC-DC电源芯片",
+     "note": "https://item.taobao.com/item.htm?id=758533162242&mi_id=0000s1W2FPNqbOHLJ3bDqM4vSBJaDuJVPN21ujWjUo8mVB8；同步整流降压",
+     "pn": "SGM61410XN6G/TR",
+     "qty": 12.0,
+     "row": 2,
+     "spec": "SOT-23-6",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "型号-品牌前缀",
+   "note": "型号归一 JLCSGM61410XN6GTR→SGM61410XN6G",
+   "row": {
+    "footprint": "SOT-23-6",
+    "model": "JLC-SGM61410XN6G/TR",
+    "refs": [],
+    "value": ""
+   },
+   "suggestions": [
+    {
+     "score": 1.0,
+     "slot": {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "10",
+      "name": "DC-DC电源芯片",
+      "note": "https://item.taobao.com/item.htm?id=758533162242&mi_id=0000s1W2FPNqbOHLJ3bDqM4vSBJaDuJVPN21ujWjUo8mVB8；同步整流降压",
+      "pn": "SGM61410XN6G/TR",
+      "qty": 12.0,
+      "row": 2,
+      "spec": "SOT-23-6",
+      "unit": "个",
+      "voltage": ""
+     },
+     "why": "型号相似 1.00，封装一致"
+    }
+   ]
+  },
+  {
+   "matched": [
+    {
+     "box": "10",
+     "box_name": "温度计",
+     "col": 1,
+     "label": "10",
+     "name": "DC-DC电源芯片",
+     "note": "https://item.taobao.com/item.htm?id=758533162242&mi_id=0000s1W2FPNqbOHLJ3bDqM4vSBJaDuJVPN21ujWjUo8mVB8；同步整流降压",
+     "pn": "SGM61410XN6G/TR",
+     "qty": 12.0,
+     "row": 2,
+     "spec": "SOT-23-6",
+     "unit": "个",
+     "voltage": ""
+    }
+   ],
+   "name": "型号-型号相近给候选",
+   "note": "型号相近 SGM61410/SGM61410XN6G",
+   "row": {
+    "footprint": "",
+    "model": "SGM61410",
+    "refs": [],
+    "value": ""
+   },
+   "suggestions": [
+    {
+     "score": 0.8,
+     "slot": {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "10",
+      "name": "DC-DC电源芯片",
+      "note": "https://item.taobao.com/item.htm?id=758533162242&mi_id=0000s1W2FPNqbOHLJ3bDqM4vSBJaDuJVPN21ujWjUo8mVB8；同步整流降压",
+      "pn": "SGM61410XN6G/TR",
+      "qty": 12.0,
+      "row": 2,
+      "spec": "SOT-23-6",
+      "unit": "个",
+      "voltage": ""
+     },
+     "why": "型号相似 0.80，封装未登记"
+    }
+   ]
+  },
+  {
+   "matched": [],
+   "name": "型号-封装不同不自动认",
+   "note": "",
+   "row": {
+    "footprint": "SOP-8",
+    "model": "SGM61410XN6G/TR",
+    "refs": [],
+    "value": ""
+   },
+   "suggestions": [
+    {
+     "score": 1.0,
+     "slot": {
+      "box": "10",
+      "box_name": "温度计",
+      "col": 1,
+      "label": "10",
+      "name": "DC-DC电源芯片",
+      "note": "https://item.taobao.com/item.htm?id=758533162242&mi_id=0000s1W2FPNqbOHLJ3bDqM4vSBJaDuJVPN21ujWjUo8mVB8；同步整流降压",
+      "pn": "SGM61410XN6G/TR",
+      "qty": 12.0,
+      "row": 2,
+      "spec": "SOT-23-6",
+      "unit": "个",
+      "voltage": ""
+     },
+     "why": "型号相似 1.00，封装不同（BOM SOP-8 / 库存 SOT236）"
+    }
+   ]
+  },
+  {
+   "matched": [],
+   "name": "空行",
+   "note": "",
+   "row": {
+    "footprint": "",
+    "model": "",
+    "refs": [],
+    "value": ""
+   },
+   "suggestions": []
+  },
+  {
+   "matched": [],
+   "name": "只有位号",
+   "note": "",
+   "row": {
+    "footprint": "",
+    "model": "",
+    "refs": [
+     "R99"
+    ],
+    "value": ""
+   },
+   "suggestions": []
+  }
+ ],
+ "slots": [
+  {
+   "box": "8",
+   "box_name": "0402电容",
+   "col": 0,
+   "label": "1",
+   "name": "贴片电容(MLCC)",
+   "note": "电容",
+   "pn": "1pF",
+   "qty": null,
+   "row": 0,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "50V 1%"
+  },
+  {
+   "box": "8",
+   "box_name": "0402电容",
+   "col": 1,
+   "label": "2",
+   "name": "贴片电容(MLCC)",
+   "note": "电容",
+   "pn": "5.6pF",
+   "qty": null,
+   "row": 0,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "50V 1%"
+  },
+  {
+   "box": "8",
+   "box_name": "0402电容",
+   "col": 2,
+   "label": "3",
+   "name": "贴片电容(MLCC)",
+   "note": "电容",
+   "pn": "22pF",
+   "qty": null,
+   "row": 0,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "50V"
+  },
+  {
+   "box": "8",
+   "box_name": "0402电容",
+   "col": 3,
+   "label": "4",
+   "name": "贴片电容(MLCC)",
+   "note": "电容",
+   "pn": "10nF",
+   "qty": null,
+   "row": 0,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "50V 10%"
+  },
+  {
+   "box": "8",
+   "box_name": "0402电容",
+   "col": 0,
+   "label": "5",
+   "name": "贴片电容(MLCC)",
+   "note": "电容",
+   "pn": "100nF",
+   "qty": null,
+   "row": 1,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "16V 10%"
+  },
+  {
+   "box": "8",
+   "box_name": "0402电容",
+   "col": 1,
+   "label": "6",
+   "name": "贴片电容(MLCC)",
+   "note": "电容",
+   "pn": "100nF",
+   "qty": null,
+   "row": 1,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "50V"
+  },
+  {
+   "box": "8",
+   "box_name": "0402电容",
+   "col": 2,
+   "label": "7",
+   "name": "贴片电容(MLCC)",
+   "note": "电容",
+   "pn": "2.2uF",
+   "qty": null,
+   "row": 1,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "6.3V 20%"
+  },
+  {
+   "box": "8",
+   "box_name": "0402电容",
+   "col": 3,
+   "label": "8",
+   "name": "贴片电容(MLCC)",
+   "note": "电容",
+   "pn": "10uF",
+   "qty": null,
+   "row": 1,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "16V 20%"
+  },
+  {
+   "box": "8",
+   "box_name": "0402电容",
+   "col": 0,
+   "label": "9",
+   "name": "贴片电容(MLCC)",
+   "note": "电容",
+   "pn": "22uF",
+   "qty": null,
+   "row": 2,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "16V 20%"
+  },
+  {
+   "box": "8",
+   "box_name": "0402电容",
+   "col": 1,
+   "label": "10",
+   "name": "贴片电容(MLCC)",
+   "note": "电容",
+   "pn": "22uF",
+   "qty": null,
+   "row": 2,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "50V 20%"
+  },
+  {
+   "box": "6",
+   "box_name": "0402电阻",
+   "col": 0,
+   "label": "1",
+   "name": "贴片电阻",
+   "note": "电阻",
+   "pn": "10R",
+   "qty": null,
+   "row": 0,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "1%"
+  },
+  {
+   "box": "6",
+   "box_name": "0402电阻",
+   "col": 1,
+   "label": "2",
+   "name": "贴片电阻",
+   "note": "电阻",
+   "pn": "330R",
+   "qty": null,
+   "row": 0,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "1%"
+  },
+  {
+   "box": "6",
+   "box_name": "0402电阻",
+   "col": 2,
+   "label": "3",
+   "name": "贴片电阻",
+   "note": "电阻",
+   "pn": "1K",
+   "qty": null,
+   "row": 0,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "1%"
+  },
+  {
+   "box": "6",
+   "box_name": "0402电阻",
+   "col": 3,
+   "label": "4",
+   "name": "贴片电阻",
+   "note": "电阻",
+   "pn": "4.7K",
+   "qty": null,
+   "row": 0,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "1%"
+  },
+  {
+   "box": "6",
+   "box_name": "0402电阻",
+   "col": 0,
+   "label": "5",
+   "name": "贴片电阻",
+   "note": "电阻",
+   "pn": "5.1K",
+   "qty": null,
+   "row": 1,
+   "spec": "0402",
+   "unit": "",
+   "voltage": "1%"
+  },
+  {
+   "box": "6",
+   "box_name": "0402电阻",
+   "col": 1,
+   "label": "6",
+   "name": "直插可调电阻",
+   "note": "电阻",
+   "pn": "10K",
+   "qty": null,
+   "row": 1,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "1%"
+  },
+  {
+   "box": "6",
+   "box_name": "0402电阻",
+   "col": 2,
+   "label": "7",
+   "name": "贴片电阻",
+   "note": "电阻",
+   "pn": "13K",
+   "qty": null,
+   "row": 1,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "1%"
+  },
+  {
+   "box": "6",
+   "box_name": "0402电阻",
+   "col": 3,
+   "label": "8",
+   "name": "贴片电阻",
+   "note": "电阻",
+   "pn": "51K",
+   "qty": null,
+   "row": 1,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "1%"
+  },
+  {
+   "box": "6",
+   "box_name": "0402电阻",
+   "col": 0,
+   "label": "9",
+   "name": "贴片电阻",
+   "note": "电阻",
+   "pn": "68K",
+   "qty": null,
+   "row": 2,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "1%"
+  },
+  {
+   "box": "6",
+   "box_name": "0402电阻",
+   "col": 1,
+   "label": "10",
+   "name": "贴片电阻",
+   "note": "电阻",
+   "pn": "100K",
+   "qty": null,
+   "row": 2,
+   "spec": "0402",
+   "unit": "个",
+   "voltage": "1%"
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 0,
+   "label": "1",
+   "name": "稳压二极管",
+   "note": "https://item.taobao.com/item.htm?id=1060275844363&mi_id=0000X0lOvp3A4dwAIpZ-JR3y9hUWJ8VE8j4m0B_Usad3-LY；圆柱型，0.5W",
+   "pn": "ZMM6V8",
+   "qty": 99.0,
+   "row": 0,
+   "spec": "LL-34",
+   "unit": "个",
+   "voltage": "6.8V"
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 1,
+   "label": "2",
+   "name": "通用二极管",
+   "note": "https://item.taobao.com/item.htm?id=540463522240&mi_id=0000Xs-eepSRuKYSKlbjARDmUAjEi8aS2XgY1q_FCp2UW3E；丝印T4",
+   "pn": "1N4148WS",
+   "qty": 99.0,
+   "row": 0,
+   "spec": "SOD-323",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 2,
+   "label": "3",
+   "name": "肖特基二极管",
+   "note": "https://item.taobao.com/item.htm?id=848014510626&mi_id=0000pJLbkQne6_uzuXS_5-vlczNJT0w1qpU4IHsI8_tp3DQ；丝印KL4，0.2A",
+   "pn": "BAT54S",
+   "qty": 100.0,
+   "row": 0,
+   "spec": "SOT-23",
+   "unit": "个",
+   "voltage": "30V"
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 3,
+   "label": "4",
+   "name": "静电和浪涌保护(TVS / ESD)",
+   "note": "https://item.taobao.com/item.htm?id=810512492487&mi_id=0000H2BCEyz4Ev07AyvsWifp_d2k6bXDrujGuU2RIYWUbw8；单向",
+   "pn": "SMAJ33A",
+   "qty": 28.0,
+   "row": 0,
+   "spec": "DO-214AC",
+   "unit": "个",
+   "voltage": "33V"
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 0,
+   "label": "5",
+   "name": "线性稳压器(LDO)",
+   "note": "https://item.taobao.com/item.htm?id=558102024556&mi_id=0000LnxYwEsT7yiEnxh7LPASDS3c42BNVQ_lwHylWjWMxk0；3.3V输出，低功耗三端稳压",
+   "pn": "HT7333A-1",
+   "qty": 15.0,
+   "row": 1,
+   "spec": "SOT-89",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 1,
+   "label": "6",
+   "name": "芯片",
+   "note": "https://item.taobao.com/item.htm?id=846499291521&mi_id=0000mQyJQu8wWZccbBQiMwwSegtgXTFkpNmOammPCWo_NZk；丝印SZL，LED背光驱动",
+   "pn": "TPS61169DCKR",
+   "qty": 9.0,
+   "row": 1,
+   "spec": "SC70-5",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 2,
+   "label": "7",
+   "name": "模数转换芯片ADC",
+   "note": "https://item.taobao.com/item.htm?id=859121128561&mi_id=00008_ktkN0-IqLh1GA-uRKuN-fr5CCn3bBETMrifUhakt4；16位",
+   "pn": "ADS1115IDGSR",
+   "qty": 5.0,
+   "row": 1,
+   "spec": "VSSOP-10",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 3,
+   "label": "8",
+   "name": "静电和浪涌保护(TVS / ESD)",
+   "note": "https://item.taobao.com/item.htm?id=1063511122007&mi_id=0000kw00-2KeogpM7womNGSBegL-W9szQZZjBc5kXFXEYNg；单向，兼容P6KE13A",
+   "pn": "SMBJ13A",
+   "qty": 9.0,
+   "row": 1,
+   "spec": "DO-214AA",
+   "unit": "个",
+   "voltage": "13V"
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 0,
+   "label": "9",
+   "name": "可调电阻 / 电位器",
+   "note": "https://item.taobao.com/item.htm?id=771447371526&mi_id=0000HN9EWX-QnK5BwTPY1lSLHwL9k0yuRielruSZDKm49Ck；金属陶瓷微调电位器",
+   "pn": "10K-3x3",
+   "qty": 10.0,
+   "row": 2,
+   "spec": "3x3",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 1,
+   "label": "10",
+   "name": "DC-DC电源芯片",
+   "note": "https://item.taobao.com/item.htm?id=758533162242&mi_id=0000s1W2FPNqbOHLJ3bDqM4vSBJaDuJVPN21ujWjUo8mVB8；同步整流降压",
+   "pn": "SGM61410XN6G/TR",
+   "qty": 12.0,
+   "row": 2,
+   "spec": "SOT-23-6",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 0,
+   "label": "13",
+   "name": "贴片电阻",
+   "note": "±1%；https://item.taobao.com/item.htm?id=946942231371&mi_id=0000t_UMkFyc--Pzb2U3RC7KEaqgaXmus5Xk6adgHbqqRsE",
+   "pn": "100R",
+   "qty": 100.0,
+   "row": 3,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 1,
+   "label": "14",
+   "name": "贴片电阻",
+   "note": "±1%；https://item.taobao.com/item.htm?id=946942231371&mi_id=0000t_UMkFyc--Pzb2U3RC7KEaqgaXmus5Xk6adgHbqqRsE",
+   "pn": "150R",
+   "qty": 100.0,
+   "row": 3,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 2,
+   "label": "15",
+   "name": "贴片电阻",
+   "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+   "pn": "470R",
+   "qty": 99.0,
+   "row": 3,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 3,
+   "label": "16",
+   "name": "贴片电阻",
+   "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+   "pn": "1K",
+   "qty": 100.0,
+   "row": 3,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 0,
+   "label": "17",
+   "name": "贴片电阻",
+   "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+   "pn": "39K",
+   "qty": 99.0,
+   "row": 4,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 1,
+   "label": "18",
+   "name": "贴片电阻",
+   "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+   "pn": "100K",
+   "qty": 98.0,
+   "row": 4,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 2,
+   "label": "19",
+   "name": "贴片电阻",
+   "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+   "pn": "130K",
+   "qty": 99.0,
+   "row": 4,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 3,
+   "label": "20",
+   "name": "贴片电阻",
+   "note": "±1%；https://item.taobao.com/item.htm?id=948559560007&mi_id=0000xgt1R6nAMp6E328NnEF7BZrnn3MFyYG2iNQ8Y9asDcs",
+   "pn": "150K",
+   "qty": 100.0,
+   "row": 4,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 0,
+   "label": "21",
+   "name": "贴片电容(MLCC)",
+   "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；103K",
+   "pn": "10nF",
+   "qty": 50.0,
+   "row": 5,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": "50V"
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 1,
+   "label": "22",
+   "name": "贴片电容(MLCC)",
+   "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；104K",
+   "pn": "100nF",
+   "qty": 21.0,
+   "row": 5,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": "50V"
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 2,
+   "label": "23",
+   "name": "贴片电容(MLCC)",
+   "note": "X7R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；475K",
+   "pn": "4.7uF",
+   "qty": 41.0,
+   "row": 5,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": "16V"
+  },
+  {
+   "box": "10",
+   "box_name": "温度计",
+   "col": 3,
+   "label": "24",
+   "name": "贴片电容(MLCC)",
+   "note": "X5R；±10%；https://item.taobao.com/item.htm?id=995485453065&mi_id=0000DYrBzDm1FJRs9_Z2gerOEddmYiUM1GtD2KFxJXD_ipA；106K",
+   "pn": "10uF",
+   "qty": 34.0,
+   "row": 5,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": "10V"
+  },
+  {
+   "box": "4",
+   "box_name": "电源",
+   "col": 2,
+   "label": "15",
+   "name": "DC-DC电源芯片",
+   "note": "低成本",
+   "pn": "SY8301ABC",
+   "qty": null,
+   "row": 3,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "4",
+   "box_name": "电源",
+   "col": 3,
+   "label": "16",
+   "name": "DCDC降压",
+   "note": "SOT-23-5L",
+   "pn": "AP2900TB-A1",
+   "qty": null,
+   "row": 3,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "4",
+   "box_name": "电源",
+   "col": 0,
+   "label": "17",
+   "name": "NMOS",
+   "note": "DFN-8 3x3",
+   "pn": "SED4060GM",
+   "qty": null,
+   "row": 4,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "4",
+   "box_name": "电源",
+   "col": 1,
+   "label": "18",
+   "name": "NMOS",
+   "note": "DFN-5X6",
+   "pn": "JMSL1018AG",
+   "qty": null,
+   "row": 4,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "4",
+   "box_name": "电源",
+   "col": 0,
+   "label": "21",
+   "name": "",
+   "note": "NR4018",
+   "pn": "47uH",
+   "qty": -1.0,
+   "row": 5,
+   "spec": "",
+   "unit": "",
+   "voltage": ""
+  },
+  {
+   "box": "4",
+   "box_name": "电源",
+   "col": 1,
+   "label": "22",
+   "name": "",
+   "note": "NR3015",
+   "pn": "4.7uH",
+   "qty": null,
+   "row": 5,
+   "spec": "",
+   "unit": "",
+   "voltage": ""
+  },
+  {
+   "box": "4",
+   "box_name": "电源",
+   "col": 0,
+   "label": "25",
+   "name": "LDO",
+   "note": "SOT-89-3",
+   "pn": "HT7550-2",
+   "qty": null,
+   "row": 6,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "4",
+   "box_name": "电源",
+   "col": 1,
+   "label": "26",
+   "name": "LDO",
+   "note": "SOT-89 30V",
+   "pn": "HT7533",
+   "qty": null,
+   "row": 6,
+   "spec": "",
+   "unit": "个",
+   "voltage": "30V"
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 0,
+   "label": "1-1",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "0R",
+   "qty": null,
+   "row": 0,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 1,
+   "label": "1-2",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "0.1R",
+   "qty": null,
+   "row": 0,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 2,
+   "label": "1-3",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "15R",
+   "qty": null,
+   "row": 0,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 3,
+   "label": "1-4",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "330R",
+   "qty": null,
+   "row": 0,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 4,
+   "label": "2-1",
+   "name": "贴片电阻",
+   "note": "标签模糊 疑为 0Ω",
+   "pn": "0R",
+   "qty": null,
+   "row": 0,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 5,
+   "label": "2-2",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "51R",
+   "qty": null,
+   "row": 0,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 6,
+   "label": "2-3",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "330R",
+   "qty": null,
+   "row": 0,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 7,
+   "label": "2-4",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "1K",
+   "qty": null,
+   "row": 0,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 0,
+   "label": "1-5",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "5.1K",
+   "qty": null,
+   "row": 1,
+   "spec": "0805",
+   "unit": "",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 1,
+   "label": "1-6",
+   "name": "直插可调电阻",
+   "note": "",
+   "pn": "10K",
+   "qty": null,
+   "row": 1,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 2,
+   "label": "1-7",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "12K",
+   "qty": null,
+   "row": 1,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 3,
+   "label": "1-8",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "15K",
+   "qty": null,
+   "row": 1,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 4,
+   "label": "2-5",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "2.2K",
+   "qty": null,
+   "row": 1,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 5,
+   "label": "2-6",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "5.1K",
+   "qty": null,
+   "row": 1,
+   "spec": "0603",
+   "unit": "",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 6,
+   "label": "2-7",
+   "name": "直插可调电阻",
+   "note": "",
+   "pn": "10K",
+   "qty": -6.0,
+   "row": 1,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 7,
+   "label": "2-8",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "13K",
+   "qty": -1.0,
+   "row": 1,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 0,
+   "label": "1-9",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "15.8K",
+   "qty": null,
+   "row": 2,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 1,
+   "label": "1-10",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "49.9K",
+   "qty": null,
+   "row": 2,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 2,
+   "label": "1-11",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "51K",
+   "qty": null,
+   "row": 2,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 3,
+   "label": "1-12",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "110K",
+   "qty": null,
+   "row": 2,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 4,
+   "label": "2-9",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "20K",
+   "qty": -1.0,
+   "row": 2,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 5,
+   "label": "2-10",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "22K",
+   "qty": null,
+   "row": 2,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 6,
+   "label": "2-11",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "24K",
+   "qty": -2.0,
+   "row": 2,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 7,
+   "label": "2-12",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "27K",
+   "qty": null,
+   "row": 2,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 1,
+   "label": "1-14",
+   "name": "保险丝",
+   "note": "",
+   "pn": "FUSE-0.1A",
+   "qty": null,
+   "row": 3,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 2,
+   "label": "1-15",
+   "name": "MLCC",
+   "note": "",
+   "pn": "15pF",
+   "qty": null,
+   "row": 3,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 3,
+   "label": "1-16",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "22pF",
+   "qty": null,
+   "row": 3,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 4,
+   "label": "2-13",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "30K",
+   "qty": null,
+   "row": 3,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 5,
+   "label": "2-14",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "47K",
+   "qty": null,
+   "row": 3,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 6,
+   "label": "2-15",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "75K",
+   "qty": -1.0,
+   "row": 3,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 7,
+   "label": "2-16",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "100K",
+   "qty": null,
+   "row": 3,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 0,
+   "label": "1-17",
+   "name": "MLCC",
+   "note": "",
+   "pn": "47pF",
+   "qty": null,
+   "row": 4,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 1,
+   "label": "1-18",
+   "name": "MLCC",
+   "note": "",
+   "pn": "1nF",
+   "qty": null,
+   "row": 4,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 2,
+   "label": "1-19",
+   "name": "MLCC",
+   "note": "",
+   "pn": "4.7nF",
+   "qty": null,
+   "row": 4,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 3,
+   "label": "1-20",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "10nF",
+   "qty": null,
+   "row": 4,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 4,
+   "label": "2-17",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "120K",
+   "qty": null,
+   "row": 4,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 5,
+   "label": "2-18",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "180K",
+   "qty": null,
+   "row": 4,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 7,
+   "label": "2-20",
+   "name": "LED",
+   "note": "",
+   "pn": "LED-RED",
+   "qty": null,
+   "row": 4,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 0,
+   "label": "1-21",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "100nF",
+   "qty": null,
+   "row": 5,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": "50V"
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 1,
+   "label": "1-22",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "100nF",
+   "qty": null,
+   "row": 5,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": "50V 10%"
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 2,
+   "label": "1-23",
+   "name": "MLCC",
+   "note": "",
+   "pn": "1uF",
+   "qty": null,
+   "row": 5,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 3,
+   "label": "1-24",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "4.7uF",
+   "qty": null,
+   "row": 5,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 4,
+   "label": "2-21",
+   "name": "MLCC",
+   "note": "",
+   "pn": "1nF",
+   "qty": null,
+   "row": 5,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 5,
+   "label": "2-22",
+   "name": "MLCC",
+   "note": "",
+   "pn": "2.2nF",
+   "qty": null,
+   "row": 5,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 6,
+   "label": "2-23",
+   "name": "MLCC",
+   "note": "",
+   "pn": "1uF",
+   "qty": -5.0,
+   "row": 5,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": "50V"
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 7,
+   "label": "2-24",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "100nF",
+   "qty": null,
+   "row": 5,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 0,
+   "label": "1-25",
+   "name": "MLCC",
+   "note": "",
+   "pn": "100pF",
+   "qty": null,
+   "row": 6,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 1,
+   "label": "1-26",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "10uF",
+   "qty": null,
+   "row": 6,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": "25V 10%"
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 2,
+   "label": "1-27",
+   "name": "",
+   "note": "",
+   "pn": "未知",
+   "qty": null,
+   "row": 6,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 3,
+   "label": "1-28",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "22uF",
+   "qty": null,
+   "row": 6,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 4,
+   "label": "2-25",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "2.2uF",
+   "qty": null,
+   "row": 6,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": "25V"
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 5,
+   "label": "2-26",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "22uF",
+   "qty": -3.0,
+   "row": 6,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": "16V"
+  },
+  {
+   "box": "1",
+   "box_name": "电阻",
+   "col": 7,
+   "label": "2-28",
+   "name": "",
+   "note": "",
+   "pn": "编带剥离辅助工具",
+   "qty": null,
+   "row": 6,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 0,
+   "label": "1",
+   "name": "按键",
+   "note": "贴片按键 黑头按键",
+   "pn": "3*3*2",
+   "qty": null,
+   "row": 0,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 1,
+   "label": "2",
+   "name": "",
+   "note": "",
+   "pn": "330n",
+   "qty": null,
+   "row": 0,
+   "spec": "",
+   "unit": "",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 2,
+   "label": "3",
+   "name": "贴片电阻",
+   "note": "",
+   "pn": "1K",
+   "qty": null,
+   "row": 0,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 3,
+   "label": "4",
+   "name": "直插可调电阻",
+   "note": "蓝白可调电阻 直插",
+   "pn": "10K",
+   "qty": null,
+   "row": 0,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 0,
+   "label": "5",
+   "name": "驱动芯片",
+   "note": "步进电机驱动芯片",
+   "pn": "DRV8834RGER",
+   "qty": null,
+   "row": 1,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 1,
+   "label": "6",
+   "name": "触摸芯片",
+   "note": "触摸芯片",
+   "pn": "TTP224C-BSBN",
+   "qty": null,
+   "row": 1,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 2,
+   "label": "7",
+   "name": "存储芯片",
+   "note": "存储芯片",
+   "pn": "W25Q64FVSIG",
+   "qty": null,
+   "row": 1,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 3,
+   "label": "8",
+   "name": "驱动芯片",
+   "note": "栅极驱动芯片",
+   "pn": "UCC27517DBVR",
+   "qty": null,
+   "row": 1,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 0,
+   "label": "9",
+   "name": "芯片",
+   "note": "语音芯片",
+   "pn": "WT2003H4-16S",
+   "qty": null,
+   "row": 2,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 1,
+   "label": "10",
+   "name": "贴片电阻",
+   "note": "陀螺仪芯片",
+   "pn": "MSA311",
+   "qty": null,
+   "row": 2,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 2,
+   "label": "11",
+   "name": "触摸芯片",
+   "note": "触摸芯片",
+   "pn": "TTP223-BA6-TD",
+   "qty": null,
+   "row": 2,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 3,
+   "label": "12",
+   "name": "运放",
+   "note": "电流检测芯片",
+   "pn": "INA180A3IDBVR",
+   "qty": null,
+   "row": 2,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 0,
+   "label": "13",
+   "name": "LED",
+   "note": "可编程",
+   "pn": "WS2812-2020",
+   "qty": null,
+   "row": 3,
+   "spec": "",
+   "unit": "个",
+   "voltage": "5V"
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 1,
+   "label": "14",
+   "name": "LED",
+   "note": "白色",
+   "pn": "LED-白色",
+   "qty": null,
+   "row": 3,
+   "spec": "0805",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 2,
+   "label": "15",
+   "name": "红外发射二极管",
+   "note": "红外发射二极管 平光",
+   "pn": "红外发射二极管",
+   "qty": null,
+   "row": 3,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 3,
+   "label": "16",
+   "name": "红外接收二极管",
+   "note": "红外接收二极管 平光",
+   "pn": "红外接收二极管",
+   "qty": null,
+   "row": 3,
+   "spec": "0603",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 0,
+   "label": "17",
+   "name": "保险丝",
+   "note": "快充诱骗芯片",
+   "pn": "CH224A",
+   "qty": -1.0,
+   "row": 4,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 0,
+   "label": "21",
+   "name": "MCU",
+   "note": "",
+   "pn": "CW32L011C8U6",
+   "qty": null,
+   "row": 5,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 1,
+   "label": "22",
+   "name": "MCU",
+   "note": "",
+   "pn": "CH32X035G8U6",
+   "qty": null,
+   "row": 5,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 0,
+   "label": "25",
+   "name": "贴片电容(MLCC)",
+   "note": "",
+   "pn": "10uF",
+   "qty": -2.0,
+   "row": 6,
+   "spec": "1206",
+   "unit": "个",
+   "voltage": "50V"
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 1,
+   "label": "26",
+   "name": "电解电容",
+   "note": "电解电容",
+   "pn": "100uF",
+   "qty": null,
+   "row": 6,
+   "spec": "",
+   "unit": "个",
+   "voltage": "50V"
+  },
+  {
+   "box": "7",
+   "box_name": "芯片",
+   "col": 2,
+   "label": "27",
+   "name": "电解电容",
+   "note": "电解电容",
+   "pn": "100uF",
+   "qty": null,
+   "row": 6,
+   "spec": "",
+   "unit": "个",
+   "voltage": "25V"
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 0,
+   "label": "1",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "端子 胶壳",
+   "pn": "MX1.25 3pin",
+   "qty": null,
+   "row": 0,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 1,
+   "label": "2",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "端子 胶壳",
+   "pn": "MX1.25 4pin",
+   "qty": null,
+   "row": 0,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 2,
+   "label": "3",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "端子 胶壳",
+   "pn": "MX1.25 6pin",
+   "qty": null,
+   "row": 0,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 3,
+   "label": "4",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "端子 胶壳",
+   "pn": "MX1.25 6pin",
+   "qty": null,
+   "row": 0,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 0,
+   "label": "5",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "端子 胶壳",
+   "pn": "MX1.25 2pin",
+   "qty": null,
+   "row": 1,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 1,
+   "label": "6",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "端子 胶壳",
+   "pn": "MX1.25 7pin",
+   "qty": null,
+   "row": 1,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 2,
+   "label": "7",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "端子 胶壳",
+   "pn": "MX1.25 7pin",
+   "qty": null,
+   "row": 1,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 0,
+   "label": "9",
+   "name": "胶壳端子",
+   "note": "端子 压接端子",
+   "pn": "MX1.25 1pin",
+   "qty": null,
+   "row": 2,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 0,
+   "label": "13",
+   "name": "连接器",
+   "note": "直插",
+   "pn": "SH2.54 2Pin",
+   "qty": null,
+   "row": 3,
+   "spec": "直插",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 1,
+   "label": "14",
+   "name": "连接器",
+   "note": "直插",
+   "pn": "SH2.54 2Pin",
+   "qty": null,
+   "row": 3,
+   "spec": "直插",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 0,
+   "label": "17",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "母座 立贴",
+   "pn": "MX1.25 2Pin",
+   "qty": null,
+   "row": 4,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 1,
+   "label": "18",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "母座 卧贴",
+   "pn": "MX1.25 2Pin",
+   "qty": null,
+   "row": 4,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 2,
+   "label": "19",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "母座 卧贴",
+   "pn": "MX1.25 4Pin",
+   "qty": null,
+   "row": 4,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 3,
+   "label": "20",
+   "name": "胶壳(线对板 / 线对线)",
+   "note": "母座 卧贴",
+   "pn": "MX1.25 7Pin",
+   "qty": null,
+   "row": 4,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 0,
+   "label": "21",
+   "name": "FFC / FPC连接器",
+   "note": "翻口立贴",
+   "pn": "FPC 6pin",
+   "qty": null,
+   "row": 5,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 1,
+   "label": "22",
+   "name": "FFC / FPC连接器",
+   "note": "翻口立贴",
+   "pn": "FPC 4Pin",
+   "qty": null,
+   "row": 5,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 0,
+   "label": "25",
+   "name": "USB连接器",
+   "note": "公口立贴",
+   "pn": "TypeC 16pin",
+   "qty": null,
+   "row": 6,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 1,
+   "label": "26",
+   "name": "USB连接器",
+   "note": "母口立贴",
+   "pn": "TypeC 6pin",
+   "qty": null,
+   "row": 6,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  },
+  {
+   "box": "9",
+   "box_name": "连接器",
+   "col": 2,
+   "label": "27",
+   "name": "USB连接器",
+   "note": "超短 母座 长度5.1mm",
+   "pn": "TypeC 6Pin",
+   "qty": null,
+   "row": 6,
+   "spec": "",
+   "unit": "个",
+   "voltage": ""
+  }
+ ],
+ "source_db": "stock.db",
+ "version": 1
+}
