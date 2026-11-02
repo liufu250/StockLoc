@@ -182,7 +182,7 @@ class _BoxCard extends StatelessWidget {
                         : CachedNetworkImage(
                             imageUrl: url,
                             httpHeaders: {
-                              'Authorization': 'Bearer ${app.session!.token}',
+                              'Authorization': 'Bearer ${app.session?.token ?? ''}',
                             },
                             fit: BoxFit.contain,
                             placeholder: (_, _) => const Center(

@@ -57,6 +57,7 @@ class _HomeShellState extends State<HomeShell> {
                           child: SyncBadge(
                             phase: sync?.phase ?? SyncPhase.idle,
                             conn: app.conn,
+                            mode: app.mode,
                             lastSyncAt: sync?.lastSyncAt,
                             pending: sync?.pendingCount ?? 0,
                             conflicts: sync?.conflictCount ?? 0,

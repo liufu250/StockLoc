@@ -11,7 +11,9 @@ import '../models.dart';
 /// v1：同步五张表 + 发件箱。
 /// v2：补上搜索用的索引（`slots.label/note`、`parts.name/spec`、`boxes.name`、
 /// `pending_parts.base_pn`）。迁移只加索引，不动数据。
-const int kLocalSchemaVersion = 2;
+/// v3：坚果云同步用的 ops 日志与字段时钟（`dav_ops` / `dav_clock`）。
+/// 只增表，不动已有数据。
+const int kLocalSchemaVersion = 3;
 
 /// 本地库里的一个待同步动作（发件箱一行）。
 class OutboxEntry {
@@ -112,6 +114,7 @@ class LocalDatabase {
   static Future<void> _createSchema(Database db, int version) async {
     await _createV1(db);
     if (version >= 2) await _createV2Indexes(db);
+    if (version >= 3) await _createV3DavTables(db);
   }
 
   static Future<void> _upgrade(Database db, int oldVersion, int newVersion) async {
@@ -119,6 +122,9 @@ class LocalDatabase {
       switch (v) {
         case 2:
           await _createV2Indexes(db);
+          break;
+        case 3:
+          await _createV3DavTables(db);
           break;
       }
     }
@@ -253,6 +259,50 @@ class LocalDatabase {
     );
   }
 
+  /// 坚果云同步的 op 日志：本机发件箱转成 op 后先落这里，发布成功才标记
+  /// `published=1`；拉回来的 op 也按 `op_id` 去重后存进来，qty 折叠要用。
+  static Future<void> _createV3DavTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS dav_ops (
+        op_id TEXT PRIMARY KEY,
+        device TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        hlc TEXT NOT NULL,
+        ts_utc TEXT NOT NULL DEFAULT '',
+        batch TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL DEFAULT '',
+        tbl TEXT NOT NULL,
+        key_json TEXT NOT NULL,
+        field TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'set',
+        old_json TEXT NOT NULL DEFAULT '',
+        new_json TEXT NOT NULL DEFAULT '',
+        delta REAL,
+        schema_v INTEGER NOT NULL DEFAULT 1,
+        published INTEGER NOT NULL DEFAULT 0,
+        intent_id TEXT NOT NULL DEFAULT ''
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_dav_ops_pending '
+      'ON dav_ops(device, published, seq)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_dav_ops_key '
+      'ON dav_ops(tbl, key_json, field)',
+    );
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS dav_clock (
+        tbl TEXT NOT NULL,
+        key_json TEXT NOT NULL,
+        field TEXT NOT NULL,
+        hlc TEXT NOT NULL,
+        op_id TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (tbl, key_json, field)
+      ) WITHOUT ROWID
+    ''');
+  }
+
   // ---------------- meta ----------------
 
   Future<String?> metaValue(String key) async {
@@ -303,7 +353,16 @@ class LocalDatabase {
   /// 换电脑 / 重新配对：本地状态与发件箱全部清掉，等下一次全量。
   Future<void> resetForNewServer() async {
     await db.transaction((txn) async {
-      for (final table in ['boxes', 'slots', 'parts', 'pending_parts', 'bom', 'outbox']) {
+      for (final table in [
+        'boxes',
+        'slots',
+        'parts',
+        'pending_parts',
+        'bom',
+        'outbox',
+        'dav_ops',
+        'dav_clock',
+      ]) {
         await txn.delete(table);
       }
       for (final key in [
@@ -313,9 +372,16 @@ class LocalDatabase {
         'server_id',
         'db_uuid',
         'api',
+        'dav_device',
+        'dav_seq',
+        'dav_hlc_ms',
+        'dav_hlc_counter',
+        'dav_library',
+        'dav_baseline',
       ]) {
         await txn.delete('meta', where: 'k = ?', whereArgs: [key]);
       }
+      await txn.delete('meta', where: "k LIKE 'dav_cursor:%'");
     });
   }
 

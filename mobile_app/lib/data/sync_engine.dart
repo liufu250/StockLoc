@@ -19,6 +19,26 @@ class SyncException implements Exception {
   String toString() => message;
 }
 
+/// 顶部状态条 / 设置页需要的最小同步接口。
+///
+/// 局域网直连（[SyncEngine]）与坚果云（`DavSyncEngine`）各实现一份，
+/// [AppState.sync] 只暴露这些成员，页面不用关心后端是哪一个。
+abstract class SyncController implements Listenable {
+  SyncPhase get phase;
+  DateTime? get lastSyncAt;
+  String? get lastError;
+  int get pendingCount;
+  int get conflictCount;
+  bool get busy;
+
+  Future<void> start();
+  void stop();
+  void dispose();
+  Future<void> onResume();
+  Future<void> syncNow({bool full = false});
+  Future<void> fullSync();
+}
+
 /// 本地库 ←→ 这台电脑 的双向同步。
 ///
 /// 顺序固定（契约 §4.8）：鉴权探活 → 没快照就全量 → 按 FIFO 推发件箱 →
@@ -26,7 +46,7 @@ class SyncException implements Exception {
 /// 盖一下又弹回来」。
 ///
 /// 失败不弹框：只把 [phase] / [lastError] 交给顶部状态条，按指数退避重试。
-class SyncEngine extends ChangeNotifier {
+class SyncEngine extends ChangeNotifier implements SyncController {
   SyncEngine({
     required this.db,
     required this.api,
@@ -43,10 +63,15 @@ class SyncEngine extends ChangeNotifier {
   /// 上次配对时记下的电脑 id；非空时每次同步前先核对，绝不把改动推到另一台电脑。
   final String? Function()? serverId;
 
+  @override
   SyncPhase phase = SyncPhase.idle;
+  @override
   DateTime? lastSyncAt;
+  @override
   String? lastError;
+  @override
   int pendingCount = 0;
+  @override
   int conflictCount = 0;
 
   Timer? _timer;
@@ -55,8 +80,10 @@ class SyncEngine extends ChangeNotifier {
   bool _disposed = false;
   int _attempt = 0;
 
+  @override
   bool get busy => phase == SyncPhase.syncing;
 
+  @override
   Future<void> start() async {
     if (_started) return;
     _started = true;
@@ -64,6 +91,7 @@ class SyncEngine extends ChangeNotifier {
     await syncNow();
   }
 
+  @override
   void stop() {
     _started = false;
     _timer?.cancel();
@@ -78,11 +106,14 @@ class SyncEngine extends ChangeNotifier {
   }
 
   /// App 回前台 / 手动点状态条：立刻同步，不等定时器。
+  @override
   Future<void> onResume() => syncNow();
 
   /// 全量重灌（设置页「重新同步」/ 游标失效）。
+  @override
   Future<void> fullSync() => syncNow(full: true);
 
+  @override
   Future<void> syncNow({bool full = false}) {
     if (_disposed) return Future.value();
     final running = _inFlight;

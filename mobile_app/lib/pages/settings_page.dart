@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api.dart';
+import '../cloud/cloud_session.dart';
+import '../cloud/config.dart';
 import '../data/sync_engine.dart';
 import '../install.dart';
 import '../models.dart';
@@ -10,6 +12,7 @@ import '../theme.dart';
 import '../update.dart';
 import '../update_store.dart';
 import '../widgets.dart';
+import 'login_page.dart';
 
 /// 安装流程的状态机：没有在装 / 等用户在系统设置里授权 / 已拉起安装器。
 enum _InstallStage { none, awaitingPermission, launched }
@@ -465,6 +468,39 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     }
   }
 
+  Future<void> _openLogin() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const LoginPage(fromSettings: true)),
+    );
+  }
+
+  Future<void> _confirmDavLogout() async {
+    final app = AppScope.read(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('退出坚果云账号？', style: TextStyle(fontSize: 16)),
+        content: const Text(
+          '退出后要重新填应用密码才能同步。本机库存和还没同步的改动都会保留。',
+          style: TextStyle(fontSize: 13.5, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+            child: const Text('退出登录'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await app.davLogout();
+  }
+
   /// 主按钮：检查更新 → 下载并安装 → 安装更新（已下载时始终保留这个兜底按钮）。
   String get _updateLabel {
     if (_downloading) return '下载中…';
@@ -482,14 +518,18 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   }
 
   Future<void> _confirmFullSync(AppState app) async {
+    final cloud = app.mode == SyncMode.cloud;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('重新同步全部数据？', style: TextStyle(fontSize: 16)),
-        content: const Text(
-          '会从电脑重新拉一份全量库存覆盖本机缓存；'
-          '本机还没同步的修改（发件箱）会保留，并在之后按顺序重发。',
-          style: TextStyle(fontSize: 13.5, height: 1.5),
+        content: Text(
+          cloud
+              ? '会从坚果云重新拉一份全量库存覆盖本机缓存；'
+                  '本机还没同步的修改（发件箱）会保留，并在之后按顺序重发。'
+              : '会从电脑重新拉一份全量库存覆盖本机缓存；'
+                  '本机还没同步的修改（发件箱）会保留，并在之后按顺序重发。',
+          style: const TextStyle(fontSize: 13.5, height: 1.5),
         ),
         actions: [
           TextButton(
@@ -510,10 +550,46 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
 
   Widget _syncCard(AppState app) {
     final sync = app.sync;
+    if (app.mode == SyncMode.local) {
+      return SectionCard(
+        title: '同步',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '本机模式：数据只存在这台手机上，不联网、不登录账号。',
+              style: TextStyle(
+                  fontSize: 13, height: 1.55, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              '查、改、扫码、蓝牙打印都能用；以后想同步时点下面的按钮登录坚果云，'
+              '本机库存会保留。',
+              style: TextStyle(
+                  fontSize: 11.5, height: 1.5, color: AppColors.placeholder),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              onPressed: _openLogin,
+              icon: const Icon(Icons.cloud_outlined, size: 18),
+              label: const Text('登录并同步'),
+            ),
+          ],
+        ),
+      );
+    }
     final (text, color) = switch (sync?.phase) {
       SyncPhase.syncing => ('正在同步…', AppColors.accent),
-      SyncPhase.online => ('在线，已和电脑同步', AppColors.ok),
-      SyncPhase.offline => ('离线，数据在本机可用', AppColors.warn),
+      SyncPhase.online => (
+          app.mode == SyncMode.cloud ? '已连上坚果云，自动同步' : '在线，已和电脑同步',
+          AppColors.ok
+        ),
+      SyncPhase.offline => (
+          app.mode == SyncMode.cloud
+              ? '未连上坚果云，改动先存在本机'
+              : '离线，数据在本机可用',
+          AppColors.warn
+        ),
       _ => ('等待第一次同步', AppColors.muted),
     };
     final stats = _stats;
@@ -587,12 +663,21 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                     : () => _confirmFullSync(app),
                 child: const Text('重新同步全部'),
               ),
+              if (app.mode == SyncMode.cloud && app.cloud != null)
+                TextButton(
+                  onPressed: _confirmDavLogout,
+                  style: TextButton.styleFrom(
+                      foregroundColor: AppColors.danger),
+                  child: const Text('退出登录'),
+                ),
             ],
           ),
           const SizedBox(height: 6),
-          const Text(
-            '电脑不在线也能查、能改；改动用发件箱存在本机，连上电脑后自动按顺序同步。',
-            style: TextStyle(
+          Text(
+            app.mode == SyncMode.cloud
+                ? '坚果云连不上也能查、能改；改动用发件箱存在本机，连上后自动按顺序同步。'
+                : '电脑不在线也能查、能改；改动用发件箱存在本机，连上电脑后自动按顺序同步。',
+            style: const TextStyle(
                 fontSize: 11.5, height: 1.45, color: AppColors.placeholder),
           ),
         ],
@@ -604,27 +689,47 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final session = app.session;
-    if (session == null) return const SizedBox.shrink();
     final health = app.serverInfo;
+    final cloud = app.cloud;
 
-    final (statusText, statusColor) = switch (app.conn) {
-      ConnState.online => (
-          health == null
-              ? '已连接'
-              : '已连接 · ${health.app} ${health.appVersion}',
-          AppColors.ok
-        ),
-      ConnState.checking => ('正在连接电脑…', AppColors.accent),
-      ConnState.offline => ('连不上电脑', AppColors.warn),
-      ConnState.unknown => ('还没检查', AppColors.muted),
+    final (statusText, statusColor) = switch (app.mode) {
+      SyncMode.local => ('本机模式：不联网，数据只在这台手机上', AppColors.muted),
+      SyncMode.cloud => switch (app.sync?.phase) {
+          SyncPhase.online => ('已连上坚果云', AppColors.ok),
+          SyncPhase.syncing => ('正在同步…', AppColors.accent),
+          SyncPhase.offline => ('未连上坚果云', AppColors.warn),
+          _ => ('还没同步过', AppColors.muted),
+        },
+      _ => switch (app.conn) {
+          ConnState.online => (
+              health == null
+                  ? '已连接'
+                  : '已连接 · ${health.app} ${health.appVersion}',
+              AppColors.ok
+            ),
+          ConnState.checking => ('正在连接电脑…', AppColors.accent),
+          ConnState.offline => ('连不上电脑', AppColors.warn),
+          ConnState.unknown => ('还没检查', AppColors.muted),
+        },
     };
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 6, 14, 24),
       children: [
         SectionCard(
-          title: '连接',
-          trailing: ConnBadge(conn: app.conn),
+          title: app.mode == SyncMode.lan ? '连接' : '同步账号',
+          trailing: app.mode == SyncMode.local
+              ? null
+              : (app.mode == SyncMode.cloud
+                  ? ConnBadge(
+                      conn: app.conn,
+                      textStyle: TextStyle(
+                        fontSize: 12,
+                        color: statusColor,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    )
+                  : ConnBadge(conn: app.conn)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -636,62 +741,136 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                   color: statusColor,
                 ),
               ),
-              if (app.conn == ConnState.offline && app.connError != null) ...[
+              if (app.mode == SyncMode.cloud) ...[
+                const SizedBox(height: 6),
+                const KvRow(label: '同步服务', value: kDavServiceLabel),
+                KvRow(label: '账号', value: cloud?.username ?? ''),
+                KvRow(label: '库标识', value: cloud?.library ?? ''),
+                KvRow(
+                  label: '应用密码',
+                  value: cloud?.password.isNotEmpty == true
+                      ? '••••••••（存在系统安全存储里）'
+                      : '',
+                ),
+                if (app.mode == SyncMode.cloud &&
+                    app.sync?.lastError != null &&
+                    app.sync!.lastError!.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    app.sync!.lastError!,
+                    style: const TextStyle(
+                        fontSize: 12, height: 1.5, color: AppColors.warn),
+                  ),
+                ],
+                if (app.lastChecked != null)
+                  KvRow(label: '上次检查', value: _time(app.lastChecked)),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    OutlinedButton(
+                      onPressed: app.conn == ConnState.checking
+                          ? null
+                          : app.checkConnection,
+                      child: Text(
+                          app.conn == ConnState.checking ? '检查中…' : '重新检查'),
+                    ),
+                    TextButton(
+                      onPressed: _confirmDavLogout,
+                      style: TextButton.styleFrom(
+                          foregroundColor: AppColors.danger),
+                      child: const Text('退出登录'),
+                    ),
+                  ],
+                ),
+              ] else if (app.mode == SyncMode.local) ...[
                 const SizedBox(height: 6),
                 const Text(
-                  '请依次确认：手机和电脑连的是同一个 Wi-Fi（不是访客网络）；'
-                  '电脑上「设置 → 手机访问…」的开关还开着；电脑没有合盖或睡眠；'
-                  '换过 Wi-Fi 的话点「重新检查」——同一台电脑换了 IP，'
-                  'App 会用 mDNS 自己把它找回来。',
+                  '不登录账号、不访问网络。本地库、扫码和蓝牙打印都照常可用；'
+                  '想同步时点「登录并同步」。',
                   style: TextStyle(
-                      fontSize: 12, height: 1.5, color: AppColors.warn),
+                      fontSize: 12, height: 1.5, color: AppColors.placeholder),
+                ),
+                const SizedBox(height: 10),
+                FilledButton.tonalIcon(
+                  onPressed: _openLogin,
+                  icon: const Icon(Icons.cloud_outlined, size: 18),
+                  label: const Text('登录并同步'),
+                ),
+              ] else if (session != null) ...[
+                if (app.conn == ConnState.offline && app.connError != null) ...[
+                  const SizedBox(height: 6),
+                  const Text(
+                    '请依次确认：手机和电脑连的是同一个 Wi-Fi（不是访客网络）；'
+                    '电脑上「设置 → 手机访问…」的开关还开着；电脑没有合盖或睡眠；'
+                    '换过 Wi-Fi 的话点「重新检查」——同一台电脑换了 IP，'
+                    'App 会用 mDNS 自己把它找回来。',
+                    style: TextStyle(
+                        fontSize: 12, height: 1.5, color: AppColors.warn),
+                  ),
+                ],
+                const SizedBox(height: 6),
+                KvRow(label: '服务器地址', value: session.baseUrl),
+                KvRow(
+                  label: '电脑 ID',
+                  value: session.serverId.isEmpty
+                      ? '（旧版本配对，连上后自动补齐）'
+                      : session.serverId,
+                  mono: session.serverId.isNotEmpty,
+                ),
+                if (app.recoveredOrigin != null)
+                  KvRow(label: '自动找回', value: app.recoveredOrigin!),
+                if (health != null) ...[
+                  KvRow(
+                    label: '接口版本',
+                    value: 'api ${health.api} · schema ${health.schema}',
+                  ),
+                  KvRow(
+                    label: '传输',
+                    value: health.tls ? 'HTTPS' : '明文 HTTP',
+                  ),
+                  KvRow(label: '电脑时间', value: health.serverTime),
+                ],
+                if (app.lastChecked != null)
+                  KvRow(label: '上次检查', value: _time(app.lastChecked)),
+                const SizedBox(height: 10),
+                OutlinedButton(
+                  onPressed:
+                      app.conn == ConnState.checking ? null : app.checkConnection,
+                  child: Text(app.conn == ConnState.checking ? '检查中…' : '重新检查'),
+                ),
+              ] else ...[
+                const SizedBox(height: 8),
+                const Text(
+                  '还没有登录。点下面的按钮用坚果云账号登录，或者只在手机上使用。',
+                  style: TextStyle(
+                      fontSize: 12, height: 1.5, color: AppColors.placeholder),
+                ),
+                const SizedBox(height: 10),
+                FilledButton.tonalIcon(
+                  onPressed: _openLogin,
+                  icon: const Icon(Icons.login_rounded, size: 18),
+                  label: const Text('登录并同步'),
                 ),
               ],
-              const SizedBox(height: 6),
-              KvRow(label: '服务器地址', value: session.baseUrl),
-              KvRow(
-                label: '电脑 ID',
-                value: session.serverId.isEmpty
-                    ? '（旧版本配对，连上后自动补齐）'
-                    : session.serverId,
-                mono: session.serverId.isNotEmpty,
-              ),
-              if (app.recoveredOrigin != null)
-                KvRow(label: '自动找回', value: app.recoveredOrigin!),
-              if (health != null) ...[
-                KvRow(
-                  label: '接口版本',
-                  value: 'api ${health.api} · schema ${health.schema}',
-                ),
-                KvRow(
-                  label: '传输',
-                  value: health.tls ? 'HTTPS' : '明文 HTTP',
-                ),
-                KvRow(label: '电脑时间', value: health.serverTime),
-              ],
-              if (app.lastChecked != null)
-                KvRow(label: '上次检查', value: _time(app.lastChecked)),
-              const SizedBox(height: 10),
-              OutlinedButton(
-                onPressed:
-                    app.conn == ConnState.checking ? null : app.checkConnection,
-                child: Text(app.conn == ConnState.checking ? '检查中…' : '重新检查'),
-              ),
             ],
           ),
         ),
-        const SizedBox(height: 10),
-        SectionCard(
-          title: '这台手机',
-          child: Column(
-            children: [
-              KvRow(label: '设备名字', value: session.deviceName),
-              KvRow(label: '设备 ID', value: session.tokenId, mono: true),
-              KvRow(label: '配对时间', value: session.pairedAt),
-              KvRow(label: '电脑', value: session.serverName),
-            ],
+        if (session != null) ...[
+          const SizedBox(height: 10),
+          SectionCard(
+            title: '这台手机',
+            child: Column(
+              children: [
+                KvRow(label: '设备名字', value: session.deviceName),
+                KvRow(label: '设备 ID', value: session.tokenId, mono: true),
+                KvRow(label: '配对时间', value: session.pairedAt),
+                KvRow(label: '电脑', value: session.serverName),
+              ],
+            ),
           ),
-        ),
+        ],
         const SizedBox(height: 10),
         SectionCard(
           title: '版本与更新',
@@ -785,13 +964,16 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           title: '关于',
           child: Column(
             children: [
-              KvRow(label: '接口版本', value: 'api ${session.api}'),
+              if (session != null)
+                KvRow(label: '接口版本', value: 'api ${session.api}'),
+              if (app.mode == SyncMode.cloud)
+                const KvRow(label: '同步服务', value: kDavServiceLabel),
               const Padding(
                 padding: EdgeInsets.only(top: 6),
                 child: Text(
                   '搜索、盒子、库位图、格位详情、待入库都可以离线查看；'
                   '改数量/备注/料号、清空格位、待入库增删改会先存本机，'
-                  '回网后自动同步到电脑。',
+                  '回网后自动同步。',
                   style: TextStyle(
                       fontSize: 12, height: 1.5, color: AppColors.muted),
                 ),
@@ -802,21 +984,40 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         const SizedBox(height: 10),
         _syncCard(app),
         const SizedBox(height: 14),
-        OutlinedButton(
-          onPressed: _unpairing ? null : _confirmUnpair,
-          style: OutlinedButton.styleFrom(
-            foregroundColor: AppColors.danger,
-            side: const BorderSide(color: AppColors.danger),
+        if (app.mode == SyncMode.lan)
+          OutlinedButton(
+            onPressed: _unpairing ? null : _confirmUnpair,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.danger,
+              side: const BorderSide(color: AppColors.danger),
+            ),
+            child: Text(_unpairing ? '正在解除…' : '解除配对'),
+          )
+        else if (app.mode == SyncMode.cloud)
+          OutlinedButton(
+            onPressed: _confirmDavLogout,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.danger,
+              side: const BorderSide(color: AppColors.danger),
+            ),
+            child: const Text('退出登录'),
           ),
-          child: Text(_unpairing ? '正在解除…' : '解除配对'),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          '解除后可在这台电脑的「手机访问」面板上重新配对；'
-          '在电脑上吊销的设备也会在下次请求时回到配对页。',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 11.5, color: AppColors.placeholder),
-        ),
+        if (app.mode == SyncMode.lan) ...[
+          const SizedBox(height: 8),
+          const Text(
+            '解除后可在这台电脑的「手机访问」面板上重新配对；'
+            '在电脑上吊销的设备也会在下次请求时回到登录页。',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11.5, color: AppColors.placeholder),
+          ),
+        ] else if (app.mode == SyncMode.cloud) ...[
+          const SizedBox(height: 8),
+          const Text(
+            '退出登录只清账号凭据，本机库存和还没同步的改动都保留。',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11.5, color: AppColors.placeholder),
+          ),
+        ],
       ],
     );
   }

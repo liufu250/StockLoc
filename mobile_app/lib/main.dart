@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'cloud/cloud_session.dart';
 import 'pages/home_page.dart';
-import 'pages/pair_page.dart';
+import 'pages/login_page.dart';
 import 'session.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -67,8 +68,8 @@ class _StockLocAppState extends State<StockLocApp> with WidgetsBindingObserver {
   }
 }
 
-/// 有 session 就进主界面：本地库先给数据，网络在后台探活/同步。
-/// 只有没有 session 才回配对页（契约 §2.3）。
+/// 选过使用方式就进主界面：本地库先给数据，网络在后台同步。
+/// 什么都没选（或退出登录）才回登录页。
 class _RootSwitch extends StatelessWidget {
   const _RootSwitch();
 
@@ -76,7 +77,10 @@ class _RootSwitch extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     if (app.booting) return const _Splash();
-    if (app.session == null) return const PairPage();
+    if (app.mode == SyncMode.none) return const LoginPage();
+    if (app.mode == SyncMode.lan && app.session == null) {
+      return const LoginPage();
+    }
     return const HomeShell();
   }
 }

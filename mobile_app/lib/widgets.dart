@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'cloud/cloud_session.dart';
 import 'data/sync_engine.dart';
 import 'discovery.dart';
 import 'session.dart';
@@ -160,6 +161,7 @@ class SyncBadge extends StatelessWidget {
     super.key,
     required this.phase,
     required this.conn,
+    this.mode = SyncMode.none,
     this.lastSyncAt,
     this.pending = 0,
     this.conflicts = 0,
@@ -168,6 +170,7 @@ class SyncBadge extends StatelessWidget {
 
   final SyncPhase phase;
   final ConnState conn;
+  final SyncMode mode;
   final DateTime? lastSyncAt;
   final int pending;
   final int conflicts;
@@ -181,20 +184,57 @@ class SyncBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (mode == SyncMode.local) {
+      return InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: const BoxDecoration(
+                  color: AppColors.placeholder,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Flexible(
+                child: Text(
+                  '本机模式 · 未开启同步',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: AppColors.muted,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final (color, label) = switch (phase) {
       SyncPhase.syncing => (AppColors.accent, '同步中…'),
       _ when conflicts > 0 => (AppColors.warn, '冲突 $conflicts 条'),
       SyncPhase.online => (
           AppColors.ok,
           lastSyncAt == null
-              ? '在线 · 还没同步过'
-              : '在线 · 已同步 ${_time(lastSyncAt)}',
+              ? (mode == SyncMode.cloud ? '已连上坚果云' : '在线 · 还没同步过')
+              : '已同步 ${_time(lastSyncAt)}',
         ),
       SyncPhase.offline => (
           AppColors.muted,
           lastSyncAt == null
-              ? '离线 · 还没有本地数据'
-              : '离线 · 数据截至 ${_time(lastSyncAt)}',
+              ? (mode == SyncMode.cloud ? '还没连上坚果云' : '离线 · 还没有本地数据')
+              : (mode == SyncMode.cloud
+                  ? '未连上坚果云 · 改动在本机'
+                  : '离线 · 数据截至 ${_time(lastSyncAt)}'),
         ),
       SyncPhase.idle => (
           conn == ConnState.online ? AppColors.ok : AppColors.placeholder,
