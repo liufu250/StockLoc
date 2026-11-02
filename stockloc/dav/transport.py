@@ -158,6 +158,8 @@ def ensure_library(client: DavClient, library: str) -> LibraryInfo:
     """登录验证：PROPFIND 目标库目录，不存在就 MKCOL，并保证 manifest.json 在。
 
     复用 ``DavClient`` 的逐级建目录与 ``transport`` 的目录布局；不碰本机数据库。
+    坚果云只接受一次建一层目录，所以 ``ensure_collection`` 会先建 ``stockloc``
+    再建 ``stockloc/<库>``；PROPFIND 用 Depth 0，目录 URL 由客户端补结尾斜杠。
     账号/密码错误会由客户端抛 ``DavAuthError``，调用方负责转成用户能看懂的话。
     """
     library = normalize_library(library)

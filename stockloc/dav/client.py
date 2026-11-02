@@ -242,12 +242,22 @@ class DavClient:
         )
 
     def mkcol(self, rel: str) -> None:
-        """建目录；已存在（405/301）视为成功。"""
+        """建目录；已存在（405/301）视为成功。
+
+        少数服务端（包括部分坚果云网关）在目标已存在时返回 409 而不是 405。
+        409 也可能是父目录缺失，所以只在 PROPFIND 确认目标确实存在时才当成功。
+        """
         try:
             self._request("MKCOL", rel, collection=True)
         except DavError as exc:
             # RFC 4918：目标已存在时 MKCOL 返回 405 METHOD_NOT_ALLOWED。
             if exc.status in (301, 405):
+                return
+            if exc.status == 409:
+                try:
+                    self.propfind(rel, 0)
+                except DavError:
+                    raise exc
                 return
             raise
 

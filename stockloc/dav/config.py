@@ -22,6 +22,10 @@ APP = "dav"
 KEYCHAIN_SERVICE = "stockloc.dav"
 KEYCHAIN_ACCOUNT = "webdav"
 
+# 内置同步服务：用户没有自己的服务器，默认就用坚果云 WebDAV。
+# 保留结尾斜杠，拼 URL 时不会再出现 "dav" + "stockloc" 粘在一起的问题。
+DAV_BASE = "https://dav.jianguoyun.com/dav/"
+
 
 class DATA_BLOB(ctypes.Structure):
     _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
@@ -151,6 +155,15 @@ def normalize_base_url(url: str) -> str:
     return (url or "").strip().rstrip("/")
 
 
+def effective_base_url(url: str = "") -> str:
+    """没有保存过地址时使用内置坚果云地址；返回带结尾斜杠的可显示地址。"""
+    return (normalize_base_url(url) or normalize_base_url(DAV_BASE)) + "/"
+
+
+def is_builtin_base_url(url: str = "") -> bool:
+    return normalize_base_url(url) == normalize_base_url(DAV_BASE)
+
+
 def normalize_library(text: str) -> str:
     """库标识会进 URL 路径：只留字母/数字/下划线/点/横线，其它字符换成横线。"""
     raw = (text or "").strip()
@@ -172,6 +185,9 @@ class DavSettings:
     password: str = field(default="", repr=False)
     library: str = "default"
     remember: bool = False
+    # 用户主动选过「仅本机使用，暂不同步」：下次启动直接进主窗口，不再弹登录。
+    # 不保存账号/密码；与「从没登录过」区分开。
+    local_only: bool = False
 
     @property
     def configured(self) -> bool:
@@ -180,9 +196,16 @@ class DavSettings:
     @property
     def can_auto_login(self) -> bool:
         """有地址、勾了「记住密码」、而且密码真的解密出来了。"""
-        return bool(self.configured and self.remember and self.password)
+        return bool(
+            not self.local_only
+            and self.configured
+            and self.remember
+            and self.password
+        )
 
     def display(self) -> str:
+        if self.local_only or not self.enabled:
+            return "本机模式（未同步）"
         if not self.configured:
             return "未配置地址"
         return f"{normalize_base_url(self.base_url)} · 库 {normalize_library(self.library)}"
@@ -198,7 +221,17 @@ def load_settings() -> DavSettings:
         )
     except Exception:
         enabled = False
-    base_url = str(settings.value("base_url", "") or "")
+    stored_base = normalize_base_url(str(settings.value("base_url", "") or ""))
+    if not stored_base:
+        # 迁移：老用户没有地址就写入内置坚果云地址；有自定义地址的原样沿用。
+        stored_base = normalize_base_url(DAV_BASE)
+        try:
+            settings.setValue("base_url", stored_base)
+            settings.sync()
+        except Exception:
+            # 设置只读（便携盘/权限问题）时仍返回可用地址，不影响本次登录。
+            pass
+    base_url = stored_base
     password_enc = str(settings.value("password_enc", "") or "")
     raw_remember = settings.value("remember", None)
     if raw_remember is None:
@@ -206,24 +239,49 @@ def load_settings() -> DavSettings:
         remember = bool(password_enc)
     else:
         remember = str(raw_remember).lower() in ("1", "true", "yes")
+    local_only = str(settings.value("local_only", "false")).lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if local_only:
+        # 本机模式按约定不保留任何账号；即使旧配置里残留也一并忽略。
+        username = ""
+        password_enc = ""
+        remember = False
+    else:
+        username = str(settings.value("username", "") or "")
     return DavSettings(
-        enabled=enabled,
+        enabled=enabled and not local_only,
         base_url=base_url,
-        username=str(settings.value("username", "") or ""),
+        username=username,
         password=unprotect_secret(password_enc),
         library=normalize_library(str(settings.value("library", "") or "default")),
         remember=remember,
+        local_only=local_only,
     )
 
 
 def save_settings(settings: DavSettings) -> None:
     store = _settings()
-    store.setValue("enabled", "true" if settings.enabled else "false")
-    store.setValue("base_url", normalize_base_url(settings.base_url))
-    store.setValue("username", (settings.username or "").strip())
+    local_only = bool(settings.local_only)
+    store.setValue(
+        "enabled", "true" if (settings.enabled and not local_only) else "false"
+    )
+    store.setValue(
+        "base_url", normalize_base_url(settings.base_url) or normalize_base_url(DAV_BASE)
+    )
+    store.setValue("username", "" if local_only else (settings.username or "").strip())
     store.setValue("library", normalize_library(settings.library))
-    store.setValue("remember", "true" if settings.remember else "false")
-    if settings.password and settings.remember:
+    store.setValue(
+        "remember", "true" if (settings.remember and not local_only) else "false"
+    )
+    store.setValue("local_only", "true" if local_only else "false")
+    if local_only:
+        # 本机模式不保存账号：连旧的密码也一起清掉。
+        store.remove("password_enc")
+        delete_secret()
+    elif settings.password and settings.remember:
         try:
             store.setValue("password_enc", protect_secret(settings.password))
         except OSError:
@@ -236,11 +294,31 @@ def save_settings(settings: DavSettings) -> None:
     store.sync()
 
 
+def save_local_mode(*, base_url: str = "", library: str = "default") -> DavSettings:
+    """选「仅本机使用」：记住这个选择，但不留下任何账号/密码。
+
+    下次启动 ``ensure_login`` 看到 ``local_only`` 就直接进主窗口；
+    主窗口的「设置 → 登录并同步…」会重新走登录并清掉这个标记。
+    """
+    settings = DavSettings(
+        enabled=False,
+        base_url=effective_base_url(base_url),
+        username="",
+        password="",
+        library=normalize_library(library),
+        remember=False,
+        local_only=True,
+    )
+    save_settings(settings)
+    return settings
+
+
 def clear_credentials() -> None:
     """退出登录：删密码与「记住」开关，保留地址/账号/库标识方便下次预填。"""
     store = _settings()
     store.remove("password_enc")
     store.setValue("remember", "false")
     store.setValue("enabled", "false")
+    store.remove("local_only")
     store.sync()
     delete_secret()

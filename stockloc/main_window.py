@@ -188,6 +188,10 @@ class MainWindow(QMainWindow):
         mobile_action.triggered.connect(lambda: show_mobile_dialog(self))
         settings_menu.addAction(mobile_action)
 
+        login_action = QAction("登录并同步…", self)
+        login_action.triggered.connect(self._login_and_sync)
+        settings_menu.addAction(login_action)
+
         sync_action = QAction("多设备同步…", self)
         sync_action.triggered.connect(self._sync_settings)
         settings_menu.addAction(sync_action)
@@ -279,6 +283,13 @@ class MainWindow(QMainWindow):
     # ---------------- 登录态 / 同步 ----------------
     def _refresh_account_label(self) -> None:
         settings = self.dav_settings
+        if settings.local_only or not settings.enabled:
+            self.account_label.setText("本机模式（未同步）")
+            self.account_label.setToolTip(
+                "没有登录 WebDAV，库存只保存在本机；"
+                "「设置 → 登录并同步…」可随时启用跨设备同步。"
+            )
+            return
         if not settings.configured:
             self.account_label.clear()
             return
@@ -298,11 +309,14 @@ class MainWindow(QMainWindow):
             password=password,
             library=settings.library,
             remember=settings.remember,
+            local_only=False,
         )
         self._refresh_account_label()
 
     def _auto_sync(self) -> None:
         settings = self.dav_settings
+        if settings.local_only or not settings.enabled:
+            return
         if not settings.configured or not settings.password:
             return
         self._start_sync(settings)
@@ -311,6 +325,8 @@ class MainWindow(QMainWindow):
         if self._sync_running:
             return
         settings = settings or self.dav_settings
+        if settings.local_only or not settings.enabled:
+            return
         if not settings.configured or not settings.password:
             return
         from .ui.sync_dialog import _SyncJob, _WorkerSignals
@@ -354,6 +370,21 @@ class MainWindow(QMainWindow):
         self._sync_note = "同步失败"
         self._refresh_account_label()
         self.account_label.setToolTip(message)
+
+    def _login_and_sync(self) -> None:
+        """从本机模式（或已登录状态）重新打开登录窗；成功后启用同步。"""
+        from .ui.login_dialog import LoginDialog
+
+        dialog = LoginDialog(self.dav_settings, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        settings = dialog.result_settings()
+        if settings is None:
+            return
+        self.dav_settings = settings
+        self._sync_note = ""
+        self._refresh_account_label()
+        self._start_sync(settings)
 
     def _logout(self) -> None:
         """清凭据并回到登录窗；本地库存库原样保留。"""

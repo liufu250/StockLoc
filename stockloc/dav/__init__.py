@@ -11,7 +11,15 @@
 """
 
 from .client import DavAuthError, DavClient, DavConflict, DavError, DavNotFound
-from .config import DavSettings, clear_credentials, load_settings, save_settings
+from .config import (
+    DAV_BASE,
+    DavSettings,
+    clear_credentials,
+    effective_base_url,
+    load_settings,
+    save_local_mode,
+    save_settings,
+)
 from .state import SyncState, state_path
 from .transport import (
     DavTransport,
@@ -22,6 +30,7 @@ from .transport import (
 )
 
 __all__ = [
+    "DAV_BASE",
     "DavAuthError",
     "DavClient",
     "DavConflict",
@@ -34,8 +43,10 @@ __all__ = [
     "SyncState",
     "build_transport",
     "clear_credentials",
+    "effective_base_url",
     "ensure_library",
     "load_settings",
+    "save_local_mode",
     "save_settings",
     "state_path",
 ]
