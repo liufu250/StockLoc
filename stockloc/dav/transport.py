@@ -145,6 +145,47 @@ class SyncResult:
         }
 
 
+@dataclass(frozen=True)
+class LibraryInfo:
+    """登录时探测/建库的结果；``created`` 表示这次新建了库目录。"""
+
+    library: str
+    created: bool = False
+    manifest_created: bool = False
+
+
+def ensure_library(client: DavClient, library: str) -> LibraryInfo:
+    """登录验证：PROPFIND 目标库目录，不存在就 MKCOL，并保证 manifest.json 在。
+
+    复用 ``DavClient`` 的逐级建目录与 ``transport`` 的目录布局；不碰本机数据库。
+    账号/密码错误会由客户端抛 ``DavAuthError``，调用方负责转成用户能看懂的话。
+    """
+    library = normalize_library(library)
+    root = f"stockloc/{library}"
+    created = False
+    try:
+        client.propfind(root, 0)
+    except DavNotFound:
+        client.ensure_collection(root)
+        created = True
+    manifest_rel = f"{root}/manifest.json"
+    manifest_created = False
+    try:
+        client.get(manifest_rel)
+    except DavNotFound:
+        body = json.dumps(
+            {"v": 1, "devices": {}}, ensure_ascii=False, sort_keys=True, indent=1
+        ).encode("utf-8")
+        try:
+            client.put(manifest_rel, body, if_none_match=True)
+            manifest_created = True
+        except DavConflict:
+            pass  # 另一台设备刚好同时建好了
+    return LibraryInfo(
+        library=library, created=created, manifest_created=manifest_created
+    )
+
+
 def build_transport(
     store,
     settings: DavSettings,

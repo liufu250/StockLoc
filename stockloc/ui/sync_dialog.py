@@ -1,11 +1,12 @@
-"""多设备同步（WebDAV / 云盘中转）：地址、账号、启用开关、立即同步、状态与日志。
+"""多设备同步（WebDAV / 云盘中转）：地址、账号、立即同步、状态与日志。
 
-默认 **关闭**：关闭时不构造客户端、不发任何网络请求（面板只读本地状态文件）。
+这里的字段与启动登录共用同一份配置；地址/账号/密码/库标识改完后
+「立即同步」直接使用新值，下次启动登录也沿用。
 真正的发布/拉取在 ``QThreadPool`` 里用自己的 SQLite 连接跑，UI 不卡；
 完成后通过 ``dataChanged`` 让主窗口刷新各页。
 
 密码用系统凭据保护后存 QSettings（Windows DPAPI / macOS 钥匙串），
-与 AI Key 的做法一致，不进库存数据库、不进日志。
+与 AI Key 的做法一致，不进库存数据库、不进日志；「记住密码」不勾选时不落盘。
 """
 
 from __future__ import annotations
@@ -134,6 +135,7 @@ class _SyncJob(QRunnable):
 
 class SyncDialog(QDialog):
     dataChanged = Signal()
+    settingsSaved = Signal(object)
 
     def __init__(self, store: Store, parent: QWidget | None = None):
         super().__init__(parent)
@@ -155,18 +157,14 @@ class SyncDialog(QDialog):
 
         title = QLabel("多设备同步")
         title.setObjectName("syncTitle")
-        self.switch = QCheckBox("启用同步")
-        self.switch.setObjectName("power")
-        self.switch.setChecked(self._loaded.enabled)
         title_row = QHBoxLayout()
         title_row.setSpacing(12)
         title_row.addWidget(title)
         title_row.addStretch(1)
-        title_row.addWidget(self.switch)
 
         subtitle = QLabel(
             "电脑、手机通过一个 WebDAV 目录交换 ops（坚果云 / Nextcloud / 群晖都行）。"
-            "默认关闭；关闭时不发任何网络请求。"
+            "这里的地址、账号、密码和库标识与启动登录共用同一份配置。"
             "两台设备要填同一个地址和同一个「库标识」，设备标识各自不同、不要复制 data 目录。"
         )
         subtitle.setObjectName("hint")
@@ -206,7 +204,6 @@ class SyncDialog(QDialog):
         layout.addWidget(content, 1)
         layout.addLayout(footer)
 
-        self.switch.toggled.connect(self._on_toggle)
         app = QApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self._cancel_running)
@@ -251,6 +248,10 @@ class SyncDialog(QDialog):
         self.library.setPlaceholderText("default")
         self.library.setMaximumWidth(220)
 
+        self.remember = QCheckBox("记住密码（下次启动免登录）")
+        self.remember.setChecked(self._loaded.remember)
+        self.remember.setToolTip("不勾选时密码只用于本次运行，不会写进本机设置。")
+
         form = QFormLayout()
         form.setSpacing(8)
         form.addRow("地址", self.base_url)
@@ -267,6 +268,7 @@ class SyncDialog(QDialog):
         hint.setWordWrap(True)
 
         box.addLayout(form)
+        box.addWidget(self.remember)
         box.addWidget(hint)
         return frame
 
@@ -288,31 +290,15 @@ class SyncDialog(QDialog):
         box.addWidget(self.log_view)
         return frame
 
-    # ---------------- 开关 / 保存 ----------------
-    def _on_toggle(self, checked: bool) -> None:
-        settings = self._collect()
-        settings = DavSettings(
-            enabled=checked,
-            base_url=settings.base_url,
-            username=settings.username,
-            password=settings.password,
-            library=settings.library,
-        )
-        save_settings(settings)
-        self._loaded = settings
-        self._refresh_state()
-        self._set_status(
-            "已启用：点「立即同步」开始" if checked else "已关闭：不会发出任何网络请求",
-            ok=checked,
-        )
-
+    # ---------------- 保存 ----------------
     def _collect(self) -> DavSettings:
         return DavSettings(
-            enabled=self.switch.isChecked(),
+            enabled=True,
             base_url=self.base_url.text().strip(),
             username=self.username.text().strip(),
             password=self.password.text(),
             library=normalize_library(self.library.text()),
+            remember=self.remember.isChecked(),
         )
 
     def _save(self, *, quiet: bool) -> bool:
@@ -321,31 +307,30 @@ class SyncDialog(QDialog):
         if url and not url.lower().startswith(("http://", "https://")):
             self._set_status("地址要以 http:// 或 https:// 开头", error=True)
             return False
-        if settings.enabled and not url:
-            self._set_status("启用同步前请先填 WebDAV 地址", error=True)
+        if not url:
+            self._set_status("请先填 WebDAV 地址", error=True)
             return False
         self.library.setText(normalize_library(settings.library))
         settings = DavSettings(
-            enabled=settings.enabled,
+            enabled=True,
             base_url=url,
             username=settings.username,
             password=settings.password,
             library=normalize_library(settings.library),
+            remember=settings.remember,
         )
         save_settings(settings)
         self._loaded = settings
+        self.settingsSaved.emit(settings)
         if not quiet:
             self._set_status(
-                "已保存" if settings.configured else "已保存（还差地址）",
-                ok=settings.configured,
+                "已保存；点「立即同步」使用新配置（登录信息下次启动沿用）",
+                ok=True,
             )
         return True
 
     # ---------------- 同步 ----------------
     def _sync_clicked(self) -> None:
-        if not self.switch.isChecked():
-            self._set_status("同步未启用：先打开右上角「启用同步」", error=True)
-            return
         if self._running:
             return
         if not self._save(quiet=True):
@@ -397,6 +382,16 @@ class SyncDialog(QDialog):
             self._set_status(f"同步失败：{message}", error=True)
 
     # ---------------- 刷新 ----------------
+    def reload_settings(self) -> None:
+        """重新从共用配置读取字段（登录窗改过账号后，面板不要显示旧值）。"""
+        self._loaded = load_settings()
+        self.base_url.setText(self._loaded.base_url)
+        self.username.setText(self._loaded.username)
+        self.password.setText(self._loaded.password)
+        self.library.setText(self._loaded.library)
+        self.remember.setChecked(self._loaded.remember)
+        self._refresh_state()
+
     def _refresh_state(self) -> None:
         data = _read_state(self.store.path)
         last = data.get("last_result") or {}
@@ -426,8 +421,6 @@ class SyncDialog(QDialog):
                 "有设备的 op 版本比本机新，已停在那一处；请升级本机程序后再同步",
                 error=True,
             )
-        elif not self.switch.isChecked():
-            self._set_status("未启用 · 不会发出网络请求", ok=False)
 
     def _set_status(self, text: str, *, ok: bool = False, error: bool = False) -> None:
         self.status.setText(text)
@@ -451,6 +444,8 @@ def show_sync_dialog(parent: QWidget) -> SyncDialog:
         raise RuntimeError("同步面板需要主窗口的 Store")
     if _DIALOG is None:
         _DIALOG = SyncDialog(store, parent)
+    elif not _DIALOG.isVisible():
+        _DIALOG.reload_settings()
     _DIALOG.show()
     _DIALOG.raise_()
     _DIALOG.activateWindow()

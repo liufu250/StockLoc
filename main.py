@@ -117,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from stockloc.main_window import MainWindow
     from stockloc.store import Store
+    from stockloc.ui.login_dialog import ensure_login
 
     # Qt WebEngine 的 3D 预览需要共享 OpenGL 上下文；必须在 QApplication 之前设置。
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
@@ -125,6 +126,12 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("stockloc")
     app.setApplicationDisplayName("库位与 BOM 分析")
     apply_theme(app)
+
+    # 启动门：先把 WebDAV 账号验证通过，再创建 Store 和主窗口。
+    # 取消/失败直接退出，不会留下半初始化的数据库或后台同步线程。
+    dav_settings = ensure_login()
+    if dav_settings is None:
+        return 0
 
     db = Path(args.db) if args.db else (
         BASE / "data" / ("demo.db" if args.demo else "stock.db")
@@ -136,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
         if seed(store):
             print(f"已写入示例数据：{db}")
 
-    window = MainWindow(store)
+    window = MainWindow(store, dav_settings)
     window.show()
 
     if args.shot:
