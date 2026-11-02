@@ -1,0 +1,11 @@
+{
+  "_说明": "发布时改这里：version 改成新版本号（channels.stable 同步）；size 填安装包字节数；sha256 填安装包的小写 hex（PowerShell: (Get-FileHash .\\StockLoc-Setup-x.y.z.exe -Algorithm SHA256).Hash.ToLower()）；url 填 Gitee Release 附件地址（https://gitee.com/lfsm66/YuanJianCunChu/releases/download/v<版本>/<文件名>）。url / size / sha256 三项要么都填，要么都留空：留空时客户端会提示「清单里还没有安装包」。不要在清单里写任何密钥。",
+  "version": "0.1.0",
+  "notes": "发布时写这次的更新说明，可以多行。\n例如：\n- 新增电脑端自动更新\n- 修复……",
+  "size": "",
+  "sha256": "",
+  "url": "",
+  "channels": {
+    "stable": "0.1.0"
+  }
+}

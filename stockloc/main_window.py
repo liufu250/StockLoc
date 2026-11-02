@@ -64,6 +64,9 @@ AI 解析还会补名称、封装、耐压、电容介质（C0G/X7R）、精度�
 """
 
 
+_AUTO_CHECK_WORKERS: set = set()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, store: Store, dav_settings: DavSettings | None = None):
         super().__init__()
@@ -148,6 +151,9 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._maybe_tour)
         QTimer.singleShot(0, lambda: self._maybe_tour(self.tabs.currentIndex()))
 
+        # 启动 5 秒后静默检查一次更新：失败不提示，只有手动检查才报错。
+        QTimer.singleShot(5000, self._auto_check_update)
+
         QShortcut(QKeySequence.Find, self, activated=self._focus_search)
 
     def _autostart_mobile(self) -> None:
@@ -216,6 +222,46 @@ class MainWindow(QMainWindow):
             lambda: QMessageBox.information(self, "使用说明", HELP_HTML)
         )
         help_menu.addAction(help_action)
+
+        help_menu.addSeparator()
+        update_action = QAction("检查更新…", self)
+        update_action.setToolTip("从 Gitee 检查新版本并下载安装包")
+        update_action.triggered.connect(self._check_update)
+        help_menu.addAction(update_action)
+        self.update_action = update_action
+
+    def _check_update(self) -> None:
+        from .ui.update_dialog import UpdateDialog
+
+        UpdateDialog(self).exec()
+
+    def _auto_check_update(self) -> None:
+        """启动后的静默检查：失败不弹窗，只在菜单项上挂个点。"""
+        from . import update
+
+        if not update.auto_check_enabled():
+            return
+        from .ui.update_dialog import CheckWorker
+
+        worker = CheckWorker()
+        worker.done.connect(self._on_auto_update)
+        worker.failed.connect(lambda _message: None)
+        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(lambda: _AUTO_CHECK_WORKERS.discard(worker))
+        _AUTO_CHECK_WORKERS.add(worker)
+        worker.start()
+
+    def _on_auto_update(self, manifest) -> None:
+        from . import update
+
+        if not manifest.published:
+            return
+        if update.compare_version(update.current_version(), manifest.version) >= 0:
+            return
+        self.update_action.setText(f"检查更新（有新版本 {manifest.version}）")
+        self.update_action.setToolTip(
+            f"发现新版本 {manifest.version}，点这里查看更新说明并下载"
+        )
 
     # ---------------- 槽 ----------------
     def _tour_current(self) -> None:
