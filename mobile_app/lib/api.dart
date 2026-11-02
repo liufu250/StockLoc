@@ -186,6 +186,37 @@ class ApiClient {
     return _decode(response);
   }
 
+  /// 取一段非 JSON 内容（焊接 HTML 这类大文件）。
+  ///
+  /// 401 照旧通知上层回配对页；其它错误按服务端返回的 JSON 解析成 [ApiException]。
+  Future<List<int>> getBytes(
+    String path, {
+    Duration timeout = const Duration(seconds: 90),
+  }) async {
+    final http.Response response;
+    try {
+      response = await _client
+          .get(_uri(path), headers: _headers())
+          .timeout(timeout);
+    } on TimeoutException {
+      throw ApiException.network('连接电脑超时');
+    } catch (_) {
+      throw ApiException.network('连不上电脑');
+    }
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return response.bodyBytes;
+    }
+    if (response.statusCode == 401 && token != null) onUnauthorized?.call();
+    Map<String, dynamic>? body;
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is Map) body = Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      body = null;
+    }
+    throw ApiException.fromResponse(response.statusCode, body);
+  }
+
   Future<Map<String, dynamic>> postJson(
     String path,
     Map<String, Object?> body, {
