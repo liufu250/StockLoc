@@ -7,6 +7,11 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'api.dart';
+import 'cloud/cloud_session.dart';
+import 'cloud/config.dart';
+import 'cloud/dav_client.dart';
+import 'cloud/dav_sync.dart';
+import 'cloud/library.dart';
 import 'data/local_database.dart';
 import 'data/sync_engine.dart';
 import 'discovery.dart';
@@ -148,11 +153,22 @@ class AppState extends ChangeNotifier {
     this.clientFactory,
     this.openLocalStore = false,
     this.database,
+    CloudStore? cloudStore,
+    this.davFactory,
+    this.autoSync = true,
   })  : _store = storage ?? SessionStore(),
-        _discovery = discovery ?? NsdDiscoveryEngine();
+        _discovery = discovery ?? NsdDiscoveryEngine(),
+        _cloudStore = cloudStore ?? CloudStore();
 
   final SessionStorage _store;
   final DiscoveryEngine _discovery;
+  final CloudStore _cloudStore;
+
+  /// 测试用：造一个 WebDAV 客户端；真机上留空（内置坚果云地址）。
+  final DavApi Function(CloudSession session)? davFactory;
+
+  /// 测试里关掉自动同步，登录/退出只验证状态与存储。
+  final bool autoSync;
 
   /// 测试用：给每个 ApiClient 造一个 `http.Client`；真机上留空。
   final http.Client Function()? clientFactory;
@@ -163,8 +179,14 @@ class AppState extends ChangeNotifier {
   /// 本地库（只读页面 + 发件箱都靠它）。可以在测试里直接注入内存库。
   LocalDatabase? database;
 
-  /// 双向同步；`database == null` 时为 null（纯在线老路径）。
-  SyncEngine? sync;
+  /// 双向同步；云端用 [DavSyncEngine]，局域网用 [SyncEngine]。
+  SyncController? sync;
+
+  /// 当前使用方式：坚果云 / 局域网 / 仅本机 / 还没选（登录页）。
+  SyncMode mode = SyncMode.none;
+
+  /// 坚果云账号（内存里保留密码用于后台同步；「记住我」才落盘）。
+  CloudSession? cloud;
 
   /// 本地数据版本：每次写入 / 同步成功后 +1，页面据此重查本地库。
   int dataVersion = 0;
@@ -227,17 +249,63 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    if (session == null) {
+    final savedCloud = await _readCloudSafely();
+    if (savedCloud != null) {
+      cloud = savedCloud;
+      mode = SyncMode.cloud;
       booting = false;
       notifyListeners();
+      _startDav();
       return;
     }
-    _ensureApi();
-    // 不等网络：先让 UI 用本地库进主界面。
+
+    if (session != null) {
+      mode = SyncMode.lan;
+      _ensureApi();
+      // 不等网络：先让 UI 用本地库进主界面。
+      booting = false;
+      notifyListeners();
+      _startSync();
+      await _probe(allowRecovery: true, showOffline: true);
+      return;
+    }
+
+    if (await _localOnlySafely()) {
+      mode = SyncMode.local;
+    } else {
+      mode = SyncMode.none;
+    }
     booting = false;
     notifyListeners();
-    _startSync();
-    await _probe(allowRecovery: true, showOffline: true);
+  }
+
+  /// 安全存储在某些环境（桌面测试、系统崩溃后）可能不可用：
+  /// 读不到当没登录，不能让启动流程整个失败。
+  Future<CloudSession?> _readCloudSafely() async {
+    try {
+      return await _cloudStore.read();
+    } catch (error) {
+      debugPrint('读取坚果云凭据失败：$error');
+      return null;
+    }
+  }
+
+  Future<bool> _localOnlySafely() async {
+    try {
+      return await _cloudStore.localOnly;
+    } catch (error) {
+      debugPrint('读取本机模式失败：$error');
+      return false;
+    }
+  }
+
+  Future<void> _clearCloudSafely() async {
+    try {
+      await _cloudStore.clear();
+      await _cloudStore.setLocalOnly(false);
+    } catch (error) {
+      debugPrint('清除坚果云凭据失败：$error');
+    }
   }
 
   String get _clientLabel =>
@@ -245,6 +313,7 @@ class AppState extends ChangeNotifier {
 
   /// 按当前会话建客户端；地址 / token 没变就复用（避免把在飞的请求掐掉）。
   void _ensureApi() {
+    if (mode != SyncMode.lan) return;
     final current = session;
     if (current == null) return;
     final existing = api;
@@ -266,7 +335,7 @@ class AppState extends ChangeNotifier {
   /// 建 / 重建同步器。数据库没准备好时什么都不做（老路径：纯在线只读）。
   void _startSync() {
     final local = database;
-    if (local == null || session == null) return;
+    if (local == null || session == null || mode != SyncMode.lan) return;
     sync?.dispose();
     final engine = SyncEngine(
       db: local,
@@ -283,6 +352,138 @@ class AppState extends ChangeNotifier {
     engine.start();
   }
 
+  /// 建云端同步器；没有本地库或测试里关掉自动同步时只摆状态。
+  void _startDav() {
+    final account = cloud;
+    final local = database;
+    if (account == null) return;
+    sync?.stop();
+    sync?.dispose();
+    sync = null;
+    conn = ConnState.unknown;
+    connError = null;
+    if (!autoSync || local == null) return;
+    final client = (davFactory ?? _defaultDavClient)(account);
+    final engine = DavSyncEngine(
+      db: local,
+      client: client,
+      account: account.username,
+      library: account.library,
+      onDataChanged: () {
+        dataVersion++;
+        notifyListeners();
+      },
+    );
+    engine.addListener(_onDavChanged);
+    sync = engine;
+    engine.start();
+    notifyListeners();
+  }
+
+  static DavApi _defaultDavClient(CloudSession account) => DavClient(
+        baseUrl: kDavBase,
+        username: account.username,
+        password: account.password,
+      );
+
+  void _onDavChanged() {
+    final phase = sync?.phase;
+    conn = switch (phase) {
+      SyncPhase.online => ConnState.online,
+      SyncPhase.syncing => ConnState.checking,
+      SyncPhase.offline => ConnState.offline,
+      _ => ConnState.unknown,
+    };
+    connError = sync?.lastError;
+    notifyListeners();
+  }
+
+  /// 登录坚果云并进入主界面。校验失败抛 [DavException]（界面翻成中文）。
+  ///
+  /// 成功前不写任何存储：向导取消 / 校验失败都不会留下凭据。
+  Future<LibraryInfo> davLogin({
+    required String username,
+    required String password,
+    required String library,
+    required bool remember,
+  }) async {
+    final email = username.trim();
+    final lib = normalizeLibrary(library);
+    final invalid = validateDavUsername(email) ??
+        validateDavPassword(password) ??
+        validateLibrary(lib);
+    if (invalid != null) throw ArgumentError(invalid);
+
+    final previous = mode;
+    final account = CloudSession(
+      username: email,
+      password: password,
+      library: lib,
+      remember: remember,
+    );
+    final client = (davFactory ?? _defaultDavClient)(account);
+    try {
+      final info = await ensureLibrary(client, lib);
+      await _cloudStore.write(account);
+      await _cloudStore.setLocalOnly(false);
+      // 两种模式互斥：登录坚果云就清掉局域网配对（本地库保留）。
+      await _store.clear();
+      if (previous == SyncMode.lan) await database?.clearOutbox();
+      session = null;
+      cloud = account;
+      mode = SyncMode.cloud;
+      notice = null;
+      bootOffline = false;
+      offlineReason = null;
+      discovered = const [];
+      recoveredOrigin = null;
+      _startDav();
+      navigatorKey.currentState?.popUntil((route) => route.isFirst);
+      notifyListeners();
+      return info;
+    } finally {
+      if (client is DavClient) client.close();
+    }
+  }
+
+  /// 退出登录：清凭据与网络状态，本地库 / 发件箱原样保留。
+  Future<void> davLogout() async {
+    sync?.stop();
+    sync?.dispose();
+    sync = null;
+    await _cloudStore.clear();
+    cloud = null;
+    mode = SyncMode.none;
+    conn = ConnState.unknown;
+    connError = null;
+    lastChecked = null;
+    bootOffline = false;
+    offlineReason = null;
+    navigatorKey.currentState?.popUntil((route) => route.isFirst);
+    notifyListeners();
+  }
+
+  /// 仅本机使用：不建任何网络客户端，状态条显示「本机模式」。
+  Future<void> useLocalOnly() async {
+    sync?.stop();
+    sync?.dispose();
+    sync = null;
+    await _cloudStore.clear();
+    await _store.clear();
+    await _cloudStore.setLocalOnly(true);
+    cloud = null;
+    session = null;
+    mode = SyncMode.local;
+    conn = ConnState.unknown;
+    connError = null;
+    lastChecked = null;
+    bootOffline = false;
+    offlineReason = null;
+    notice = null;
+    navigatorKey.currentState?.popUntil((route) => route.isFirst);
+    notifyListeners();
+  }
+
   /// 页面本地写入后调用：让所有监听者重查本地库。
   void notifyLocalChange() {
     dataVersion++;
@@ -293,7 +494,7 @@ class AppState extends ChangeNotifier {
   Future<void> syncNow({bool full = false}) async {
     final engine = sync;
     if (engine == null) {
-      await checkConnection();
+      if (mode == SyncMode.lan) await checkConnection();
       return;
     }
     await (full ? engine.fullSync() : engine.syncNow());
@@ -301,18 +502,25 @@ class AppState extends ChangeNotifier {
 
   /// 打开格位时顺手缓存服务端的 base.hlc，离线编辑才有前置条件。
   Future<void> refreshSlotBase(String boxUid, int row, int col) async {
-    await sync?.refreshSlotBase(boxUid, row, col);
+    final engine = sync;
+    if (engine is SyncEngine) {
+      await engine.refreshSlotBase(boxUid, row, col);
+    }
   }
 
   Future<void> resolveConflictMine(OutboxEntry entry) async {
     final engine = sync;
-    if (engine == null) throw SyncException('同步器还没准备好。');
+    if (engine is! SyncEngine) {
+      throw SyncException('云端同步按最新修改自动合并，不需要手动处理冲突。');
+    }
     await engine.resolveMine(entry);
   }
 
   Future<void> resolveConflictTheirs(OutboxEntry entry) async {
     final engine = sync;
-    if (engine == null) throw SyncException('同步器还没准备好。');
+    if (engine is! SyncEngine) {
+      throw SyncException('云端同步按最新修改自动合并，不需要手动处理冲突。');
+    }
     await engine.resolveTheirs(entry);
   }
 
@@ -368,7 +576,12 @@ class AppState extends ChangeNotifier {
           result.deviceName.isEmpty ? deviceName.trim() : result.deviceName,
       pairedAt: '${DateTime.now().toUtc().toIso8601String().substring(0, 19)}Z',
     );
+    final previous = mode;
     await _store.write(paired);
+    // 两种模式互斥：配对了电脑就清掉坚果云凭据；本地库按下面的规则保留。
+    await _clearCloudSafely();
+    cloud = null;
+    mode = SyncMode.lan;
     session = paired;
     notice = null;
     bootOffline = false;
@@ -377,8 +590,13 @@ class AppState extends ChangeNotifier {
     recoveredOrigin = null;
     _ensureApi();
     if (database != null) {
-      // 换了一台电脑（或重新配对）：本地旧状态与发件箱都不能带进新会话。
-      await database!.resetForNewServer();
+      if (previous == SyncMode.lan) {
+        // 换了一台电脑（或重新配对）：本地旧状态与发件箱都不能带进新会话。
+        await database!.resetForNewServer();
+      } else {
+        // 从云端 / 本机模式切过来：库存缓存保留，只丢掉属于另一种模式的发件箱。
+        await database!.clearOutbox();
+      }
     }
     _startSync();
     // 从离线页 / 设置页推进来的配对页还在栈上：配对成功就回到根部（主界面）。
@@ -428,6 +646,7 @@ class AppState extends ChangeNotifier {
     offlineReason = null;
     discovered = const [];
     recoveredOrigin = null;
+    mode = SyncMode.none;
     navigatorKey.currentState?.popUntil((route) => route.isFirst);
     notifyListeners();
   }
@@ -456,7 +675,11 @@ class AppState extends ChangeNotifier {
   /// 用记下的地址探一次活（设置页「重新检查」/ 主界面状态灯）。
   /// 不触发 mDNS 找回、也不切离线页：中途掉线只改状态。
   Future<void> checkConnection() async {
-    if (session == null) return;
+    if (mode == SyncMode.cloud) {
+      await sync?.syncNow();
+      return;
+    }
+    if (mode != SyncMode.lan || session == null) return;
     _ensureApi();
     await _probe(allowRecovery: false, showOffline: false);
     if (conn == ConnState.online) await sync?.onResume();
@@ -464,7 +687,11 @@ class AppState extends ChangeNotifier {
 
   /// 离线页 / 启动时的「重试」：先用记下的地址试，不行再 mDNS 找一轮。
   Future<void> retryConnect() async {
-    if (session == null) return;
+    if (mode == SyncMode.cloud) {
+      await sync?.syncNow();
+      return;
+    }
+    if (mode != SyncMode.lan || session == null) return;
     bootOffline = false;
     offlineReason = null;
     _ensureApi();
@@ -565,6 +792,7 @@ class AppState extends ChangeNotifier {
     required bool allowRecovery,
     required bool showOffline,
   }) async {
+    if (mode != SyncMode.lan) return;
     final current = session;
     final client = api;
     if (current == null || client == null) return;

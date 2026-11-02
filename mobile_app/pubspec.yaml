@@ -2,7 +2,7 @@ name: stockloc_mobile
 description: "库位管家 StockLoc 手机端（可离线查询与修改）"
 publish_to: 'none'
 
-version: 1.0.8+9
+version: 1.1.0+11
 
 environment:
   sdk: ^3.13.7
@@ -22,6 +22,8 @@ dependencies:
   flutter_blue_plus: ^1.35.5 # 手机直连汉印 HM-T260L（BLE 扫描/连接/FF02 写入/FF01 通知）
   sqflite: ^2.4.5 # 本地库：离线查询/修改、发件箱（契约 §4.7、§7.5）
   path: ^1.9.1 # 本地库文件路径拼接（getDatabasesPath + 文件名）
+  url_launcher: ^6.3.2 # 注册向导：打开坚果云注册页 / 第三方应用管理页
+  xml: ^7.0.0 # WebDAV：解析 PROPFIND 的 multistatus（同步服务内置，只读目录列表）
 
 dev_dependencies:
   flutter_test:

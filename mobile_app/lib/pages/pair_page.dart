@@ -176,12 +176,21 @@ class _PairPageState extends State<PairPage> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 26, 18, 26),
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 26),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 460),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  Row(
+                    children: [
+                      IconButton(
+                        tooltip: '返回',
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.arrow_back_rounded, size: 20),
+                      ),
+                    ],
+                  ),
                   const BrandHeader(),
                   const SizedBox(height: 20),
                   if (notice != null) ...[
