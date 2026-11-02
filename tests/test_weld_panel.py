@@ -14,7 +14,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QCheckBox
 
 from stockloc.store import Store
@@ -45,7 +46,7 @@ HEADERS = [
 
 
 class NoInjectionContractTest(unittest.TestCase):
-    """页面脚本只读：不创建节点、不改表格结构，旧的注入入口全部删除。"""
+    """页面脚本只读：唯一允许的 DOM 变更就是我们自己的 <style id="stockloc-hide">。"""
 
     def test_injection_api_is_gone(self):
         for name in (
@@ -79,6 +80,55 @@ class NoInjectionContractTest(unittest.TestCase):
     def test_scrape_keeps_read_only_fields(self):
         for marker in ("headers", "rows", "checked", "has_check", "pcbdata"):
             self.assertIn(marker, wp.SCRAPE_JS)
+
+    def test_scrape_never_reads_inner_text(self):
+        # 表格 display:none 之后 innerText 不可靠；抓取、定位、勾选、回传全部走文本节点
+        for name in ("SCRAPE_JS", "PANEL_FOCUS_JS", "ROW_FOCUS_JS", "WELDED_JS"):
+            self.assertNotIn("innerText", getattr(wp, name), name)
+
+    def test_text_helpers_keep_cell_boundaries(self):
+        # textContent 会把相邻文字粘在一起（C69 + 15个器件），必须按文本节点补空格
+        self.assertIn("nodeType === 3", wp._TEXT_HELPERS)
+        self.assertIn("parts.join", wp._TEXT_HELPERS)
+
+    def test_hide_style_only_adds_our_style_node(self):
+        js = wp.HIDE_JS
+        self.assertIn('id = "stockloc-hide"', js)
+        self.assertIn('createElement("style")', js)
+        for banned in (
+            "removeChild",
+            "insertBefore",
+            "colgroup",
+            "innerHTML",
+            "setAttribute",
+            "classList",
+            "outerHTML",
+        ):
+            self.assertNotIn(banned, js, f"HIDE_JS 不该出现 {banned}")
+
+    def test_hide_css_really_hides_and_fills(self):
+        css = wp.HIDE_CSS
+        for marker in (
+            "display:none!important",
+            "position:fixed!important",
+            "inset:0!important",
+            "100vw",
+            "100vh",
+            "::-webkit-scrollbar",
+            "matchingTools-header",
+            "smt-preview-header-wrap",
+            "layout-toggler-box",
+            "tab_right",
+        ):
+            self.assertIn(marker, css)
+        # 降级样式只多露一条原生工具条
+        self.assertIn("top:32px", wp.HIDE_DEGRADED_EXTRA)
+
+    def test_hide_js_escapes_css(self):
+        js = wp.hide_js(False)
+        self.assertIn("stockloc-hide", js)
+        self.assertIn("display:none", js)
+        self.assertNotIn("__CSS__", js)
 
     def test_channel_only_exposes_row_focus(self):
         self.assertIn("rowFocus", wp.CHANNEL_JS2)
@@ -196,6 +246,76 @@ class PanelTest(unittest.TestCase):
         self.page.toggle_panel()
         self.assertFalse(self.page.panel.isHidden())
         self.assertEqual(self.page.panel_btn.text(), "收起面板")
+
+    def test_panel_left_web_right(self):
+        # 布局：左 = 清单，右 = 3D；收起清单时顺序不变
+        self.assertIs(self.page.splitter.widget(0), self.page.panel)
+        self.assertIs(self.page.splitter.widget(1), self.page.stack)
+        self.page.toggle_panel()
+        self.assertTrue(self.page.panel.isHidden())
+        self.assertIs(self.page.splitter.widget(0), self.page.panel)
+        self.assertIs(self.page.splitter.widget(1), self.page.stack)
+
+    def _mouse(self, kind, pos: QPoint) -> QMouseEvent:
+        viewport = self.page.panel.table.viewport()
+        return QMouseEvent(
+            kind,
+            QPointF(pos),
+            QPointF(viewport.mapToGlobal(pos)),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+
+    def test_hover_element_column_shows_thumb_and_hides(self):
+        self._load(scraped_row("13K", "R0603", "R1"))
+        panel = self.page.panel
+        viewport = panel.table.viewport()
+        panel.eventFilter(viewport, self._mouse(QEvent.Type.MouseMove, QPoint(20, 20)))
+        self.assertTrue(panel._tip.isVisible())
+        self.assertEqual(panel._hover_row, 0)
+        caption = panel._tip.caption.text()
+        self.assertIn("13K", caption)
+        self.assertIn("0603", caption)
+        self.assertIn("参数：", caption)
+        self.assertIn("R1", caption)
+        self.assertFalse(panel._tip.image.isHidden())
+        panel.eventFilter(viewport, QEvent(QEvent.Type.Leave))
+        self.assertFalse(panel._tip.isVisible())
+        self.assertEqual(panel._hover_row, -1)
+
+    def test_hover_unmatched_row_uses_candidate(self):
+        # 没有匹配库位时借第一条候选给缩略图，并标明「尚未确认」
+        self._load(scraped_row("4K7", "R0805", "R2"))
+        panel = self.page.panel
+        panel._show_row_tip(0, QPoint(10, 10))
+        self.assertTrue(panel._tip.isVisible())
+        caption = panel._tip.caption.text()
+        self.assertIn("4K7", caption)
+        self.assertIn("0603", caption)
+        self.assertIn("候选", caption)
+
+    def test_fit_failure_degrades_to_native_toolbar(self):
+        self.page._web = object()
+        scripts = []
+        self.page._run_js = lambda js, cb=None: scripts.append(js)
+        # 页面刚起来时连续失败不降级，必须先确认进过 3D
+        for _ in range(5):
+            self.page._on_fit(self.page._fit_token, {"ok": False, "width": 0, "height": 0})
+        self.assertFalse(self.page._degraded)
+        self.page._saw_3d = True
+        for _ in range(3):
+            self.page._on_fit(self.page._fit_token, {"ok": False, "width": 0, "height": 0})
+        self.assertTrue(self.page._degraded)
+        self.assertIn("3D 未能占满", self.page.status.text())
+        self.assertTrue(scripts)
+        self.assertIn("top:32px", scripts[-1])
+
+    def test_fit_ok_keeps_fullscreen(self):
+        self.page._web = object()
+        self.page._run_js = lambda js, cb=None: None
+        self.page._on_fit(self.page._fit_token, {"ok": True, "width": 800, "height": 600})
+        self.assertFalse(self.page._degraded)
 
     def test_panel_width_clamped(self):
         self.assertEqual(wp.clamp_panel_width(None), wp.PANEL_WIDTH_DEFAULT)

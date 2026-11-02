@@ -32,6 +32,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor,
+    QCursor,
     QGuiApplication,
     QKeySequence,
     QPixmap,
@@ -85,10 +86,42 @@ except Exception:  # 没装 qtwebview2 或 .NET 运行库加载失败
     QtWebView2Widget = None
 
 
-# 只读抓取：读取 BOM 表头和每行文本，不创建 / 修改任何节点。
-SCRAPE_JS = r"""
-(function () {
+# 行文本：表格被 display:none 隐藏后 innerText 不可靠，改成按文本节点拼回文字。
+# 直接 textContent 会把相邻的「…C69」「15个器件」「详情」粘成「C6915个器件详情」，
+# 位号就拆不开了；这里给每段文本补一个空格，效果等同可见时的 innerText。
+_TEXT_HELPERS = r"""
   function clean(s) { return (s || "").replace(/\s+/g, " ").trim(); }
+  function textOf(node) {
+    var parts = [];
+    (function walk(el) {
+      for (var n = el.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === 3) {
+          if (n.nodeValue && n.nodeValue.trim()) parts.push(n.nodeValue);
+        } else if (n.nodeType === 1) {
+          var tag = n.tagName;
+          if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") continue;
+          if (n.hidden || (n.style && n.style.display === "none")) continue;
+          if (n.getAttribute && n.getAttribute("aria-hidden") === "true") continue;
+          walk(n);
+        }
+      }
+    })(node);
+    return clean(parts.join(" "));
+  }
+  function keyOf(tr) {
+    var cells = [];
+    for (var i = 0; i < tr.children.length; i++) {
+      cells.push(textOf(tr.children[i]));
+    }
+    return cells.join("\u0001");
+  }
+"""
+
+# 只读抓取：读取 BOM 表头和每行文本，不创建 / 修改任何节点。
+SCRAPE_JS = (
+    "(function () {"
+    + _TEXT_HELPERS
+    + r"""
   function frameWindows() {
     var list = [window];
     var nodes = document.querySelectorAll("iframe");
@@ -111,7 +144,7 @@ SCRAPE_JS = r"""
   function rowOf(tr) {
     var cells = [];
     for (var i = 0; i < tr.children.length; i++) {
-      cells.push(clean(tr.children[i].innerText || tr.children[i].textContent));
+      cells.push(textOf(tr.children[i]));
     }
     if (!cells.length) return null;
     var cb = tr.querySelector("input[type=checkbox]");
@@ -129,7 +162,7 @@ SCRAPE_JS = r"""
     var headers = [];
     if (head) {
       headers = Array.prototype.map.call(
-        head.querySelectorAll("thead th"), function (c) { return clean(c.innerText); }
+        head.querySelectorAll("thead th"), function (c) { return textOf(c); }
       );
     }
     if (!headers.length) return null;
@@ -146,7 +179,7 @@ SCRAPE_JS = r"""
     var best = null, bestScore = -1;
     for (var i = 0; i < tables.length; i++) {
       var t = tables[i];
-      var text = t.innerText || t.textContent || "";
+      var text = t.textContent || "";
       var score = 0;
       if (/位号|designator|reference/i.test(text)) score += 4;
       if (/封装|footprint|package/i.test(text)) score += 2;
@@ -157,7 +190,7 @@ SCRAPE_JS = r"""
     if (!best) return null;
     var headerRow = best.querySelector("thead tr") || best.querySelector("tr");
     var headers = headerRow
-      ? Array.prototype.map.call(headerRow.children, function (c) { return clean(c.innerText); })
+      ? Array.prototype.map.call(headerRow.children, function (c) { return textOf(c); })
       : [];
     var body = best.querySelectorAll("tbody tr");
     var rows = body.length
@@ -186,18 +219,13 @@ SCRAPE_JS = r"""
   return JSON.stringify({ pcbdata: pcbdata, tables: tables });
 })()
 """
+)
 
 # 面板 → 页面：滚到那一行；立创本来没选中就点一下它的位号格，选中态交给它自己。
-PANEL_FOCUS_JS = r"""
-(function (key) {
-  function clean(s) { return (s || "").replace(/\s+/g, " ").trim(); }
-  function keyOf(tr) {
-    var cells = [];
-    for (var i = 0; i < tr.children.length; i++) {
-      cells.push(clean(tr.children[i].innerText || tr.children[i].textContent));
-    }
-    return cells.join("\u0001");
-  }
+PANEL_FOCUS_JS = (
+    "(function (key) {"
+    + _TEXT_HELPERS
+    + r"""
   var docs = [document];
   var nodes = document.querySelectorAll("iframe");
   for (var i = 0; i < nodes.length; i++) {
@@ -224,18 +252,13 @@ PANEL_FOCUS_JS = r"""
   return false;
 })(__KEY__)
 """
+)
 
 # 页面 → 面板：用户点立创某一行时把行 key 回传，面板高亮同一行。只挂事件，不改 DOM。
-ROW_FOCUS_JS = r"""
-(function () {
-  function clean(s) { return (s || "").replace(/\s+/g, " ").trim(); }
-  function keyOf(tr) {
-    var cells = [];
-    for (var i = 0; i < tr.children.length; i++) {
-      cells.push(clean(tr.children[i].innerText || tr.children[i].textContent));
-    }
-    return cells.join("\u0001");
-  }
+ROW_FOCUS_JS = (
+    "(function () {"
+    + _TEXT_HELPERS
+    + r"""
   function install(doc) {
     var body = doc.getElementById("founded");
     if (!body || body.__stocklocRowFocus) return;
@@ -257,18 +280,13 @@ ROW_FOCUS_JS = r"""
   return true;
 })()
 """
+)
 
 # 我们 → 原生：按行 key 找立创原生的「已焊接」勾选框，只点一次，等它重渲染完再补下一个。
-WELDED_JS = r"""
-(function (payload) {
-  function clean(s) { return (s || "").replace(/\s+/g, " ").trim(); }
-  function keyOf(tr) {
-    var cells = [];
-    for (var i = 0; i < tr.children.length; i++) {
-      cells.push(clean(tr.children[i].innerText || tr.children[i].textContent));
-    }
-    return cells.join("\u0001");
-  }
+WELDED_JS = (
+    "(function (payload) {"
+    + _TEXT_HELPERS
+    + r"""
   var wanted = {};
   for (var i = 0; i < payload.keys.length; i++) {
     if (payload.keys[i]) wanted[payload.keys[i]] = true;
@@ -297,6 +315,7 @@ WELDED_JS = r"""
   return "";
 })(__PAYLOAD__)
 """
+)
 
 CHANNEL_JS = r"""
 (function () {
@@ -328,17 +347,136 @@ CHANNEL_JS2 = r"""
 
 AUTO_3D_JS = r"""
 (function () {
-  var all = Array.prototype.slice.call(document.querySelectorAll("div,button,a,span"));
-  var button = all.find(function (el) {
-    return (el.innerText || "").trim() === "3D" && el.offsetParent !== null;
-  });
-  if (button) {
-    button.click();
-    return true;
+  var canvas = document.getElementById("smt-engine-canvas");
+  if (canvas && /canvas-mode-3D/.test(canvas.className || "")) return "3d";
+  var all = Array.prototype.slice.call(
+    document.querySelectorAll('[class*="nav-bar-item"]')
+  );
+  for (var i = 0; i < all.length; i++) {
+    if ((all[i].textContent || "").trim() === "3D") {
+      all[i].click();
+      return "clicked";
+    }
   }
-  return false;
+  return "";
 })()
 """
+
+# 只留 3D：全部靠我们自己的一个 <style id="stockloc-hide">，不删、不改立创的任何节点。
+# 表格只是 display:none 留在 DOM 里，抓取改用 textContent（见 _TEXT_HELPERS）。
+HIDE_CSS = (
+    "html,body{margin:0!important;padding:0!important;width:100%!important;"
+    "height:100%!important;overflow:hidden!important;background:#1b2226!important;}"
+    "body *{box-shadow:none!important;}"
+    "#smt-ui-container{position:fixed!important;inset:0!important;"
+    "width:100vw!important;height:100vh!important;margin:0!important;padding:0!important;"
+    "border:0!important;border-radius:0!important;overflow:hidden!important;"
+    "background:transparent!important;}"
+    "#smt-ui-container>.container_nNYA-{position:absolute!important;inset:0!important;"
+    "width:100%!important;height:100%!important;margin:0!important;padding:0!important;"
+    "border:0!important;background:transparent!important;display:block!important;}"
+    # 顶部蓝色工具栏、返回编辑器那排、左右侧栏（含 BOM 表）、右侧属性栏
+    "#smt-ui-container .matchingTools-header_hhS4f,"
+    "#smt-ui-container .smt-preview-header-wrap_DzW77,"
+    "#smt-ui-container .layout-toggler-box_WWpOg,"
+    "#smt-ui-container .layout-toggler-control_MPJjp,"
+    "#smt-ui-container .tab_right_qiNq3{display:none!important;}"
+    "#smt-ui-container .content_-9EvQ{position:absolute!important;inset:0!important;"
+    "width:100%!important;height:100%!important;margin:0!important;padding:0!important;"
+    "border:0!important;overflow:hidden!important;display:block!important;"
+    "background:transparent!important;}"
+    # 3D 容器占满整个 web view，并压到立创的模态遮罩上面
+    "#te{position:fixed!important;inset:0!important;width:100vw!important;"
+    "height:100vh!important;margin:0!important;padding:0!important;border:0!important;"
+    "overflow:hidden!important;background:#1b2226!important;z-index:2147483000!important;}"
+    "#te .smt-preview-wrapper_pH8Ip,#te .smt-preview-container_lCawk,"
+    "#te .smt-preview-content_N-uis{position:absolute!important;inset:0!important;"
+    "width:100%!important;height:100%!important;margin:0!important;padding:0!important;"
+    "border:0!important;border-radius:0!important;overflow:hidden!important;"
+    "background:#1b2226!important;}"
+    # 3D 容器里不允许再出现任何边框 / 圆角 / 阴影
+    "#te,#te *{border:0!important;border-radius:0!important;box-shadow:none!important;}"
+    "#smt-engine-canvas{display:block!important;border:0!important;"
+    "border-radius:0!important;background:transparent!important;}"
+    "::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}"
+)
+
+# 降级：3D 画布没能占满时，露出立创原生的 3D/简图工具条（32px），其余仍然隐藏。
+HIDE_DEGRADED_EXTRA = (
+    "#smt-ui-container .smt-preview-header-wrap_DzW77{display:flex!important;}"
+    "#te{top:32px!important;height:calc(100vh - 32px)!important;}"
+)
+
+# 每次页面重渲染后调用：只做「style 存在吗？不存在就追加；内容变了才更新」。
+HIDE_JS = r"""
+(function (css) {
+  var changed = false;
+  var style = document.getElementById("stockloc-hide");
+  if (!style) {
+    style = document.createElement("style");
+    style.id = "stockloc-hide";
+    document.head.appendChild(style);
+    changed = true;
+  }
+  if (style.textContent !== css) {
+    style.textContent = css;
+    changed = true;
+  }
+  return changed;
+})(__CSS__)
+"""
+
+RESIZE_JS = r"""
+(function () {
+  window.dispatchEvent(new Event("resize"));
+  return true;
+})()
+"""
+
+# 3D / 简图：点立创原生按钮（按钮被隐藏，但 click 仍然有效）
+TOGGLE_VIEW_JS = r"""
+(function () {
+  var canvas = document.getElementById("smt-engine-canvas");
+  var is3d = !!(canvas && /canvas-mode-3D/.test(canvas.className || ""));
+  var want = is3d ? "简图" : "3D";
+  var items = document.querySelectorAll('[class*="nav-bar-item"]');
+  for (var i = 0; i < items.length; i++) {
+    if ((items[i].textContent || "").trim() === want) {
+      items[i].click();
+      return is3d ? "简图" : "3D";
+    }
+  }
+  return "";
+})()
+"""
+
+# 占满自检：画布要覆盖 web view 的绝大部分，否则降级保留原生控件。
+FIT_JS = r"""
+(function () {
+  var canvas = document.getElementById("smt-engine-canvas");
+  if (!canvas) return { ok: false, reason: "no-canvas" };
+  var b = canvas.getBoundingClientRect();
+  var vw = window.innerWidth || 0;
+  var vh = window.innerHeight || 0;
+  var ok = b.width >= vw * 0.9 && b.height >= vh * 0.6
+    && b.width > 100 && b.height > 100;
+  return {
+    ok: ok,
+    width: Math.round(b.width),
+    height: Math.round(b.height),
+    vw: vw,
+    vh: vh,
+    mode3d: /canvas-mode-3D/.test(canvas.className || ""),
+    reason: ok ? "" : "small-canvas"
+  };
+})()
+"""
+
+
+def hide_js(degraded: bool = False) -> str:
+    """拼出「只留 3D」的注入脚本；CSS 用 json 转义，避免引号问题。"""
+    css = HIDE_CSS + (HIDE_DEGRADED_EXTRA if degraded else "")
+    return HIDE_JS.replace("__CSS__", json.dumps(css))
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -356,13 +494,14 @@ FOOTER_TEXT = (
     "没有匹配库位的行只有「已焊」标记，不扣库存。"
     "状态「冲突」表示这行有多个库位，勾一个确认从哪盒扣。"
     "候选最多 3 条，点一下改用该库位（不扣库存，勾选才扣）。"
-    "面板里点一行会在左边定位到同一行；鼠标停在库位上显示盒子缩略图，双击库位跳到库位图。"
+    "点清单一行会在右边 3D 里定位并高亮；鼠标停在清单任意一行显示盒子缩略图和详情，"
+    "双击库位跳到库位图。右侧只显示 3D 图。"
 )
 
 EMPTY_TEXT = (
     "在「立创在线」页里用嘉立创网页编辑器扫码登录、打开 PCB，"
     "再打开它的焊接辅助工具，点「导出 → 离线 Html」；"
-    "程序会自动接收下载的 HTML，在焊接页右侧面板里列出每行的库位。\n\n"
+    "程序会自动接收下载的 HTML，在焊接页左侧清单里列出每行的库位，右侧只显示 3D 图。\n\n"
     "也可以手动导出离线 HTML，再点「打开 HTML…」。"
 )
 
@@ -383,7 +522,7 @@ NO_WEB_TEXT = (
 
 HAVE_WEBVIEW = QWebEngineView is not None or QtWebView2Widget is not None
 
-# 右侧面板宽度：默认按网页:面板 = 3:1，但首次打开至少给 440，四列才放得下；
+# 左侧清单宽度：默认按 3D:清单 = 2:1，但首次打开至少给 440，四列才放得下；
 # 拖动分隔条时改，存在 QSettings("stockloc","weld")/panel_width
 PANEL_WIDTH_DEFAULT = 440
 PANEL_WIDTH_MIN = 320
@@ -418,14 +557,21 @@ def _slot_caption(row: WeldRow, slot: StockSlot) -> str:
     lines = [f"{slot.box} {slot.label} · {slot.pn}{qty}"]
     if slot.name:
         lines.append("名称：" + slot.name)
-    if slot.spec:
-        lines.append("封装：" + slot.spec)
+    spec = slot.spec or row.footprint
+    if spec:
+        lines.append("封装：" + spec)
     if slot.voltage:
         lines.append("耐压：" + slot.voltage)
     if slot.lcsc:
         lines.append("立创编号：" + slot.lcsc)
     if slot.note:
         lines.append("备注：" + slot.note)
+    value = plain(row.value)
+    model = plain(row.model)
+    if value:
+        lines.append("参数：" + value)
+    if model and model != value:
+        lines.append("型号：" + model)
     lines.append(f"位号：{', '.join(row.refs) if row.refs else '—'}　用量：{row.usage}")
     lines.append("勾选＝已焊并从这一格扣用量；双击跳到库位图")
     return "\n".join(lines)
@@ -510,9 +656,19 @@ class _ThumbTip(QWidget):
         )
 
     def show_at(self, image, caption: str, pos: QPoint) -> None:
-        self.image.setPixmap(QPixmap.fromImage(image))
+        if image is None:
+            self.image.clear()
+            self.image.hide()
+        else:
+            self.image.setPixmap(QPixmap.fromImage(image))
+            self.image.show()
         self.caption.setText(caption)
         self.adjustSize()
+        self.move_at(pos)
+        self.show()
+
+    def move_at(self, pos: QPoint) -> None:
+        """只跟着鼠标挪位置，不重画缩略图（避免同一行移动时闪烁）。"""
         screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
         x, y = pos.x() + 16, pos.y() + 16
         if screen is not None:
@@ -522,7 +678,6 @@ class _ThumbTip(QWidget):
             x = max(area.left() + 8, x)
             y = max(area.top() + 8, y)
         self.move(x, y)
-        self.show()
 
 
 class WeldPanel(QWidget):
@@ -542,6 +697,8 @@ class WeldPanel(QWidget):
         self._welded: set[str] = set()
         self._signature = None
         self._hover: dict[QWidget, tuple[WeldRow, StockSlot, str]] = {}
+        self._hover_row = -1
+        self._shown: list[tuple[WeldRow, str]] = []
         self._thumb_cache: dict[tuple[int, int, int], object] = {}
         self._tip = _ThumbTip(self)
 
@@ -593,6 +750,10 @@ class WeldPanel(QWidget):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.table.cellClicked.connect(self._cell_clicked)
         self.table.verticalScrollBar().valueChanged.connect(self._hide_tip)
+        # 整行都能悬停：表格本身不接收鼠标移动事件，要装在 viewport 上
+        self.table.setMouseTracking(True)
+        self.table.viewport().setMouseTracking(True)
+        self.table.viewport().installEventFilter(self)
 
         footer = QLabel(FOOTER_TEXT)
         footer.setObjectName("hint")
@@ -676,12 +837,14 @@ class WeldPanel(QWidget):
 
     def _rebuild(self, *_args) -> None:
         self._hide_tip()
+        self._hover_row = -1
         token_at = self._selected_token()
         scroll = self.table.verticalScrollBar().value()
         self._hover.clear()
         # setRowCount(0) 会一并删掉格子里的控件，避免旧勾选框留在表里
         self.table.setRowCount(0)
         rows = self._visible()
+        self._shown = rows
         self.table.setRowCount(len(rows))
         for index, (row, token) in enumerate(rows):
             self._fill_row(index, row, token)
@@ -708,7 +871,6 @@ class WeldPanel(QWidget):
         )
         item = QTableWidgetItem(f"{refs_text}\n{params_text}")
         item.setData(Qt.ItemDataRole.UserRole, token)
-        item.setToolTip(_row_caption(row))
         self.table.setItem(index, 0, item)
 
         self.table.setCellWidget(index, 1, self._slot_cell(row, token))
@@ -861,6 +1023,8 @@ class WeldPanel(QWidget):
         self._hover[widget] = (row, slot, extra)
 
     def eventFilter(self, obj, event) -> bool:
+        if obj is self.table.viewport():
+            return self._viewport_hover(event)
         target = self._hover.get(obj) if isinstance(obj, QWidget) else None
         if target is not None:
             if event.type() == QEvent.Type.ToolTip:
@@ -870,9 +1034,68 @@ class WeldPanel(QWidget):
                 slot = target[1]
                 self.locateRequested.emit(slot.box_id, slot.row, slot.col)
                 return True
-            if event.type() in (QEvent.Type.Leave, QEvent.Type.Hide):
+            if event.type() == QEvent.Type.Hide:
                 self._hide_tip()
+            elif event.type() == QEvent.Type.Leave:
+                # 在格子里从勾选框挪到文字不算离开这一行，别把浮层闪没
+                viewport = self.table.viewport()
+                if not viewport.rect().contains(
+                    viewport.mapFromGlobal(QCursor.pos())
+                ):
+                    self._hover_row = -1
+                    self._hide_tip()
         return super().eventFilter(obj, event)
+
+    def _viewport_hover(self, event) -> bool:
+        """「元件」列悬停：整行都能弹出缩略图 + 详情，跟随鼠标移动，移出即消失。"""
+        kind = event.type()
+        if kind in (QEvent.Type.Leave, QEvent.Type.Hide):
+            self._hover_row = -1
+            self._hide_tip()
+            return False
+        if kind == QEvent.Type.ToolTip:
+            index = self.table.indexAt(event.pos())
+            if not index.isValid():
+                return False
+            self._show_row_tip(index.row(), event.globalPos())
+            return True  # 挡掉 QTableWidget 自己的纯文字 tooltip
+        if kind == QEvent.Type.MouseMove:
+            pos = event.position().toPoint()
+            index = self.table.indexAt(pos)
+            if not index.isValid():
+                self._hover_row = -1
+                self._hide_tip()
+                return False
+            if index.row() == self._hover_row and self._tip.isVisible():
+                self._tip.move_at(event.globalPosition().toPoint())
+            else:
+                self._show_row_tip(index.row(), event.globalPosition().toPoint())
+        return False
+
+    def _show_row_tip(self, index: int, pos: QPoint) -> None:
+        if index < 0 or index >= len(self._shown):
+            return
+        row = self._shown[index][0]
+        self._hover_row = index
+        slot, extra = self._tip_slot(row)
+        if slot is None:
+            self._tip.show_at(None, _row_caption(row), pos)
+            return
+        if len(row.slots) > 1:
+            extra = (
+                f"多库位：共 {len(row.slots)} 个，这里显示第一个；勾选前请确认用哪盒"
+                + ("\n" + extra if extra else "")
+            )
+        self._show_thumb(row, slot, extra, pos)
+
+    @staticmethod
+    def _tip_slot(row: WeldRow) -> tuple[StockSlot | None, str]:
+        """悬停用哪个库位：优先已匹配的第一个，没有就借第一条候选。"""
+        if row.slots:
+            return row.slots[0], ""
+        if row.suggestions:
+            return row.suggestions[0][0], "候选库位（尚未确认，勾选前请核对）"
+        return None, ""
 
     def _show_thumb(
         self, row: WeldRow, slot: StockSlot, extra: str, pos: QPoint
@@ -968,6 +1191,10 @@ class WeldPage(QWidget):
         )
         self._sizes_applied = False
         self._saving_split = False
+        self._degraded = False
+        self._saw_3d = False
+        self._fit_bad = 0
+        self._fit_token = 0
         self._httpd: http.server.ThreadingHTTPServer | None = None
         self._http_thread: threading.Thread | None = None
 
@@ -1001,11 +1228,17 @@ class WeldPage(QWidget):
         self.next_btn.clicked.connect(self.start_next_board)
 
         self.panel_btn = QPushButton("收起面板")
-        self.panel_btn.setToolTip("收起 / 展开右侧焊接面板（Ctrl+Alt+W）")
+        self.panel_btn.setToolTip("收起 / 展开左侧焊接清单（Ctrl+Alt+W）")
         self.panel_btn.clicked.connect(self.toggle_panel)
         self._panel_shortcut = QShortcut(QKeySequence("Ctrl+Alt+W"), self)
         self._panel_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._panel_shortcut.activated.connect(self.toggle_panel)
+
+        # 3D/简图的切换按钮被我们藏掉了，用这个按钮去点立创原生按钮
+        self.view_btn = QPushButton("3D / 简图")
+        self.view_btn.setToolTip("切换右侧 3D 与简图（调用立创原生按钮）")
+        self.view_btn.setEnabled(False)
+        self.view_btn.clicked.connect(self.toggle_view)
 
         self.status = QLabel("")
         self.status.setObjectName("hint")
@@ -1020,6 +1253,7 @@ class WeldPage(QWidget):
         top.addWidget(self.reload_btn)
         top.addWidget(self.next_btn)
         top.addWidget(self.panel_btn)
+        top.addWidget(self.view_btn)
         top.addStretch(1)
         top.addWidget(self.status)
 
@@ -1029,11 +1263,12 @@ class WeldPage(QWidget):
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(8)
-        self.splitter.addWidget(self.stack)
+        # 左 = 清单，右 = 立创 3D；分隔条拖动方向就是清单宽度
         self.splitter.addWidget(self.panel)
-        self.splitter.setStretchFactor(0, 3)
-        self.splitter.setStretchFactor(1, 0)
-        self.splitter.setSizes([3 * self._panel_width, self._panel_width])
+        self.splitter.addWidget(self.stack)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 3)
+        self.splitter.setSizes([self._panel_width, 3 * self._panel_width])
         self.splitter.splitterMoved.connect(self._split_moved)
 
         layout = QVBoxLayout(self)
@@ -1055,17 +1290,19 @@ class WeldPage(QWidget):
 
     # ---------------- 侧栏 ----------------
     def toggle_panel(self) -> None:
-        """一键收起 / 展开右侧面板，展开时按记住的宽度恢复。"""
+        """一键收起 / 展开左侧清单；收起时 3D 占满，展开时按记住的宽度恢复。"""
         self._panel_open = not self._panel_open
         self.panel.setVisible(self._panel_open)
         self.panel_btn.setText("收起面板" if self._panel_open else "展开面板")
         if not self._panel_open:
+            self._resize_web()
             return
         total = max(self.splitter.width(), PANEL_WIDTH_MIN + 1)
         width = clamp_panel_width(self._panel_width)
         self._saving_split = True
-        self.splitter.setSizes([max(total - width, 1), width])
+        self.splitter.setSizes([width, max(total - width, 1)])
         self._saving_split = False
+        self._resize_web()
 
     def _split_moved(self, _pos: int, _index: int) -> None:
         if self._saving_split or not self._panel_open:
@@ -1076,6 +1313,12 @@ class WeldPage(QWidget):
         self._panel_width = clamp_panel_width(width)
         self._panel_width_saved = True
         self._settings.setValue("panel_width", self._panel_width)
+        # 3D 画布跟着 web view 改大小：让立创自己重算一次
+        self._resize_web()
+
+    def _resize_web(self) -> None:
+        if self._web is not None:
+            QTimer.singleShot(0, lambda: self._run_js(RESIZE_JS))
 
     # ---------------- 空状态 ----------------
     def _make_empty(self) -> QWidget:
@@ -1158,7 +1401,61 @@ class WeldPage(QWidget):
 
     def _on_3d(self, found) -> None:
         if found:
+            self._saw_3d = True
             self._3d_timer.stop()
+            # 切到 3D 后容器会换一次，马上把「只留 3D」的样式补回去
+            QTimer.singleShot(200, self._apply_3d_only)
+
+    def _apply_3d_only(self) -> None:
+        """注入 / 更新我们自己的 style：只留 3D 画布占满，其他 DOM 只是 display:none。"""
+        if self._web is None:
+            return
+        self._run_js(hide_js(self._degraded), self._after_hide)
+
+    def _after_hide(self, applied) -> None:
+        if applied:
+            # 只有样式真的变了才让立创重算画布，避免每 2 秒抖动一次
+            self._run_js(RESIZE_JS)
+        self._check_fit()
+
+    def _check_fit(self) -> None:
+        self._fit_token += 1
+        token = self._fit_token
+        QTimer.singleShot(
+            250,
+            lambda: self._run_js(FIT_JS, lambda result: self._on_fit(token, result)),
+        )
+
+    def _on_fit(self, token: int, result) -> None:
+        if token != self._fit_token or not isinstance(result, dict):
+            return
+        if self._degraded:
+            return
+        if result.get("ok"):
+            self._fit_bad = 0
+            return
+        # 页面刚起来时画布还没初始化，别急着降级；连续 3 次（约 6 秒）都不行才降
+        if not self._saw_3d and not result.get("mode3d") and self._3d_tries <= 12:
+            return
+        self._fit_bad += 1
+        if self._fit_bad < 3:
+            return
+        # 画布没占满（0 或明显偏小）：降级露出立创原生工具条，别让用户对着空白
+        self._degraded = True
+        self._apply_3d_only()
+        self._set_status("3D 未能占满，已保留原生控件")
+
+    def toggle_view(self) -> None:
+        """切 3D / 简图：点被隐藏的立创原生按钮，切完重新占满。"""
+        if self._web is None:
+            return
+
+        def done(mode) -> None:
+            if mode:
+                self._set_status(f"已切换到{mode}视图")
+            QTimer.singleShot(250, self._apply_3d_only)
+
+        self._run_js(TOGGLE_VIEW_JS, done)
 
     def closeEvent(self, event) -> None:
         self._stop_http()
@@ -1237,6 +1534,10 @@ class WeldPage(QWidget):
         self._board_key = ""
         self._scraping = False
         self._scrape_token += 1
+        self._degraded = False
+        self._saw_3d = False
+        self._fit_bad = 0
+        self.view_btn.setEnabled(False)
         self.panel.set_data([], {}, set())
 
     def showEvent(self, event) -> None:
@@ -1250,7 +1551,7 @@ class WeldPage(QWidget):
             QTimer.singleShot(0, lambda: self.open_path(self._last_path))
 
     def _apply_panel_sizes(self) -> None:
-        """第一次显示时定面板宽度：记住的值优先，否则默认网页:面板 = 3:1。"""
+        """第一次显示时定清单宽度：记住的值优先，否则默认清单约占 1/3。"""
         if self._sizes_applied or not self._panel_open:
             return
         self._sizes_applied = True
@@ -1258,10 +1559,10 @@ class WeldPage(QWidget):
         if self._panel_width_saved:
             width = clamp_panel_width(self._panel_width)
         else:
-            width = max(440, min(PANEL_WIDTH_MAX, total // 4))
+            width = max(440, min(PANEL_WIDTH_MAX, total // 3))
             self._panel_width = width
         self._saving_split = True
-        self.splitter.setSizes([max(total - width, 1), width])
+        self.splitter.setSizes([width, max(total - width, 1)])
         self._saving_split = False
 
     def _ensure_web(self) -> QWidget | None:
@@ -1376,7 +1677,10 @@ class WeldPage(QWidget):
 
     def _view_loaded(self) -> None:
         self.status.setText("已打开，正在读取 BOM…")
+        self.view_btn.setEnabled(True)
+        self._degraded = False
         QTimer.singleShot(800, self._scrape)
+        QTimer.singleShot(300, self._apply_3d_only)
         self._3d_tries = 0
         self._3d_timer.start()
 
@@ -1384,6 +1688,8 @@ class WeldPage(QWidget):
     def _scrape(self) -> None:
         if self._web is None or not self._path or self._scraping:
             return
+        # 每次轮询都确认「只留 3D」的 style 还在（页面重渲染后可能被冲掉）
+        self._apply_3d_only()
         self._scraping = True
         self._scrape_token += 1
         token = self._scrape_token
