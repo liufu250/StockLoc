@@ -1,11 +1,12 @@
 """WebDAV 同步的配置与凭据。
 
-* 地址 / 账号 / 库标识 / 启用开关存 ``QSettings("stockloc", "dav")``；
+* 地址 / 账号 / 库标识 / 是否记住密码存 ``QSettings("stockloc", "dav")``；
 * 密码用系统凭据保护后存同一个 QSettings 值（写法参考 ``ai_client._protect_key``）：
   Windows 走 DPAPI，macOS 走钥匙串（``security`` 命令，服务名 ``stockloc.dav``），
   其它平台退化为 base64（仅用于开发机，Mac/Win 不会走到）。
 
-默认 **不启用**。未启用时 UI 不会构造任何网络对象，也就不会发请求。
+登录 = 用这份 WebDAV 账号验证；``remember`` 为假时 ``save_settings`` **不落盘密码**，
+退出登录/清除凭据时连 macOS 钥匙串里的那一份也一起删掉。
 """
 
 from __future__ import annotations
@@ -88,6 +89,38 @@ def _keychain_load() -> str:
     return proc.stdout.strip()
 
 
+def _keychain_delete() -> None:
+    """退出登录时把钥匙串里的密码也删掉；本来就没有时忽略错误。"""
+    try:
+        subprocess.run(
+            [
+                "security",
+                "delete-generic-password",
+                "-a",
+                KEYCHAIN_ACCOUNT,
+                "-s",
+                KEYCHAIN_SERVICE,
+            ],
+            check=False,
+            capture_output=True,
+        )
+    except OSError:
+        pass
+
+
+def delete_secret() -> None:
+    """删除系统凭据里的密码（Windows 由 QSettings 里那份密文负责）。"""
+    if sys.platform == "darwin":
+        _keychain_delete()
+
+
+def _settings():
+    """测试可替换的 QSettings 入口；生产固定 ``stockloc/dav``。"""
+    from PySide6.QtCore import QSettings
+
+    return QSettings(ORG, APP)
+
+
 def protect_secret(secret: str) -> str:
     if not secret:
         return ""
@@ -138,10 +171,16 @@ class DavSettings:
     username: str = ""
     password: str = field(default="", repr=False)
     library: str = "default"
+    remember: bool = False
 
     @property
     def configured(self) -> bool:
         return bool(self.base_url.strip())
+
+    @property
+    def can_auto_login(self) -> bool:
+        """有地址、勾了「记住密码」、而且密码真的解密出来了。"""
+        return bool(self.configured and self.remember and self.password)
 
     def display(self) -> str:
         if not self.configured:
@@ -150,9 +189,7 @@ class DavSettings:
 
 
 def load_settings() -> DavSettings:
-    from PySide6.QtCore import QSettings
-
-    settings = QSettings(ORG, APP)
+    settings = _settings()
     try:
         enabled = str(settings.value("enabled", "false")).lower() in (
             "1",
@@ -161,24 +198,32 @@ def load_settings() -> DavSettings:
         )
     except Exception:
         enabled = False
+    base_url = str(settings.value("base_url", "") or "")
+    password_enc = str(settings.value("password_enc", "") or "")
+    raw_remember = settings.value("remember", None)
+    if raw_remember is None:
+        # 旧版本没有 remember：只要存过密码就沿用「下次免登录」，升级后不用重填。
+        remember = bool(password_enc)
+    else:
+        remember = str(raw_remember).lower() in ("1", "true", "yes")
     return DavSettings(
         enabled=enabled,
-        base_url=str(settings.value("base_url", "") or ""),
+        base_url=base_url,
         username=str(settings.value("username", "") or ""),
-        password=unprotect_secret(str(settings.value("password_enc", "") or "")),
+        password=unprotect_secret(password_enc),
         library=normalize_library(str(settings.value("library", "") or "default")),
+        remember=remember,
     )
 
 
 def save_settings(settings: DavSettings) -> None:
-    from PySide6.QtCore import QSettings
-
-    store = QSettings(ORG, APP)
+    store = _settings()
     store.setValue("enabled", "true" if settings.enabled else "false")
     store.setValue("base_url", normalize_base_url(settings.base_url))
     store.setValue("username", (settings.username or "").strip())
     store.setValue("library", normalize_library(settings.library))
-    if settings.password:
+    store.setValue("remember", "true" if settings.remember else "false")
+    if settings.password and settings.remember:
         try:
             store.setValue("password_enc", protect_secret(settings.password))
         except OSError:
@@ -186,4 +231,16 @@ def save_settings(settings: DavSettings) -> None:
             store.remove("password_enc")
     else:
         store.remove("password_enc")
+        if not settings.remember:
+            delete_secret()
     store.sync()
+
+
+def clear_credentials() -> None:
+    """退出登录：删密码与「记住」开关，保留地址/账号/库标识方便下次预填。"""
+    store = _settings()
+    store.remove("password_enc")
+    store.setValue("remember", "false")
+    store.setValue("enabled", "false")
+    store.sync()
+    delete_secret()

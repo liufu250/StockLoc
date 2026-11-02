@@ -11,9 +11,15 @@
 """
 
 from .client import DavAuthError, DavClient, DavConflict, DavError, DavNotFound
-from .config import DavSettings, load_settings, save_settings
+from .config import DavSettings, clear_credentials, load_settings, save_settings
 from .state import SyncState, state_path
-from .transport import DavTransport, SyncResult, build_transport
+from .transport import (
+    DavTransport,
+    LibraryInfo,
+    SyncResult,
+    build_transport,
+    ensure_library,
+)
 
 __all__ = [
     "DavAuthError",
@@ -23,9 +29,12 @@ __all__ = [
     "DavNotFound",
     "DavSettings",
     "DavTransport",
+    "LibraryInfo",
     "SyncResult",
     "SyncState",
     "build_transport",
+    "clear_credentials",
+    "ensure_library",
     "load_settings",
     "save_settings",
     "state_path",

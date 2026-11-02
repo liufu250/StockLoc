@@ -6,11 +6,13 @@ import csv
 import io
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QThreadPool, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QDialog,
     QFileDialog,
     QHBoxLayout,
+    QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .dav.config import DavSettings, clear_credentials, load_settings
 from .dialogs import BoxDialog
 from .store import Store, fmt_qty
 from .ui.bom_page import BomPage
@@ -62,9 +65,14 @@ AI 解析还会补名称、封装、耐压、电容介质（C0G/X7R）、精度�
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, dav_settings: DavSettings | None = None):
         super().__init__()
         self.store = store
+        self.dav_settings = dav_settings or load_settings()
+        self._sync_job = None
+        self._sync_running = False
+        self._sync_gen = 0
+        self._sync_note = ""
         self.setWindowTitle("库位与 BOM 分析")
         self.resize(1360, 860)
         self.setMinimumSize(1080, 700)
@@ -122,7 +130,11 @@ class MainWindow(QMainWindow):
 
         self._tour = TourController(self)
         self._build_menu()
+        self.account_label = QLabel("")
+        self.account_label.setObjectName("hint")
+        self.statusBar().addPermanentWidget(self.account_label)
         self._update_status()
+        self._refresh_account_label()
 
         if not store.boxes():
             self.tabs.setCurrentWidget(self.map)
@@ -130,6 +142,8 @@ class MainWindow(QMainWindow):
         # 手机访问：上次开关是开的就在窗口显示后自动监听，不拖慢启动、失败不弹窗。
         # 排在引导教程弹窗之前，免得有模态框挡着迟迟起不来。
         QTimer.singleShot(0, self._autostart_mobile)
+        # 登录成功后自动同步一次：远端有变化时主窗口直接刷新。
+        QTimer.singleShot(0, self._auto_sync)
 
         self.tabs.currentChanged.connect(self._maybe_tour)
         QTimer.singleShot(0, lambda: self._maybe_tour(self.tabs.currentIndex()))
@@ -177,6 +191,11 @@ class MainWindow(QMainWindow):
         sync_action = QAction("多设备同步…", self)
         sync_action.triggered.connect(self._sync_settings)
         settings_menu.addAction(sync_action)
+
+        settings_menu.addSeparator()
+        logout_action = QAction("退出登录…", self)
+        logout_action.triggered.connect(self._logout)
+        settings_menu.addAction(logout_action)
 
         help_menu = self.menuBar().addMenu("帮助")
         tour_all = QAction("引导教程（按操作顺序）", self)
@@ -254,7 +273,129 @@ class MainWindow(QMainWindow):
         if not getattr(self, "_sync_wired", False):
             dialog.dataChanged.connect(self._on_data_changed)
             dialog.dataChanged.connect(self._reload_map)
+            dialog.settingsSaved.connect(self._on_dav_settings_saved)
             self._sync_wired = True
+
+    # ---------------- 登录态 / 同步 ----------------
+    def _refresh_account_label(self) -> None:
+        settings = self.dav_settings
+        if not settings.configured:
+            self.account_label.clear()
+            return
+        text = f"已登录 · 库 {settings.library}"
+        if self._sync_note:
+            text += f" · {self._sync_note}"
+        self.account_label.setText(text)
+        self.account_label.setToolTip(settings.display())
+
+    def _on_dav_settings_saved(self, settings) -> None:
+        """设置面板保存后沿用同一份配置；当前会话仍保留已输入的密码。"""
+        password = settings.password or self.dav_settings.password
+        self.dav_settings = DavSettings(
+            enabled=settings.enabled,
+            base_url=settings.base_url,
+            username=settings.username,
+            password=password,
+            library=settings.library,
+            remember=settings.remember,
+        )
+        self._refresh_account_label()
+
+    def _auto_sync(self) -> None:
+        settings = self.dav_settings
+        if not settings.configured or not settings.password:
+            return
+        self._start_sync(settings)
+
+    def _start_sync(self, settings: DavSettings | None = None) -> None:
+        if self._sync_running:
+            return
+        settings = settings or self.dav_settings
+        if not settings.configured or not settings.password:
+            return
+        from .ui.sync_dialog import _SyncJob, _WorkerSignals
+
+        self._sync_gen += 1
+        generation = self._sync_gen
+        signals = _WorkerSignals()
+        signals.done.connect(lambda result: self._on_sync_done(generation, result))
+        signals.failed.connect(
+            lambda message: self._on_sync_failed(generation, message)
+        )
+        self._sync_job = _SyncJob(self.store.path, settings, signals)
+        self._sync_running = True
+        self._sync_note = "同步中…"
+        self._refresh_account_label()
+        QThreadPool.globalInstance().start(self._sync_job)
+
+    def _on_sync_done(self, generation: int, result) -> None:
+        if generation != self._sync_gen:
+            return
+        self._sync_running = False
+        self._sync_job = None
+        applied = int(getattr(result, "applied_ops", 0) or 0)
+        errors = list(getattr(result, "errors", []) or [])
+        if applied:
+            self._on_data_changed()
+            self._reload_map()
+        if errors:
+            self._sync_note = f"同步完成（{len(errors)} 个错误）"
+        elif applied:
+            self._sync_note = f"同步完成（应用 {applied} 条）"
+        else:
+            self._sync_note = "同步完成"
+        self._refresh_account_label()
+
+    def _on_sync_failed(self, generation: int, message: str) -> None:
+        if generation != self._sync_gen:
+            return
+        self._sync_running = False
+        self._sync_job = None
+        self._sync_note = "同步失败"
+        self._refresh_account_label()
+        self.account_label.setToolTip(message)
+
+    def _logout(self) -> None:
+        """清凭据并回到登录窗；本地库存库原样保留。"""
+        if (
+            QMessageBox.question(
+                self,
+                "退出登录",
+                "退出登录会清除本机保存的 WebDAV 密码，并回到登录界面。\n"
+                f"本地库存库不会被删除，数据仍在：\n{self.store.path}\n\n继续退出登录？",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            != QMessageBox.Yes
+        ):
+            return
+
+        self._sync_gen += 1  # 让还在路上的旧同步结果不再改状态栏
+        if self._sync_job is not None:
+            self._sync_job.cancel()
+        self._sync_job = None
+        self._sync_running = False
+        self._sync_note = ""
+        clear_credentials()
+        self.hide()
+
+        from .ui.login_dialog import LoginDialog
+
+        dialog = LoginDialog(load_settings())
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            self.close()
+            return
+        self.dav_settings = dialog.result_settings()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._refresh_account_label()
+        self._start_sync(self.dav_settings)
+
+    def closeEvent(self, event) -> None:
+        if self._sync_job is not None:
+            self._sync_job.cancel()
+        super().closeEvent(event)
 
     def _reload_map(self) -> None:
         box = self.map.current_box()
