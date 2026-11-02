@@ -23,7 +23,16 @@ SKIP_SUFFIX = (
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".apk", ".exe", ".zip",
     ".gz", ".pyc", ".dll", ".pyd", ".so", ".dylib", ".woff", ".woff2", ".ttf",
 )
-SKIP_PATH = ("tests/vectors/", "mobile_app/build/", "build/", "dist/")
+SKIP_PATH = (
+    "tests/vectors/",
+    "tests/fixtures/",
+    "mobile_app/test/fixtures/",
+    "mobile_app/build/",
+    "build/",
+    "dist/",
+)
+# 测试夹具里用 TESTTOKEN / FAKE / DUMMY 这类假值，不算泄露。
+FAKE_HINTS = ("testtoken", "fake", "dummy", "example", "placeholder", "xxxx")
 
 
 def tracked_files() -> list[str]:
@@ -40,8 +49,11 @@ def looks_binary(path: str) -> bool:
 def scan_text(name: str, text: str, hits: list[str]) -> None:
     for label, pattern in PATTERNS:
         for match in pattern.finditer(text):
+            value = match.group(0)
+            if any(hint in value.lower() for hint in FAKE_HINTS):
+                continue
             line = text.count("\n", 0, match.start()) + 1
-            snippet = match.group(0)[:24].replace("\n", " ")
+            snippet = value[:24].replace("\n", " ")
             hits.append(f"{name}:{line}  {label}  {snippet}…")
 
 
