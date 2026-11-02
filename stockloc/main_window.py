@@ -174,6 +174,10 @@ class MainWindow(QMainWindow):
         mobile_action.triggered.connect(lambda: show_mobile_dialog(self))
         settings_menu.addAction(mobile_action)
 
+        sync_action = QAction("多设备同步…", self)
+        sync_action.triggered.connect(self._sync_settings)
+        settings_menu.addAction(sync_action)
+
         help_menu = self.menuBar().addMenu("帮助")
         tour_all = QAction("引导教程（按操作顺序）", self)
         tour_all.triggered.connect(self._tour.start_full)
@@ -241,6 +245,16 @@ class MainWindow(QMainWindow):
         from .ui.ai_settings import AISettingsDialog
 
         AISettingsDialog(self).exec()
+
+    def _sync_settings(self) -> None:
+        """多设备同步面板：第一次打开时把「远端有变化」接回主窗口刷新。"""
+        from .ui.sync_dialog import show_sync_dialog
+
+        dialog = show_sync_dialog(self)
+        if not getattr(self, "_sync_wired", False):
+            dialog.dataChanged.connect(self._on_data_changed)
+            dialog.dataChanged.connect(self._reload_map)
+            self._sync_wired = True
 
     def _reload_map(self) -> None:
         box = self.map.current_box()
