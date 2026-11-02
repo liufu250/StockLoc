@@ -1,0 +1,32 @@
+"""ops 通过 WebDAV / 云盘中转的传输层（PC 端）。
+
+对外只有三件事：
+
+* ``DavClient``：最小 WebDAV 客户端（标准库，无第三方依赖）；
+* ``DavTransport`` / ``build_transport``：发布、拉取、游标、压实；
+* ``SyncState``：``data/sync_state.json`` 里的本地游标与已发布段号。
+
+合并规则不在这里：所有 op 都交给 ``stockloc.replay.apply_ops``，与局域网/relay
+两条传输共用同一份实现（``docs/远程同步方案.md`` §4.1）。
+"""
+
+from .client import DavAuthError, DavClient, DavConflict, DavError, DavNotFound
+from .config import DavSettings, load_settings, save_settings
+from .state import SyncState, state_path
+from .transport import DavTransport, SyncResult, build_transport
+
+__all__ = [
+    "DavAuthError",
+    "DavClient",
+    "DavConflict",
+    "DavError",
+    "DavNotFound",
+    "DavSettings",
+    "DavTransport",
+    "SyncResult",
+    "SyncState",
+    "build_transport",
+    "load_settings",
+    "save_settings",
+    "state_path",
+]
