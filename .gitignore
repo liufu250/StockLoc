@@ -41,3 +41,5 @@ mobile_app/android/.gradle/
 mobile_app/android/local.properties
 *.iml
 *.apk
+data/sync_state*.json
+data/mobile/
