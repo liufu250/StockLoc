@@ -26,6 +26,15 @@ KEYCHAIN_ACCOUNT = "webdav"
 # 保留结尾斜杠，拼 URL 时不会再出现 "dav" + "stockloc" 粘在一起的问题。
 DAV_BASE = "https://dav.jianguoyun.com/dav/"
 
+# 坚果云网页入口（注册向导用，手机端 mobile_app/lib/cloud/config.dart 里是同一组）：
+# 注册是 /d/signup、账户页是 /d/account（「账户信息 → 安全选项 → 第三方应用管理」
+# 在账户页里）。坚果云没有 /d/register 与 /d/develop，那两个地址实测返回
+# HTTP 501「当前无法使用此页面」，别改回去。
+SIGNUP_URL = "https://www.jianguoyun.com/d/signup"
+ACCOUNT_URL = "https://www.jianguoyun.com/d/account"
+LOGIN_URL = "https://www.jianguoyun.com/d/login"
+TUTORIAL_URL = "https://www.jianguoyun.com/s/tutorial"
+
 
 class DATA_BLOB(ctypes.Structure):
     _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]

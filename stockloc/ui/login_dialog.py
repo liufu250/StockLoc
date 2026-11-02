@@ -46,6 +46,10 @@ from PySide6.QtWidgets import (
 
 from ..dav import DavAuthError, DavClient, DavError, ensure_library
 from ..dav.config import (
+    ACCOUNT_URL,
+    LOGIN_URL,
+    SIGNUP_URL,
+    TUTORIAL_URL,
     DavSettings,
     effective_base_url,
     is_builtin_base_url,
@@ -58,9 +62,12 @@ from ..dav.config import (
 LIBRARY_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 LOGIN_TIMEOUT = 15.0
 
-# 内置注册入口；用户打不开浏览器时可以复制到任意设备打开。
-REGISTER_URL = "https://www.jianguoyun.com/d/register"
-APP_PASSWORD_URL = "https://www.jianguoyun.com/d/develop"
+# 注册向导用的坚果云网页入口集中在 ``dav.config``：
+# 注册 /d/signup、账户页 /d/account、登录 /d/login、教程 /s/tutorial。
+# 坚果云没有 /d/register 与 /d/develop（实测 HTTP 501），别改回去。
+# 下面两个旧名保留给现有引用（测试从这里取地址）。
+REGISTER_URL = SIGNUP_URL
+APP_PASSWORD_URL = ACCOUNT_URL
 
 LOGIN_QSS = """
 QFrame#card { background: #ffffff; border: 1px solid #e2e7ef; border-radius: 12px; }
@@ -606,14 +613,14 @@ class RegisterWizard(QDialog):
             "没有账号时先在浏览器里注册；已经有的账号直接点「下一步」。"
         )
         body.setWordWrap(True)
-        self.register_url = QLineEdit(REGISTER_URL)
+        self.register_url = QLineEdit(SIGNUP_URL)
         self.register_url.setReadOnly(True)
         self.register_url.setCursorPosition(0)
         self.open_register_btn = QPushButton("打开注册页")
         self.open_register_btn.clicked.connect(self._open_register_page)
         self.copy_register_btn = QPushButton("复制链接")
         self.copy_register_btn.clicked.connect(
-            lambda: self._copy(REGISTER_URL, self.copy_register_btn)
+            lambda: self._copy(SIGNUP_URL, self.copy_register_btn)
         )
         row = QHBoxLayout()
         row.addWidget(self.register_url, 1)
@@ -637,19 +644,19 @@ class RegisterWizard(QDialog):
         heading = QLabel("第 2 步：申请应用密码")
         heading.setObjectName("stepTitle")
         body = QLabel(
-            "坚果云网页 → 右上角头像 → 账户信息 → 安全选项 → 第三方应用管理 → "
-            "添加应用 → 生成密码。\n"
+            "点下面的「打开账户页」登录坚果云（没登录会先跳到登录页），"
+            "进入『账户信息 → 安全选项 → 第三方应用管理』，点『添加应用』生成应用密码。\n"
             "这里拿到的应用密码只显示一次，请复制保存。"
         )
         body.setWordWrap(True)
-        self.app_password_url = QLineEdit(APP_PASSWORD_URL)
+        self.app_password_url = QLineEdit(ACCOUNT_URL)
         self.app_password_url.setReadOnly(True)
         self.app_password_url.setCursorPosition(0)
-        self.open_password_btn = QPushButton("打开应用密码页")
+        self.open_password_btn = QPushButton("打开账户页")
         self.open_password_btn.clicked.connect(self._open_password_page)
         self.copy_password_btn = QPushButton("复制链接")
         self.copy_password_btn.clicked.connect(
-            lambda: self._copy(APP_PASSWORD_URL, self.copy_password_btn)
+            lambda: self._copy(ACCOUNT_URL, self.copy_password_btn)
         )
         row = QHBoxLayout()
         row.addWidget(self.app_password_url, 1)
@@ -661,10 +668,31 @@ class RegisterWizard(QDialog):
         )
         warning.setObjectName("warn")
         warning.setWordWrap(True)
+        fallback = QLabel(
+            f"打不开浏览器、或者想自己在网页里找：登录页 {LOGIN_URL}　·　"
+            f"图文教程 {TUTORIAL_URL}"
+        )
+        fallback.setObjectName("hint")
+        fallback.setWordWrap(True)
+        fallback.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.copy_login_btn = QPushButton("复制登录页链接")
+        self.copy_login_btn.clicked.connect(
+            lambda: self._copy(LOGIN_URL, self.copy_login_btn)
+        )
+        self.copy_tutorial_btn = QPushButton("复制教程链接")
+        self.copy_tutorial_btn.clicked.connect(
+            lambda: self._copy(TUTORIAL_URL, self.copy_tutorial_btn)
+        )
+        fallback_row = QHBoxLayout()
+        fallback_row.addWidget(self.copy_login_btn)
+        fallback_row.addWidget(self.copy_tutorial_btn)
+        fallback_row.addStretch(1)
         box.addWidget(heading)
         box.addWidget(body)
         box.addLayout(row)
         box.addWidget(warning)
+        box.addWidget(fallback)
+        box.addLayout(fallback_row)
         box.addStretch(1)
         return page
 
@@ -850,15 +878,17 @@ class RegisterWizard(QDialog):
 
     # ---------------- 外部链接 / 复制 ----------------
     def _open_register_page(self) -> None:
-        self._open_url(REGISTER_URL, "注册页")
+        self._open_url(SIGNUP_URL, "注册页")
 
     def _open_password_page(self) -> None:
-        self._open_url(APP_PASSWORD_URL, "应用密码页")
+        self._open_url(ACCOUNT_URL, "账户页")
 
     def _open_url(self, url: str, name: str) -> None:
         if not QDesktopServices.openUrl(QUrl(url)):
             self._set_status(
-                f"没能打开浏览器，请复制上面的网址手动打开{name}", error=True
+                f"没能打开浏览器，请点「复制链接」把网址复制出来手动打开{name}"
+                f"（{url}）",
+                error=True,
             )
 
     def _copy(self, text: str, button: QPushButton) -> None:

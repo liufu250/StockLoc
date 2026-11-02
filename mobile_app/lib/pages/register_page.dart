@@ -24,7 +24,7 @@ class RegisterInput {
 /// 内置注册向导：三步，不保存任何凭据，只有最后一步登录成功才落盘。
 ///
 /// 1. 说明为什么需要坚果云 + 打开注册页；
-/// 2. 图解「安全 → 第三方应用管理 → 添加应用」+ 打开该页；
+/// 2. 图解「账户信息 → 安全选项 → 第三方应用管理 → 添加应用」+ 打开账户页；
 /// 3. 回填邮箱 / 应用密码 / 库标识，直接走登录校验。
 class RegisterPage extends StatefulWidget {
   const RegisterPage({
@@ -69,9 +69,9 @@ class _RegisterPageState extends State<RegisterPage> {
       final ok = launcher != null
           ? await launcher(Uri.parse(url))
           : await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-      if (!ok && mounted) _toast('没能打开浏览器，请手动访问：$url');
+      if (!ok && mounted) _toast('没能打开浏览器，请用下面的「复制链接」粘到浏览器打开');
     } catch (_) {
-      if (mounted) _toast('没能打开浏览器，请手动访问：$url');
+      if (mounted) _toast('没能打开浏览器，请用下面的「复制链接」粘到浏览器打开');
     }
   }
 
@@ -237,19 +237,19 @@ class _RegisterPageState extends State<RegisterPage> {
               const SizedBox(height: 12),
               FilledButton.icon(
                 key: const Key('register_open_register'),
-                onPressed: () => _open(kDavRegisterUrl),
+                onPressed: () => _open(kDavSignupUrl),
                 icon: const Icon(Icons.open_in_new_rounded, size: 17),
                 label: const Text('打开坚果云注册页'),
               ),
               const SizedBox(height: 6),
               TextButton.icon(
-                onPressed: () => _copy(kDavRegisterUrl),
+                onPressed: () => _copy(kDavSignupUrl),
                 icon: const Icon(Icons.copy_rounded, size: 16),
                 label: const Text('复制注册链接'),
               ),
               const SizedBox(height: 4),
               SelectableText(
-                kDavRegisterUrl,
+                kDavSignupUrl,
                 style: const TextStyle(
                     fontSize: 11.5,
                     fontFamily: 'monospace',
@@ -278,13 +278,14 @@ class _RegisterPageState extends State<RegisterPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                '在坚果云网页里按这个路径操作：',
+                '点下面的按钮登录坚果云（没登录会先跳到登录页），然后按这个路径操作：',
                 style: TextStyle(fontSize: 12.5, color: AppColors.muted),
               ),
               const SizedBox(height: 10),
-              const _PathRow(index: '1', text: '安全'),
-              const _PathRow(index: '2', text: '第三方应用管理'),
-              const _PathRow(index: '3', text: '添加应用'),
+              const _PathRow(index: '1', text: '账户信息'),
+              const _PathRow(index: '2', text: '安全选项'),
+              const _PathRow(index: '3', text: '第三方应用管理'),
+              const _PathRow(index: '4', text: '添加应用'),
               const SizedBox(height: 8),
               const Text(
                 '应用名随便填（例如「库位管家手机」）。生成后会得到一串'
@@ -293,20 +294,60 @@ class _RegisterPageState extends State<RegisterPage> {
               ),
               const SizedBox(height: 12),
               FilledButton.icon(
-                key: const Key('register_open_develop'),
-                onPressed: () => _open(kDavDevelopUrl),
+                key: const Key('register_open_account'),
+                onPressed: () => _open(kDavAccountUrl),
                 icon: const Icon(Icons.open_in_new_rounded, size: 17),
-                label: const Text('打开第三方应用管理'),
+                label: const Text('打开账户页（安全选项）'),
               ),
               const SizedBox(height: 6),
               TextButton.icon(
-                onPressed: () => _copy(kDavDevelopUrl),
+                onPressed: () => _copy(kDavAccountUrl),
                 icon: const Icon(Icons.copy_rounded, size: 16),
                 label: const Text('复制链接'),
               ),
               const SizedBox(height: 4),
               SelectableText(
-                kDavDevelopUrl,
+                kDavAccountUrl,
+                style: const TextStyle(
+                    fontSize: 11.5,
+                    fontFamily: 'monospace',
+                    color: AppColors.placeholder),
+              ),
+            ],
+          ),
+        ),
+        SectionCard(
+          title: '打不开浏览器 / 想自己找',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '先复制链接，再粘到手机或电脑的浏览器里打开。',
+                style: TextStyle(fontSize: 12.5, height: 1.6, color: AppColors.muted),
+              ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                key: const Key('register_copy_login'),
+                onPressed: () => _copy(kDavLoginUrl),
+                icon: const Icon(Icons.copy_rounded, size: 16),
+                label: const Text('复制登录页链接'),
+              ),
+              SelectableText(
+                kDavLoginUrl,
+                style: const TextStyle(
+                    fontSize: 11.5,
+                    fontFamily: 'monospace',
+                    color: AppColors.placeholder),
+              ),
+              const SizedBox(height: 4),
+              TextButton.icon(
+                key: const Key('register_copy_tutorial'),
+                onPressed: () => _copy(kDavTutorialUrl),
+                icon: const Icon(Icons.copy_rounded, size: 16),
+                label: const Text('复制图文教程链接'),
+              ),
+              SelectableText(
+                kDavTutorialUrl,
                 style: const TextStyle(
                     fontSize: 11.5,
                     fontFamily: 'monospace',

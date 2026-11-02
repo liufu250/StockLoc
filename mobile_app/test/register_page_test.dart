@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stockloc_mobile/cloud/config.dart';
 import 'package:stockloc_mobile/pages/register_page.dart';
 
 void main() {
@@ -40,12 +41,16 @@ void main() {
 
     await tester.tap(find.text('打开坚果云注册页'));
     await tester.pumpAndSettle();
-    expect(opened, ['https://www.jianguoyun.com/d/register']);
+    expect(opened, [kDavSignupUrl]);
 
     await tester.tap(find.byKey(const Key('register_next')));
     await tester.pumpAndSettle();
     expect(find.text('第 2 / 3 步'), findsOneWidget);
     expect(find.text('第三方应用管理'), findsOneWidget);
+
+    await tester.tap(find.text('打开账户页（安全选项）'));
+    await tester.pumpAndSettle();
+    expect(opened, [kDavSignupUrl, kDavAccountUrl]);
 
     await tester.tap(find.byKey(const Key('register_next')));
     await tester.pumpAndSettle();

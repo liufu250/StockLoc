@@ -17,8 +17,15 @@ const String kDavRoot = 'stockloc';
 /// 界面上唯一显示的一行同步服务说明。
 const String kDavServiceLabel = '同步服务：坚果云 WebDAV（内置）';
 
-const String kDavRegisterUrl = 'https://www.jianguoyun.com/d/register';
-const String kDavDevelopUrl = 'https://www.jianguoyun.com/d/develop';
+/// 坚果云网页入口（注册向导用）。桌面端同一组常量在 `stockloc/dav/config.py`。
+///
+/// 注册是 `/d/signup`、账户页是 `/d/account`（「账户信息 → 安全选项 → 第三方应用
+/// 管理」在账户页里）。坚果云没有 `/d/register` 与 `/d/develop`，那两个地址实测
+/// 返回 HTTP 501「当前无法使用此页面」，别改回去。
+const String kDavSignupUrl = 'https://www.jianguoyun.com/d/signup';
+const String kDavAccountUrl = 'https://www.jianguoyun.com/d/account';
+const String kDavLoginUrl = 'https://www.jianguoyun.com/d/login';
+const String kDavTutorialUrl = 'https://www.jianguoyun.com/s/tutorial';
 
 /// 库标识：小写字母、数字、`-`、`_`，1–32 位。
 ///
