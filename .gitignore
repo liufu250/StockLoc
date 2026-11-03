@@ -18,6 +18,8 @@ data/device*.json
 data/mobile_server*.json
 data/weld_state.json
 data/weld_state.json.tmp
+data/jlc_cache.json
+data/jlc_cache.json.tmp
 data/photos/
 data/exports/
 data/webview2/
