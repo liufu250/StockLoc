@@ -186,37 +186,6 @@ class ApiClient {
     return _decode(response);
   }
 
-  /// 取一段非 JSON 内容（焊接 HTML 这类大文件）。
-  ///
-  /// 401 照旧通知上层回配对页；其它错误按服务端返回的 JSON 解析成 [ApiException]。
-  Future<List<int>> getBytes(
-    String path, {
-    Duration timeout = const Duration(seconds: 90),
-  }) async {
-    final http.Response response;
-    try {
-      response = await _client
-          .get(_uri(path), headers: _headers())
-          .timeout(timeout);
-    } on TimeoutException {
-      throw ApiException.network('连接电脑超时');
-    } catch (_) {
-      throw ApiException.network('连不上电脑');
-    }
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return response.bodyBytes;
-    }
-    if (response.statusCode == 401 && token != null) onUnauthorized?.call();
-    Map<String, dynamic>? body;
-    try {
-      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-      if (decoded is Map) body = Map<String, dynamic>.from(decoded);
-    } catch (_) {
-      body = null;
-    }
-    throw ApiException.fromResponse(response.statusCode, body);
-  }
-
   Future<Map<String, dynamic>> postJson(
     String path,
     Map<String, Object?> body, {
@@ -315,10 +284,10 @@ class ApiClient {
   Future<AppRelease> latestAppRelease() async =>
       AppRelease.fromJson(await getJson('/api/app/latest'));
 
-  /// `GET /api/app/download/{version_code}`（T）→ APK 字节流。
+  /// 取一段非 JSON 内容并流式交给调用方（APK、19 MB 的焊接 HTML）。
   ///
-  /// `from > 0` 时带 `Range: bytes=from-`，用来接着上次没下完的 `.part` 下。
-  /// 服务端不支持 Range 会照常返回 200 整包（由调用方判断整包还是续传）；
+  /// 只有错误体（很小）才整读；成功时调用方自己按块写盘，不占整包内存。
+  /// `from > 0` 时带 `Range: bytes=from-`，服务端不支持会照常回 200 整包。
   /// 401 照旧通知上层回配对页。
   Future<http.StreamedResponse> openDownload(
     String path, {

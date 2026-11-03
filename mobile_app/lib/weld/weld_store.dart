@@ -19,6 +19,7 @@ import 'package:path_provider/path_provider.dart';
 import '../data/local_database.dart';
 import 'weld_bom.dart';
 import 'weld_match.dart';
+import 'weld_source.dart';
 
 /// 一笔扣减记录（写入 meta，重启后据此恢复）。
 class WeldPicked {
@@ -221,36 +222,75 @@ class WeldDesk extends ChangeNotifier {
   ///
   /// 文件会复制到应用私有目录（`weld/<板子 hash>.html`），
   /// 原文件被系统清掉、换个位置也不影响下次打开。
+  ///
+  /// 19 MB 的导出不整读成字符串：读字节 → 只解 BOM 那一小段（见
+  /// [parseWeldHtmlBytes]）→ 立刻丢掉字节引用；复制用 [File.copy]（流式）。
   Future<bool> openHtml(String sourcePath, {String? sourceName}) async {
     busy = true;
     error = null;
     loadNote = null;
     notifyListeners();
     try {
-      final file = File(sourcePath);
-      final text = await file.readAsString();
-      final name = sourceName ?? p.basename(sourcePath);
-      final parsed = parseWeldHtml(text, sourceName: name);
-      final dir = await _dir();
-      await dir.create(recursive: true);
-      final target = File(p.join(dir.path, '${parsed.key}.html'));
-      if (!await target.exists() ||
-          await target.length() != await file.length()) {
-        await file.copy(target.path);
-      }
-      await _adopt(parsed, target.path);
-      await _remember(parsed, target.path);
+      await _openHtml(sourcePath, sourceName);
       busy = false;
       notifyListeners();
       return true;
     } catch (problem) {
       busy = false;
-      error = problem is WeldParseException
-          ? problem.message
-          : '打不开这份 HTML：$problem';
+      error = describeWeldOpenError(problem);
       notifyListeners();
       return false;
     }
+  }
+
+  Future<void> _openHtml(String sourcePath, String? sourceName) async {
+    final file = File(sourcePath);
+    if (!await file.exists()) {
+      throw WeldStageError('打开', '文件已经不在了：$sourcePath');
+    }
+    final length = await file.length();
+    if (length == 0) {
+      throw WeldParseException(
+        '文件是空的。请确认导出的是「焊接辅助工具 → 导出 → 离线 Html」。',
+      );
+    }
+
+    final WeldBoard parsed;
+    try {
+      // 只在解析这一小段作用域里持有字节；解析完就被回收
+      final bytes = await file.readAsBytes();
+      parsed = parseWeldHtmlBytes(
+        bytes,
+        sourceName: sourceName ?? p.basename(sourcePath),
+      );
+    } on WeldParseException {
+      rethrow;
+    } on FileSystemException catch (problem) {
+      throw WeldStageError(
+        '打开',
+        '读不了这份文件（${problem.osError?.message ?? problem.message}）',
+      );
+    }
+
+    final dir = await _dir();
+    final target = File(p.join(dir.path, '${parsed.key}.html'));
+    try {
+      await dir.create(recursive: true);
+      final same = p.equals(target.path, file.path);
+      if (!same &&
+          (!await target.exists() || await target.length() != length)) {
+        await file.copy(target.path);
+      }
+    } on FileSystemException catch (problem) {
+      throw WeldStageError(
+        '保存',
+        '复制到应用目录失败（${problem.osError?.message ?? problem.message}），'
+            '可能是手机存储空间不够',
+      );
+    }
+
+    await _adopt(parsed, target.path);
+    await _remember(parsed, target.path);
   }
 
   /// 打开最近记录里的板子（文件还在才能打开）。
@@ -676,6 +716,20 @@ class WeldDesk extends ChangeNotifier {
 
 extension _FirstOrNull<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
+}
+
+/// 打开失败的文案：带阶段名，别把所有情况都说成「打不开这份 HTML」。
+///
+/// 用户截图时能直接看出是解析、复制保存还是读文件这一步。
+String describeWeldOpenError(Object problem) {
+  if (problem is WeldStageError) return problem.userMessage;
+  if (problem is WeldParseException) return '解析失败：${problem.message}';
+  if (problem is FileSystemException) {
+    final path = problem.path ?? '';
+    final why = problem.osError?.message ?? problem.message;
+    return '打开失败：读写不了${path.isEmpty ? '' : ' $path'}（$why）';
+  }
+  return '打开失败：$problem';
 }
 
 String formatQtyNumber(double value) {

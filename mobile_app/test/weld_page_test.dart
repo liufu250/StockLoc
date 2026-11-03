@@ -1,9 +1,13 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:stockloc_mobile/api.dart';
 import 'package:stockloc_mobile/data/local_database.dart';
 import 'package:stockloc_mobile/pages/weld_page.dart';
 import 'package:stockloc_mobile/session.dart';
@@ -11,6 +15,47 @@ import 'package:stockloc_mobile/theme.dart';
 import 'package:stockloc_mobile/widgets.dart';
 
 import 'weld_fixtures.dart';
+
+/// 假电脑：`/api/weld/exports` 回列表，文件按块慢慢吐（每块 400ms），
+/// 好在下载过程中停下来看进度条。
+class _SlowPcClient extends http.BaseClient {
+  _SlowPcClient({required this.name, required this.body, this.chunk = 700});
+
+  final String name;
+  final List<int> body;
+  final int chunk;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (request.url.path == '/api/weld/exports') {
+      final payload = utf8.encode(jsonEncode({
+        'exports': [
+          {'name': name, 'size': body.length},
+        ],
+      }));
+      return http.StreamedResponse(
+        Stream<List<int>>.value(payload),
+        200,
+        contentLength: payload.length,
+        request: request,
+      );
+    }
+    final controller = StreamController<List<int>>();
+    () async {
+      for (var i = 0; i < body.length; i += chunk) {
+        controller.add(body.sublist(i, i + chunk > body.length ? body.length : i + chunk));
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      }
+      await controller.close();
+    }();
+    return http.StreamedResponse(
+      controller.stream,
+      200,
+      contentLength: body.length,
+      request: request,
+    );
+  }
+}
 
 /// 测试跑不到 Android 的 path_provider 插件，替换平台实现让
 /// 「把 HTML 复制到应用私有目录」走真实代码。
@@ -204,5 +249,65 @@ void main() {
     );
     await tester.pump();
     expect(find.text('中等 IC · 1 颗'), findsOneWidget);
+  });
+
+  testWidgets('从电脑取导出文件：下载时页面上有进度条、已收/总字节和阶段名', (tester) async {
+    final body = html.readAsBytesSync();
+    final app = AppState()..booting = false;
+    app.database = db;
+    app.api = ApiClient(
+      baseUrl: 'http://pc.local:8760',
+      token: 'TOK',
+      client: _SlowPcClient(
+        name: 'InteractiveBOM_PCB1_2026-10-30.html',
+        body: body,
+        // 四块，每块 400ms（假时钟），够停下来看一眼进度条
+        chunk: body.length ~/ 4 + 1,
+      ),
+    );
+
+    // 真实 IO 和假定时器要一起推进：runAsync 让文件 IO 走，pump 推进假时钟
+    Future<void> step(int rounds) async {
+      for (var i = 0; i < rounds; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 200));
+      }
+    }
+
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: WeldPage(
+              boardBuilder: (context, htmlPath, onRowTapped) =>
+                  const SizedBox.expand(key: ValueKey('fake-board')),
+            ),
+          ),
+        ),
+      ),
+    );
+    await step(6);
+
+    await tester.tap(find.text('导入 HTML'));
+    await step(2);
+    await tester.tap(find.text('从电脑取导出文件'));
+    await step(2);
+    await tester.tap(find.text('InteractiveBOM_PCB1_2026-10-30.html'));
+    await step(2);
+
+    // 下载进行中：不是只有一个转圈，而是阶段 + 字节数 + 百分比 + 进度条
+    expect(find.text('下载中…'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsWidgets);
+    expect(find.textContaining(' / '), findsWidgets);
+    expect(find.textContaining('%'), findsWidgets);
+
+    // 下完：板图出来、进度条收起
+    await step(30);
+    expect(find.byKey(const ValueKey('fake-board')), findsOneWidget);
+    expect(find.text('下载中…'), findsNothing);
   });
 }

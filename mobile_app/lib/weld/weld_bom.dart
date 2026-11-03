@@ -88,27 +88,45 @@ String cleanText(Object? value) => value == null
 /// 解析一份离线 HTML。
 ///
 /// [sourceName] 只用于板名兜底（HTML 里没写 `pcb_name` 时）。
-WeldBoard parseWeldHtml(String html, {String sourceName = ''}) {
-  if (html.trim().isEmpty) {
+///
+/// 手机上走 [parseWeldHtmlBytes]：整份 19 MB 解码成 Dart 字符串再 `jsonDecode`
+/// 峰值太高（读字节 + 字符串 + 解析树三份），所以先在字节上定位，只解码 BOM 那一段。
+WeldBoard parseWeldHtml(String html, {String sourceName = ''}) =>
+    parseWeldHtmlBytes(utf8.encode(html), sourceName: sourceName);
+
+/// 从文件字节解析（推荐入口）。
+///
+/// 立创导出的 HTML 里，`window.files` 有 19 MB，其中真正需要的 `bom_merge`
+/// 只有 0.2 MB 左右，其余是 3D 模型的 OBJ/MTL 字符串。这里只做两件事：
+/// `indexOf` 找到键、按字节切片解码那一段，绝不把 19 MB 全解成字符串。
+WeldBoard parseWeldHtmlBytes(List<int> bytes, {String sourceName = ''}) {
+  if (bytes.isEmpty || _isBlankSmall(bytes)) {
     throw WeldParseException('文件是空的。请确认导出的是「焊接辅助工具 → 导出 → 离线 Html」。');
   }
-  final jlc = _parseJlc(html, sourceName);
+  final jlc = _parseJlcBytes(bytes, sourceName);
   if (jlc != null) return jlc;
-  final kicad = _parsePcbdata(html, sourceName);
+  final kicad = _parsePcbdataBytes(bytes, sourceName);
   if (kicad != null) return kicad;
   throw WeldParseException(
     '没有在这份 HTML 里读到 BOM。请用立创「焊接辅助工具 → 导出 → 离线 Html」导出的文件。',
   );
 }
 
+/// 小于 1 KB 且全是空白，就当空文件（大文件没必要扫一遍）。
+bool _isBlankSmall(List<int> bytes) {
+  if (bytes.length > 1024) return false;
+  for (final byte in bytes) {
+    if (byte != 0x20 && byte != 0x09 && byte != 0x0A && byte != 0x0D) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // ---------------- 立创导出（window.files.bom_merge） ----------------
 
-WeldBoard? _parseJlc(String html, String sourceName) {
-  final match = RegExp(r'window\.files\s*=\s*').firstMatch(html);
-  if (match == null) return null;
-  final Object? files = _jsonAt(html, match.end);
-  if (files is! Map) return null;
-  final merge = _decodeNested(files['bom_merge']);
+WeldBoard? _parseJlcBytes(List<int> bytes, String sourceName) {
+  final merge = _decodeNested(_findJsonMember(bytes, 'bom_merge'));
   if (merge is! Map) return null;
   final data = _decodeNested(merge['data']);
   if (data is! Map) return null;
@@ -172,10 +190,9 @@ class _JlcRow {
 
 // ---------------- KiCad InteractiveHtmlBom（pcbdata） ----------------
 
-WeldBoard? _parsePcbdata(String html, String sourceName) {
-  final match = RegExp(r'pcbdata\s*=\s*').firstMatch(html);
-  if (match == null) return null;
-  final Object? data = _jsonAt(html, match.end);
+WeldBoard? _parsePcbdataBytes(List<int> bytes, String sourceName) {
+  final found = _findJsonMember(bytes, 'pcbdata', quoted: false);
+  final data = _decodeNested(found);
   if (data is! Map) return null;
   final bom = data['bom'];
   if (bom is! Map) return null;
@@ -331,49 +348,129 @@ String _stem(String name) {
   return dot > 0 ? base.substring(0, dot) : base;
 }
 
-/// 从 [start]（指向 `{` 或 `[`）读出整段 JSON；允许前后有 JS 代码。
-Object? _jsonAt(String text, int start) {
+/// 在字节流里找 JSON 成员 [key] 的值并解码。
+///
+/// [quoted] 为真时找带引号的键（`"bom_merge"`），否则找裸标识符（`pcbdata`，
+/// 前面可能有 `var` / `=`）。键可能出现在 3D 数据字符串里，所以最多试 4 处，
+/// 解不出 JSON 就继续往后找。
+Object? _findJsonMember(
+  List<int> bytes,
+  String key, {
+  bool quoted = true,
+}) {
+  final needle = quoted ? '"$key"' : key;
+  var from = 0;
+  for (var attempt = 0; attempt < 4; attempt++) {
+    final at = _indexOfAscii(bytes, needle, from);
+    if (at < 0) return null;
+    final value = _jsonValueAt(bytes, at + needle.length);
+    if (value != null) return value;
+    from = at + needle.length;
+  }
+  return null;
+}
+
+/// 从 [start] 起跳过 `:` / `=` 与空白，读出一个 JSON 值。
+///
+/// 字符串值（立创把 `bom_merge` 存成字符串）返回解码后的文本；
+/// 对象/数组返回 `jsonDecode` 的结果。
+Object? _jsonValueAt(List<int> bytes, int start) {
   var index = start;
-  while (index < text.length && text[index].trim().isEmpty) {
+  while (index < bytes.length && _isJsonSpace(bytes[index])) {
     index++;
   }
-  if (index >= text.length) return null;
-  final open = text[index];
-  if (open != '{' && open != '[') return null;
-  final end = _balancedEnd(text, index);
+  if (index < bytes.length && (bytes[index] == 0x3A || bytes[index] == 0x3D)) {
+    index++; // `:` 或 `=`
+    while (index < bytes.length && _isJsonSpace(bytes[index])) {
+      index++;
+    }
+  }
+  if (index >= bytes.length) return null;
+  final open = bytes[index];
+  if (open == 0x22) {
+    // 字符串：只解这一小段，19 MB 里的其他内容原样留在磁盘上
+    final end = _stringEnd(bytes, index);
+    if (end < 0) return null;
+    return _decodeSlice(bytes, index, end + 1);
+  }
+  if (open != 0x7B && open != 0x5B) return null; // `{` / `[`
+  final end = _balancedEndBytes(bytes, index);
   if (end < 0) return null;
+  return _decodeSlice(bytes, index, end);
+}
+
+Object? _decodeSlice(List<int> bytes, int start, int end) {
   try {
-    return jsonDecode(text.substring(index, end));
+    return jsonDecode(utf8.decode(bytes.sublist(start, end), allowMalformed: true));
   } on FormatException {
     return null;
   }
 }
 
-/// 找配对的 `}`/`]`，跳过字符串里的括号。
-int _balancedEnd(String text, int start) {
-  final stack = <String>[];
-  String? quote;
+bool _isJsonSpace(int byte) =>
+    byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D;
+
+/// 朴素子串查找：十九 MB 上只有一次线性扫描，不会像正则那样回溯。
+int _indexOfAscii(List<int> bytes, String needle, [int from = 0]) {
+  if (needle.isEmpty) return from <= bytes.length ? from : -1;
+  final first = needle.codeUnitAt(0);
+  final last = bytes.length - needle.length;
+  for (var i = from; i <= last; i++) {
+    if (bytes[i] != first) continue;
+    var hit = true;
+    for (var k = 1; k < needle.length; k++) {
+      if (bytes[i + k] != needle.codeUnitAt(k)) {
+        hit = false;
+        break;
+      }
+    }
+    if (hit) return i;
+  }
+  return -1;
+}
+
+/// 从引号 [start] 找到配对的引号（跳过 `\"`）。
+int _stringEnd(List<int> bytes, int start) {
   var escape = false;
-  for (var i = start; i < text.length; i++) {
-    final char = text[i];
-    if (quote != null) {
+  for (var i = start + 1; i < bytes.length; i++) {
+    final byte = bytes[i];
+    if (escape) {
+      escape = false;
+    } else if (byte == 0x5C) {
+      escape = true;
+    } else if (byte == 0x22) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/// 找配对的 `}`/`]`，返回**不含**的结束位置；跳过字符串里的括号。
+/// 字符串里的 UTF-8 多字节（≥0x80）不会和这些 ASCII 撞上，可以整段当字节扫。
+int _balancedEndBytes(List<int> bytes, int start) {
+  final stack = <int>[];
+  var inString = false;
+  var escape = false;
+  for (var i = start; i < bytes.length; i++) {
+    final byte = bytes[i];
+    if (inString) {
       if (escape) {
         escape = false;
-      } else if (char == '\\') {
+      } else if (byte == 0x5C) {
         escape = true;
-      } else if (char == quote) {
-        quote = null;
+      } else if (byte == 0x22) {
+        inString = false;
       }
       continue;
     }
-    if (char == '"' || char == "'") {
-      quote = char;
-    } else if (char == '{') {
-      stack.add('}');
-    } else if (char == '[') {
-      stack.add(']');
-    } else if (char == '}' || char == ']') {
-      if (stack.isEmpty || stack.removeLast() != char) return -1;
+    if (byte == 0x22) {
+      inString = true;
+    } else if (byte == 0x7B) {
+      stack.add(0x7D);
+    } else if (byte == 0x5B) {
+      stack.add(0x5D);
+    } else if (byte == 0x7D || byte == 0x5D) {
+      if (stack.isEmpty || stack.removeLast() != byte) return -1;
       if (stack.isEmpty) return i + 1;
     }
   }

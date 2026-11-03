@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-import '../api.dart';
 import '../models.dart';
 import '../session.dart';
 import '../theme.dart';
@@ -66,6 +65,11 @@ class _WeldPageState extends State<WeldPage> {
   bool _mode3d = false;
   bool _boardReady = false;
   bool _importing = false;
+
+  // 「从电脑取导出文件」的进度：阶段名 + 已收 / 总字节（见 _fetchBanner）
+  String? _fetchStage;
+  int _fetchReceived = 0;
+  int? _fetchTotal;
 
   @override
   void didChangeDependencies() {
@@ -219,7 +223,12 @@ class _WeldPageState extends State<WeldPage> {
       return;
     }
     if (_importing) return;
-    setState(() => _importing = true);
+    setState(() {
+      _importing = true;
+      _fetchStage = null;
+      _fetchReceived = 0;
+      _fetchTotal = null;
+    });
     try {
       final exports = await listPcExports(api);
       if (!mounted) return;
@@ -249,24 +258,50 @@ class _WeldPageState extends State<WeldPage> {
           ),
         ),
       );
-      if (picked == null) return;
+      if (picked == null || !mounted) return;
+      setState(() {
+        _fetchStage = '下载';
+        _fetchReceived = 0;
+        _fetchTotal = picked.size > 0 ? picked.size : null;
+      });
       final dir = await getApplicationSupportDirectory();
-      final target = File(p.join(dir.path, 'weld', 'download-${picked.name}'));
-      await downloadPcExport(api, picked.name, target);
+      final target = File(
+        p.join(dir.path, 'weld', weldDownloadFileName(picked.name)),
+      );
+      await downloadPcExport(
+        api,
+        picked.name,
+        target,
+        expectedSize: picked.size,
+        onProgress: (progress) {
+          if (!mounted) return;
+          setState(() {
+            _fetchReceived = progress.received;
+            if (progress.total != null) _fetchTotal = progress.total;
+          });
+        },
+      );
+      if (!mounted) return;
+      setState(() => _fetchStage = '解析');
       await _open(target.path);
-    } on ApiException catch (error) {
-      _snack(exportApiMissingMessage(error));
-    } catch (error) {
-      _snack('取文件失败：$error');
+    } on WeldStageError catch (problem) {
+      _snack(problem.userMessage);
+    } catch (problem) {
+      _snack('取文件失败：$problem');
     } finally {
-      if (mounted) setState(() => _importing = false);
+      if (mounted) {
+        setState(() {
+          _importing = false;
+          _fetchStage = null;
+        });
+      }
     }
   }
 
   Future<void> _openRecent(WeldRecentBoard item) async {
     final ok = await _desk?.openRecent(item) ?? false;
     if (!mounted) return;
-    if (!ok) _snack(_desk?.error ?? '打不开这份 HTML');
+    if (!ok) _snack(_desk?.error ?? '打开失败：未知原因');
   }
 
   Future<void> _open(String path) async {
@@ -276,7 +311,7 @@ class _WeldPageState extends State<WeldPage> {
     final ok = await desk.openHtml(path);
     if (!mounted) return;
     if (!ok) {
-      _snack(desk.error ?? '打不开这份 HTML');
+      _snack(desk.error ?? '打开失败：未知原因');
       return;
     }
     final changed = previousPath != desk.htmlPath;
@@ -607,6 +642,11 @@ class _WeldPageState extends State<WeldPage> {
             onHelp: _showHelp,
           ),
         ),
+        if (_importing && _fetchStage != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: _fetchBanner(),
+          ),
         if (desk.board == null)
           Expanded(child: _emptyState(desk))
         else ...[
@@ -617,6 +657,63 @@ class _WeldPageState extends State<WeldPage> {
           Expanded(child: _body(desk)),
         ],
       ],
+    );
+  }
+
+  /// 从电脑取文件时的进度条：阶段 + `8.3 / 19.2 MB · 43%`。
+  Widget _fetchBanner() {
+    final total = _fetchTotal;
+    final fraction = total != null && total > 0
+        ? (_fetchReceived / total).clamp(0.0, 1.0)
+        : null;
+    final text = total != null && total > 0
+        ? '${sizeText(_fetchReceived)} / ${sizeText(total)}'
+            ' · ${((fraction ?? 0) * 100).round()}%'
+        : '已收 ${sizeText(_fetchReceived)}';
+    return SectionCard(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.downloading_rounded,
+                size: 16,
+                color: AppColors.accent,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '${_fetchStage ?? '准备'}中…',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.text,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                text,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.muted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              // 下载按字节有进度；解析说不清百分比，就让它自己转
+              value: _fetchStage == '下载' ? fraction : null,
+              minHeight: 5,
+              backgroundColor: AppColors.lineSoft,
+              color: AppColors.accent,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
