@@ -15,12 +15,13 @@ import time
 import unittest
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QEnterEvent, QKeyEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSettings, Qt
+from PySide6.QtGui import QEnterEvent, QKeyEvent, QMouseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QHeaderView
 
 from stockloc.store import Store
+from stockloc.ui import weld_page as wp
 from stockloc.ui.weld_page import WeldPage
 from stockloc.weld import rows_from_scraped
 
@@ -46,12 +47,20 @@ class PcModesTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self._settings = QSettings("stockloc", "weld")
         self._old_scale = self._settings.value("ui_scale", None)
+        self._old_main_cols = self._settings.value("cols/main", None)
+        self._old_inline_cols = self._settings.value("cols/inline", None)
+        self._settings.remove("cols/main")
+        self._settings.remove("cols/inline")
         self.store = Store(Path(self.tmp.name) / "modes.db")
         self.boxes = {}
         for name, qty in (("温度计 18", 5), ("温度计 19", 4), ("温度计 21", 3)):
             box = self.store.add_box(name, 2, 2, "", 1)
-            self.store.set_slot(box, 0, 0, "13K", qty, spec="0603")
+            self.store.set_slot(
+                box, 0, 0, "13K", qty, spec="0603", voltage="50V", note="±10%"
+            )
             self.boxes[name] = box
+        candidate = self.store.add_box("电阻 2-24", 1, 2, "", 1)
+        self.store.set_slot(candidate, 0, 0, "4K7", 8, spec="0603")
         self.page = WeldPage(self.store)
         self.page.resize(1366, 768)
         self.page.panel.resize(760, 700)
@@ -81,6 +90,14 @@ class PcModesTest(unittest.TestCase):
             self._settings.remove("ui_scale")
         else:
             self._settings.setValue("ui_scale", self._old_scale)
+        if self._old_main_cols is None:
+            self._settings.remove("cols/main")
+        else:
+            self._settings.setValue("cols/main", self._old_main_cols)
+        if self._old_inline_cols is None:
+            self._settings.remove("cols/inline")
+        else:
+            self._settings.setValue("cols/inline", self._old_inline_cols)
         self.page.close()
         self.page.deleteLater()
         _app.processEvents()
@@ -117,10 +134,10 @@ class PcModesTest(unittest.TestCase):
         self.assertEqual(panel.mode(), "search")
         self.assertTrue(panel.table.isVisibleTo(panel))
         self.assertTrue(panel.filters_widget.isVisibleTo(panel))
-        self.assertEqual(panel.table.columnCount(), 6)
+        self.assertEqual(panel.table.columnCount(), 5)
         self.assertEqual(
-            [panel.table.horizontalHeaderItem(i).text() for i in range(6)],
-            ["位号", "参数 · 型号", "封装", "用量", "库位", "状态"],
+            [panel.table.horizontalHeaderItem(i).text() for i in range(5)],
+            ["位号", "参数 · 型号", "封装", "用量", "状态"],
         )
 
     # ---- 2. 单击选中 / 再点展开 / 改库位 / 收起 ----
@@ -151,10 +168,13 @@ class PcModesTest(unittest.TestCase):
         inline = panel._inline_table
         self.assertIsNotNone(inline)
         self.assertEqual(inline.rowCount(), 4)
+        self.assertEqual(inline.columnCount(), 6)
         self.assertEqual(
             [inline.horizontalHeaderItem(i).text() for i in range(6)],
             ["库位", "阻值", "耐压", "封装", "精度", "库存"],
         )
+        for col in range(6):
+            self.assertGreaterEqual(inline.columnWidth(col), 40, col)
         self.assertEqual(inline.item(0, 5).text(), "3 颗")
         # 默认活动库位是第一个（第 1 行）
         self.assertEqual(inline.item(1, 0).data(Qt.ItemDataRole.UserRole), "active")
@@ -200,59 +220,6 @@ class PcModesTest(unittest.TestCase):
         self.assertEqual(panel.table.rowCount(), 2)
 
     # ---- 3. 库位图浮层 ----
-    def test_slotmap_hover_and_mutual_exclusion(self) -> None:
-        panel = self.page.panel
-        panel.set_mode("search")
-        panel.grab()
-        _app.processEvents()
-        cell = panel.table.cellWidget(0, 4)
-        widget, slot, text = panel._cell_lines[0][0]
-        top_left = widget.mapTo(cell, QPoint(0, 0))
-        point = cell.mapTo(
-            panel.table.viewport(),
-            QPoint(top_left.x() + 4, top_left.y() + widget.height() // 2),
-        )
-        global_pos = panel.table.viewport().mapToGlobal(point)
-
-        start = time.perf_counter()
-        panel._hover_at(global_pos)
-        show_ms = (time.perf_counter() - start) * 1000
-        self.assertTrue(panel._slotmap_shown())
-        self.assertFalse(panel._tip_shown())
-        self.assertLessEqual(show_ms, 5.0, show_ms)
-
-        # 换一行库位文字：内容直接换
-        widget2, slot2, _text2 = panel._cell_lines[0][1]
-        top_left2 = widget2.mapTo(cell, QPoint(0, 0))
-        point2 = cell.mapTo(
-            panel.table.viewport(),
-            QPoint(top_left2.x() + 4, top_left2.y() + widget2.height() // 2),
-        )
-        panel._hover_at(panel.table.viewport().mapToGlobal(point2))
-        self.assertEqual(panel._slotmap_slot.box_id, slot2.box_id)
-
-        # 离开库位文字立刻收起
-        blank = panel.table.viewport().mapToGlobal(QPoint(4, panel.table.viewport().height() - 4))
-        start = time.perf_counter()
-        panel._hover_at(blank)
-        hide_ms = (time.perf_counter() - start) * 1000
-        self.assertFalse(panel._slotmap_shown())
-        self.assertLessEqual(hide_ms, 5.0, hide_ms)
-
-        # 移到参数文字：对比表；两者不共存
-        name_point = panel.table.viewport().mapToGlobal(
-            QPoint(
-                panel.table.columnViewportPosition(1) + 12,
-                panel.table.rowViewportPosition(0)
-                + panel.table.rowHeight(0) // 2,
-            )
-        )
-        panel._hover_at(name_point)
-        _app.processEvents()
-        self.assertTrue(panel._tip_shown())
-        self.assertFalse(panel._slotmap_shown())
-
-    # ---- 4. 缩放 / 宽度 ----
     def test_scale_options_and_no_horizontal_scroll(self) -> None:
         panel = self.page.panel
         panel.set_mode("search")
@@ -312,13 +279,330 @@ class PcModesTest(unittest.TestCase):
                 mobile_settings.setValue("enabled", old_mobile)
             mobile_settings.sync()
 
+    # ---- 5. 推荐卡前后组 / 跳过 / 最近 10 组 ----
+    def test_recommend_nav_skip_and_recent(self) -> None:
+        panel = self.page.panel
+        card = panel.recommend
+        self.assertEqual(card.value.text(), "13K")
+        self.assertFalse(card.prev_btn.isEnabled())
+        self.assertTrue(card.next_btn.isEnabled())
+        calls: list[str] = []
+        panel.rowFocus.connect(calls.append)
+        card.next_btn.click()
+        _app.processEvents()
+        self.assertEqual(panel._recommend_token, self.other_token)
+        self.assertEqual(card.value.text(), "4K7")
+        self.assertIn(self.other_token, calls)
+        card.prev_btn.click()
+        _app.processEvents()
+        self.assertEqual(panel._recommend_token, self.token)
+        self.assertEqual(card.value.text(), "13K")
+        self.assertIn(self.token, calls)
+        # 跳过：推进到下一组
+        card.skip_btn.click()
+        _app.processEvents()
+        self.assertEqual(panel._recommend_token, self.other_token)
+        self.assertIn(self.token, panel._skipped)
+        self.assertIn(self.token, panel._recent_tokens)
+        # 标题下拉：最近两组直接跳
+        menu = panel._build_recent_menu()
+        texts = [action.text() for action in menu.actions()]
+        self.assertEqual(len(texts), 2)
+        self.assertTrue(any("13K" in text for text in texts))
+        self.assertTrue(any("4K7" in text for text in texts))
+        panel._jump_recommend(self.token)
+        _app.processEvents()
+        self.assertEqual(panel._recommend_token, self.token)
+        self.assertNotIn(self.token, panel._skipped)
+        # 最近记录封顶 10
+        for index in range(12):
+            panel._remember_recommend(f"extra-{index}")
+        self.assertEqual(len(panel._recent_tokens), 10)
+
+    # ---- 6. 推荐卡六列 / 需求行值 / 窄卡不丢列 ----
+    def test_card_table_six_columns_and_demand_values(self) -> None:
+        panel = self.page.panel
+        table = panel.recommend.table
+        self.assertEqual(table.columnCount(), 6)
+        table.resize(300, table.height())
+        _app.processEvents()
+        for col in range(6):
+            self.assertGreaterEqual(table.columnWidth(col), 40, col)
+            self.assertFalse(table.isColumnHidden(col), col)
+        self.assertEqual(
+            table.horizontalScrollBarPolicy(),
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded,
+        )
+        values = [table.item(0, col).text() for col in range(1, 6)]
+        self.assertEqual(values[0], "13K")
+        self.assertTrue(all(value and value != "—" for value in values), values)
+        self.assertEqual(values[4], "3 颗")
+        self.assertIn("50V", values)
+        self.assertIn("±10%", values)
+
+    # ---- 7. 浮层不闪：目标/连接带/浮层并集 + 150ms 宽限 ----
+    # ---- 3. 主清单 5 列，库位只在展开表；候选行不扣库存 ----
+    def test_compact_rows_and_candidates_in_inline_table(self) -> None:
+        panel = self.page.panel
+        panel.set_mode("search")
+        _app.processEvents()
+        table = panel.table
+        self.assertEqual(table.columnCount(), 5)
+        self.assertEqual(
+            [table.horizontalHeaderItem(i).text() for i in range(5)],
+            ["位号", "参数 · 型号", "封装", "用量", "状态"],
+        )
+        for row in range(table.rowCount()):
+            texts = [table.item(row, col).text() for col in range(5)]
+            self.assertNotIn("温度计", " ".join(texts))
+            self.assertNotIn("电阻 2-24", " ".join(texts))
+        self.assertEqual(table.item(0, 4).text(), "冲突")
+        self.assertEqual(table.item(1, 4).text(), "候选 1")
+
+        # 13K：需求 + 3 个匹配库位
+        panel._cell_clicked(0, 0)
+        panel._cell_clicked(0, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        self.assertIsNotNone(inline)
+        self.assertEqual(inline.rowCount(), 4)
+        self.assertEqual(inline.item(0, 0).text(), "需求")
+        self.assertEqual(inline.item(0, 5).text(), "3 颗")
+        self.assertEqual(inline.item(2, 0).data(Qt.ItemDataRole.UserRole), None)
+        inline.cellClicked.emit(2, 0)
+        for _ in range(4):
+            _app.processEvents()
+        self.assertEqual(
+            self.page._active[self.token],
+            (self.row.slots[1].box_id, self.row.slots[1].row, self.row.slots[1].col),
+        )
+
+        # 4K7：需求 + 0 个匹配 + 1 个候选；候选有灰色标签和理由
+        panel._cell_clicked(2, 0)
+        _app.processEvents()
+        panel._cell_clicked(1, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        self.assertIsNotNone(inline)
+        self.assertEqual(inline.rowCount(), 2)
+        self.assertEqual(inline.item(0, 0).text(), "需求")
+        self.assertEqual(inline.item(1, 0).data(Qt.ItemDataRole.UserRole), "candidate")
+        tag = inline.cellWidget(1, 0).findChild(wp.QLabel, "weldCandidateTag")
+        self.assertIsNotNone(tag)
+        self.assertEqual(tag.text(), "候选")
+        self.assertTrue(
+            inline.cellWidget(1, 0).findChild(wp.QLabel, "weldCandidateWhy") is not None
+        )
+
+        candidate = self.page._rows[1].suggestions[0][0]
+        state = self.store.slot_state(candidate.box_id, candidate.row, candidate.col)
+        before = None if state is None else state["qty"]
+        inline.cellClicked.emit(1, 0)
+        for _ in range(4):
+            _app.processEvents()
+        after = self.store.slot_state(candidate.box_id, candidate.row, candidate.col)
+        self.assertEqual(None if after is None else after["qty"], before)
+        self.assertFalse(self.page._solder_state)
+        button = panel._inline.findChild(wp.QPushButton, "weldInlineConfirm")
+        self.assertIsNotNone(button)
+        self.assertFalse(button.isEnabled())
+        self.assertEqual(button.toolTip(), "候选库位不能直接扣，请先确认")
+
+    # ---- 4. 库位图只由展开表「库位」列的实际文字触发 ----
+    def test_slotmap_only_on_inline_slot_text(self) -> None:
+        panel = self.page.panel
+        panel.set_mode("search")
+        _app.processEvents()
+        panel._cell_clicked(0, 0)
+        panel._cell_clicked(0, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        self.assertIsNotNone(inline)
+        self.assertFalse(panel._slotmap_shown())
+        index = inline.model().index(1, 0)
+        text = inline.slot_text_rect(index)
+        self.assertFalse(text.isNull())
+        target_global = QRect(
+            inline.viewport().mapToGlobal(text.topLeft()), text.size()
+        )
+
+        def move(x: int, row: int = 1, col: int = 0) -> None:
+            if col == 0:
+                base = inline.slot_text_rect(inline.model().index(row, 0))
+                pos = QPoint(base.left() + x, base.center().y())
+            else:
+                base = inline.visualRect(inline.model().index(row, col))
+                pos = base.center()
+            gp = inline.viewport().mapToGlobal(pos)
+            panel._cursor_pos = lambda p=gp: p
+            event = QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(pos),
+                QPointF(gp),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            inline.mouseMoveEvent(event)
+            for _ in range(3):
+                _app.processEvents()
+
+        # 文字末尾 +3px：不弹（先测，避免浮层已打开）
+        move(text.width() + 3)
+        self.assertFalse(panel._slotmap_shown())
+        # -1px：弹，内容是该库位
+        move(text.width() - 1)
+        self.assertTrue(panel._slotmap_shown())
+        self.assertEqual(panel._slotmap._slot.box_id, self.row.slots[0].box_id)
+        self.assertIn(self.row.slots[0].box, panel._slotmap._title)
+        self.assertIn(self.row.slots[0].label, panel._slotmap._title)
+        # 同一时刻最多一个浮层
+        self.assertEqual(len(panel.findChildren(wp._SlotMapTip)), 1)
+        # 贴住文字右侧
+        map_global = panel._slotmap.mapToGlobal(QPoint(0, 0))
+        self.assertLessEqual(abs(map_global.x() - (target_global.right() + 1)), 12)
+
+        # 阻值列：不弹（先收起已有浮层，避免光标只是落在浮层上）
+        panel._clear_hover()
+        move(0, 1, 1)
+        self.assertFalse(panel._slotmap_shown())
+        # 同一格右侧空白：不弹
+        panel._clear_hover()
+        move(text.width() + 3)
+        self.assertFalse(panel._slotmap_shown())
+        # 需求行：不弹
+        panel._clear_hover()
+        move(4, 0, 0)
+        self.assertFalse(panel._slotmap_shown())
+
+    # ---- 5. 列宽可拖动、可记忆、不影响展开/选中 ----
+    def test_columns_interactive_persist_and_do_not_expand(self) -> None:
+        panel = self.page.panel
+        panel.set_mode("search")
+        _app.processEvents()
+        table = panel.table
+        header = table.horizontalHeader()
+        for col in range(5):
+            self.assertEqual(
+                header.sectionResizeMode(col), QHeaderView.ResizeMode.Interactive
+            )
+            self.assertGreaterEqual(table.columnWidth(col), wp.MAIN_COL_MIN[col])
+        panel._cell_clicked(0, 0)
+        _app.processEvents()
+        selected = table.currentRow()
+        expanded = panel._expanded_shown
+        header.resizeSection(1, 260)
+        _app.processEvents()
+        self.assertEqual(table.columnWidth(1), 260)
+        self.assertEqual(table.currentRow(), selected)
+        self.assertEqual(panel._expanded_shown, expanded)
+        saved = self._settings.value("cols/main")
+        self.assertIsNotNone(saved)
+        self.assertEqual(int(saved[1]), 260)
+
+        # 新页面重启后仍是拖过的宽度
+        page = WeldPage(self.store)
+        try:
+            page._rows = rows_from_scraped(
+                [
+                    {
+                        "headers": HEADERS,
+                        "rows": [
+                            scraped("13K", "R0603", "R1, R2, R3", 3),
+                            scraped("4K7", "R0805", "R9", 1),
+                        ],
+                    }
+                ]
+            )
+            page._index_loaded = False
+            page._match_rows()
+            page._ensure_board()
+            page._refresh_panel()
+            self.assertEqual(page.panel.table.columnWidth(1), 260)
+        finally:
+            page.close()
+            page.deleteLater()
+            _app.processEvents()
+
+        # 展开表：默认宽度 / 全部 Interactive / 记忆
+        panel._cell_clicked(0, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        self.assertIsNotNone(inline)
+        ih = inline.horizontalHeader()
+        for col in range(6):
+            self.assertEqual(
+                ih.sectionResizeMode(col), QHeaderView.ResizeMode.Interactive
+            )
+            self.assertGreaterEqual(inline.columnWidth(col), 60)
+        self.assertEqual(
+            [inline.columnWidth(col) for col in range(6)],
+            [200, 160, 70, 110, 70, 60],
+        )
+        expanded = panel._expanded_shown
+        selected = panel.table.currentRow()
+        ih.resizeSection(1, 190)
+        _app.processEvents()
+        self.assertEqual(inline.columnWidth(1), 190)
+        self.assertEqual(panel._expanded_shown, expanded)
+        self.assertEqual(panel.table.currentRow(), selected)
+        saved_inline = self._settings.value("cols/inline")
+        self.assertEqual(int(saved_inline[1]), 190)
+
+        # 收起再展开：新的展开表沿用保存的宽度
+        panel._collapse_inline(animate=False)
+        _app.processEvents()
+        panel._cell_clicked(0, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        self.assertEqual(inline.columnWidth(1), 190)
+
+    # ---- 6. 长型号默认不截断，truncate 时 tooltip 能看到完整值 ----
+    def test_long_model_and_footprint_tooltips(self) -> None:
+        rows = rows_from_scraped(
+            [
+                {
+                    "headers": HEADERS,
+                    "rows": [scraped("HT7333-A", "SOT-89-3", "U1", 1)],
+                }
+            ]
+        )
+        page = WeldPage(self.store)
+        try:
+            page._rows = rows
+            page._index_loaded = False
+            page._match_rows()
+            page._ensure_board()
+            page._refresh_panel()
+            panel = page.panel
+            panel.set_mode("search")
+            _app.processEvents()
+            table = panel.table
+            name = table.item(0, 1)
+            foot = table.item(0, 2)
+            self.assertEqual(name.text(), "HT7333-A")
+            self.assertEqual(name.toolTip(), "HT7333-A")
+            self.assertEqual(foot.text(), "SOT-89-3")
+            self.assertEqual(foot.toolTip(), "SOT-89-3")
+            metrics = table.fontMetrics()
+            self.assertGreaterEqual(
+                table.columnWidth(1), metrics.horizontalAdvance("HT7333-A")
+            )
+            self.assertGreaterEqual(
+                table.columnWidth(2), metrics.horizontalAdvance("SOT-89-3")
+            )
+        finally:
+            page.close()
+            page.deleteLater()
+            _app.processEvents()
+
     def test_scale_factors_subprocess(self) -> None:
         script = r"""
 import json, sys
 sys.path.insert(0, r"%s")
 from pathlib import Path
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QHeaderView
 from stockloc.store import Store
 from stockloc.ui import weld_page as wp
 from stockloc.weld import WeldRow
@@ -359,6 +643,147 @@ store.conn.close()
             self.assertGreaterEqual(data["row"], 28, factor)
             self.assertGreaterEqual(data["min"], 520, factor)
             self.assertTrue(data["no_h"], factor)
+
+
+    # ---- 8. 展开区没有标题行；确认焊接扣减/恢复 ----
+    def test_inline_confirm_button_deducts_and_restores(self) -> None:
+        panel = self.page.panel
+        panel.set_mode("search")
+        _app.processEvents()
+        panel._cell_clicked(0, 0)
+        panel._cell_clicked(0, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        self.assertIsNotNone(inline)
+        self.assertIsNone(
+            panel._inline.findChild(wp.QLabel, "weldInlineTitle")
+        )
+        self.assertIsNone(panel._inline.findChild(wp._LinkLabel, "weldInlineClose"))
+        close = panel._inline.findChild(wp.QPushButton, "weldInlineIcon")
+        self.assertIsNotNone(close)
+        self.assertEqual(close.text(), "⌃")
+        button = panel._inline.findChild(wp.QPushButton, "weldInlineConfirm")
+        self.assertIsNotNone(button)
+        self.assertEqual(button.text(), "确认焊接")
+        self.assertTrue(button.isEnabled())
+        self.assertEqual(inline.currentRow(), 1)
+        slot = self.row.slots[0]
+        state = self.store.slot_state(slot.box_id, slot.row, slot.col)
+        before = state["qty"]
+        button.click()
+        QTest.qWait(220)
+        state = self.store.slot_state(slot.box_id, slot.row, slot.col)
+        self.assertEqual(state["qty"], before - self.row.usage)
+        self.assertIn(self.token, self.page._welded)
+        self.assertIsNone(panel._inline)
+
+        row_index = next(
+            i for i, (_row, tok) in enumerate(panel._shown) if tok == self.token
+        )
+        panel._click_token = ""
+        panel._cell_clicked(row_index, 0)
+        panel._cell_clicked(row_index, 0)
+        QTest.qWait(220)
+        button = panel._inline.findChild(wp.QPushButton, "weldInlineConfirm")
+        self.assertEqual(button.text(), "取消已焊并恢复库存")
+        button.click()
+        QTest.qWait(220)
+        state = self.store.slot_state(slot.box_id, slot.row, slot.col)
+        self.assertEqual(state["qty"], before)
+        self.assertNotIn(self.token, self.page._welded)
+
+    def test_inline_candidate_only_disables_confirm(self) -> None:
+        panel = self.page.panel
+        panel.set_mode("search")
+        _app.processEvents()
+        panel._cell_clicked(1, 0)
+        panel._cell_clicked(1, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        button = panel._inline.findChild(wp.QPushButton, "weldInlineConfirm")
+        self.assertIsNotNone(button)
+        inline.cellClicked.emit(1, 0)
+        _app.processEvents()
+        self.assertFalse(button.isEnabled())
+        self.assertEqual(button.toolTip(), "候选库位不能直接扣，请先确认")
+        self.assertFalse(self.page._solder_state)
+
+    def test_pending_row_matches_and_confirm_deducts(self) -> None:
+        batch_id = self.store.create_pending_batch(
+            "第一批", "入库页", [("13K-0603", 10)]
+        )
+        self.page._refresh_panel()
+        panel = self.page.panel
+        panel.set_mode("search")
+        _app.processEvents()
+        panel._cell_clicked(0, 0)
+        panel._cell_clicked(0, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        self.assertEqual(inline.rowCount(), 5)
+        self.assertEqual(
+            inline._row_kind(4), ("pending", 0)
+        )
+        tag = inline.cellWidget(4, 0).findChild(wp.QLabel, "weldPendingTag")
+        self.assertIsNotNone(tag)
+        self.assertEqual(tag.text(), "待入库 · 第一批")
+        self.assertEqual(inline.item(4, 5).text(), "10")
+        self.store.rename_pending_batch(batch_id, "改名后的批次")
+        self.page._refresh_panel()
+        inline = panel._inline_table
+        tag = inline.cellWidget(4, 0).findChild(wp.QLabel, "weldPendingTag")
+        self.assertEqual(tag.text(), "待入库 · 改名后的批次")
+        inline.cellClicked.emit(4, 0)
+        _app.processEvents()
+        button = panel._inline.findChild(wp.QPushButton, "weldInlineConfirm")
+        self.assertTrue(button.isEnabled())
+        button.click()
+        QTest.qWait(220)
+        self.assertEqual(self.store.pending_qtys()["13K-0603"], 7)
+        self.assertIn(self.token, self.page._welded)
+        self.assertIn(self.token, self.page._pending_welds)
+        self.assertIsNone(panel._inline)
+
+        row_index = next(
+            i for i, (_row, tok) in enumerate(panel._shown) if tok == self.token
+        )
+        panel._click_token = ""
+        panel._cell_clicked(row_index, 0)
+        panel._cell_clicked(row_index, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        inline.cellClicked.emit(4, 0)
+        _app.processEvents()
+        button = panel._inline.findChild(wp.QPushButton, "weldInlineConfirm")
+        self.assertEqual(button.text(), "取消已焊并恢复库存")
+        button.click()
+        QTest.qWait(220)
+        self.assertEqual(self.store.pending_qtys()["13K-0603"], 10)
+        self.assertNotIn(self.token, self.page._welded)
+
+    # ---- 9. 推荐模式点空白不清高亮；搜索模式清一次 ----
+    def test_recommend_blank_keeps_highlight_and_search_blank_clears(self) -> None:
+        page = self.page
+        page._web = object()
+        calls: list[str] = []
+        page._run_js = lambda script, callback=None: calls.append(script)
+        page.panel.set_mode("recommend")
+        page._last_pick_ref = "R1"
+        page._picked_t = 0
+        for tick in range(1, 4):
+            page._consume_pick({"ref": "", "t": tick})
+            page.panel._blank_clicked()
+        self.assertEqual(calls, [])
+
+        page.panel.set_mode("search")
+        page._last_pick_ref = "R1"
+        page._picked_t = 0
+        page._consume_pick({"ref": "", "t": 10})
+        self.assertEqual(len(calls), 1)
+        self.assertIn("selected", calls[0].lower())
+        calls.clear()
+        page.panel._blank_clicked()
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

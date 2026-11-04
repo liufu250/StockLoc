@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -54,11 +55,13 @@ class PendingPage(QWidget):
         super().__init__(parent)
         self.store = store
         self._pns: list[str] = []
+        self._collapsed: set[int] = set()
+        self._group_rows: dict[int, int] = {}
 
         title = QLabel("待入库管理")
         title.setObjectName("section")
         hint = QLabel(
-            "BOM 分析和采购订单加入的料都汇总在这里。\n"
+            "每次导入的料按批次分组；点组头左侧的箭头折叠，右侧可以重命名或删除整组。\n"
             "双击链接/立创编号打开网页；其他单元格直接打字、双击或 F2 开始编辑，"
             "回车或 Tab 一次填入所有所选格，Delete 清空所选格；"
             "点「小类」列弹出大类/小类面板，多选行后一次套用。改完点「保存修改」。\n"
@@ -68,7 +71,9 @@ class PendingPage(QWidget):
         hint.setWordWrap(True)
 
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索料号 / 名称 / 封装 / 立创编号 / 链接")
+        self.search.setPlaceholderText(
+            "搜索组名 / 料号 / 名称 / 封装 / 立创编号 / 链接"
+        )
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.refresh)
 
@@ -150,77 +155,227 @@ class PendingPage(QWidget):
 
     def refresh(self) -> None:
         keyword = self.search.text().strip().lower()
-        self._pns = sorted(self.store.pending_parts(), key=pending_sort_key)
-        qtys = self.store.pending_qtys()
-        rows = []
-        for pn in self._pns:
-            base, spec = split_spec(pn)
-            if spec and not PASSIVE_VALUE_RE.match(base):
-                base, spec = pn, ""
-            info = self.store.part(base) or {}
-            name = info.get("name", "").strip() or default_part_name(base)
-            lines = spec_lines(info.get("spec", ""), info.get("voltage", ""))
-            package = package_of(
-                spec or (lines[0] if len(lines) > 1 else info.get("spec", ""))
-            )
-            voltage = (
-                lines[1] if len(lines) > 1 else info.get("voltage", "").strip()
-            )
-            dielectric = info.get("dielectric", "").strip()
-            tolerance = info.get("tolerance", "").strip()
-            lcsc = info.get("lcsc", "").strip()
-            link = info.get("link", "").strip()
-            note = info.get("note", "").strip()
-            qty = qtys.get(pn)
-            haystack = " ".join(
-                (pn, display_pn(pn), base, name, package, voltage, dielectric,
-                 tolerance, lcsc, link, note)
-            ).lower()
-            if keyword and keyword not in haystack:
-                continue
-            rows.append(
-                (pn, display_pn(pn), fmt_qty(qty) if qty else "", name, package,
-                 voltage, dielectric, tolerance, lcsc, link, note)
-            )
-
+        batches = self.store.pending_batches()
         self.table.setUpdatesEnabled(False)
-        self.table.setRowCount(len(rows))
-        for i, row in enumerate(rows):
-            raw_pn, pn_text, qty_text, name, package, voltage, dielectric, tolerance, lcsc, link, note = row
-            pn_item = QTableWidgetItem(pn_text)
-            pn_item.setData(Qt.UserRole, raw_pn)
-            pn_item.setToolTip(pn_text)
-            self.table.setItem(i, 0, pn_item)
-            major, minor = split_category(name)
-            major_item = QTableWidgetItem(major if minor else "")
-            major_item.setFlags(major_item.flags() & ~Qt.ItemIsEditable)
-            self.table.setItem(i, 2, major_item)
-            minor_item = QTableWidgetItem(minor)
-            minor_item.setFlags(minor_item.flags() & ~Qt.ItemIsEditable)
-            minor_item.setToolTip("点击打开分类选择；选「其他」可输入自定义名称")
-            self.table.setItem(i, 3, minor_item)
-            for col, value in (
-                (1, qty_text),
-                (4, package),
-                (5, voltage),
-                (6, dielectric),
-                (7, tolerance),
-                (8, lcsc),
-                (9, link),
-                (10, note),
-            ):
-                item = QTableWidgetItem(str(value or ""))
-                item.setToolTip(str(value or ""))
-                if col == 4:
-                    item.setData(Qt.UserRole, str(value or ""))
-                self.table.setItem(i, col, item)
+        self.table.clearSpans()
+        self.table.setRowCount(0)
+        self._group_rows = {}
+        shown_parts = 0
+        total_parts = 0
+        shown_groups = 0
+        row = 0
+        for batch in batches:
+            pns = sorted(
+                self.store.pending_parts(batch.id), key=pending_sort_key
+            )
+            qtys = self.store.pending_qtys(batch.id)
+            total_parts += len(pns)
+            parts = [self._part_values(pn, qtys) for pn in pns]
+            group_match = bool(keyword and keyword in batch.name.lower())
+            visible = parts
+            if keyword and not group_match:
+                visible = [
+                    part for part in parts if keyword in self._part_haystack(part)
+                ]
+                if not visible:
+                    continue
+            shown_groups += 1
+            total_qty = sum(
+                float(qtys.get(pn) or 0) for pn in pns
+            )
+            self.table.insertRow(row)
+            self._add_group_header(row, batch, len(pns), total_qty)
+            self._group_rows[row] = batch.id
+            self.table.setRowHeight(row, 32)
+            header_row = row
+            row += 1
+            for part in visible:
+                self.table.insertRow(row)
+                self._fill_part_row(row, part, batch.id)
+                self.table.setRowHeight(row, 28)
+                row += 1
+                shown_parts += 1
+            if batch.id in self._collapsed:
+                for hidden in range(header_row + 1, row):
+                    self.table.setRowHidden(hidden, True)
         self.table.setUpdatesEnabled(True)
-        self.remove_btn.setEnabled(bool(rows))
-        total = len(self._pns)
-        text = f"{len(rows)} 项待入库"
+        self._pns = sorted(
+            self.store.pending_parts(), key=pending_sort_key
+        )
+        self.remove_btn.setEnabled(bool(shown_parts))
+        text = f"{shown_groups} 组 / {shown_parts} 项待入库"
         if keyword:
-            text += f"（共 {total} 项）"
+            text += f"（共 {len(batches)} 组 / {total_parts} 项）"
         self.status.setText(text)
+
+    def _part_values(self, pn: str, qtys: dict[str, float]) -> dict:
+        base, spec = split_spec(pn)
+        if spec and not PASSIVE_VALUE_RE.match(base):
+            base, spec = pn, ""
+        info = self.store.part(base) or {}
+        name = info.get("name", "").strip() or default_part_name(base)
+        lines = spec_lines(info.get("spec", ""), info.get("voltage", ""))
+        package = package_of(
+            spec or (lines[0] if len(lines) > 1 else info.get("spec", ""))
+        )
+        voltage = (
+            lines[1] if len(lines) > 1 else info.get("voltage", "").strip()
+        )
+        return {
+            "pn": pn,
+            "display": display_pn(pn),
+            "base": base,
+            "name": name,
+            "package": package,
+            "voltage": voltage,
+            "dielectric": info.get("dielectric", "").strip(),
+            "tolerance": info.get("tolerance", "").strip(),
+            "lcsc": info.get("lcsc", "").strip(),
+            "link": info.get("link", "").strip(),
+            "note": info.get("note", "").strip(),
+            "qty": qtys.get(pn),
+        }
+
+    @staticmethod
+    def _part_haystack(part: dict) -> str:
+        return " ".join(
+            (
+                part["pn"],
+                part["display"],
+                part["base"],
+                part["name"],
+                part["package"],
+                part["voltage"],
+                part["dielectric"],
+                part["tolerance"],
+                part["lcsc"],
+                part["link"],
+                part["note"],
+            )
+        ).lower()
+
+    def _add_group_header(self, row: int, batch, count: int, total: float) -> None:
+        cell = QWidget(self.table)
+        cell.setObjectName("pendingGroup")
+        cell.setStyleSheet(
+            "QWidget#pendingGroup{background:#f3f7ff;border-radius:6px;}"
+            "QLabel{color:#3d4657;font-weight:600;background:transparent;}"
+            "QPushButton{background:transparent;border:0;color:#2f6fed;"
+            "padding:2px 6px;}"
+            "QPushButton:hover{background:#e6efff;border-radius:4px;}"
+        )
+        line = QHBoxLayout(cell)
+        line.setContentsMargins(6, 2, 6, 2)
+        line.setSpacing(6)
+        collapsed = batch.id in self._collapsed
+        toggle = QPushButton("▸" if collapsed else "▾", cell)
+        toggle.setFixedSize(20, 20)
+        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        toggle.clicked.connect(
+            lambda _checked=False, batch_id=batch.id: self._toggle_batch(batch_id)
+        )
+        when = batch.created_at[5:16] if len(batch.created_at) >= 16 else batch.created_at
+        label = QLabel(
+            f"{batch.name} · {count} 种 / {fmt_qty(total) or '0'} 个 · {when}",
+            cell,
+        )
+        label.setToolTip(
+            f"{batch.name}\n{count} 种 / {fmt_qty(total) or '0'} 个\n"
+            f"导入时间 {batch.created_at}\n来源 {batch.source or '—'}"
+        )
+        rename = QPushButton("重命名", cell)
+        rename.setCursor(Qt.CursorShape.PointingHandCursor)
+        rename.clicked.connect(
+            lambda _checked=False, batch_id=batch.id: self._rename_batch(batch_id)
+        )
+        delete = QPushButton("删除", cell)
+        delete.setCursor(Qt.CursorShape.PointingHandCursor)
+        delete.clicked.connect(
+            lambda _checked=False, batch_id=batch.id: self._delete_batch(batch_id)
+        )
+        line.addWidget(toggle)
+        line.addWidget(label, 1)
+        line.addWidget(rename)
+        line.addWidget(delete)
+        self.table.setCellWidget(row, 0, cell)
+        self.table.setSpan(row, 0, 1, len(HEADERS))
+        item = QTableWidgetItem("")
+        item.setFlags(Qt.ItemFlag.NoItemFlags)
+        self.table.setItem(row, 0, item)
+
+    def _fill_part_row(self, row: int, part: dict, batch_id: int) -> None:
+        pn_item = QTableWidgetItem(part["display"])
+        pn_item.setData(Qt.UserRole, part["pn"])
+        pn_item.setData(Qt.UserRole + 1, batch_id)
+        pn_item.setToolTip(part["display"])
+        self.table.setItem(row, 0, pn_item)
+        major, minor = split_category(part["name"])
+        major_item = QTableWidgetItem(major if minor else "")
+        major_item.setFlags(major_item.flags() & ~Qt.ItemIsEditable)
+        self.table.setItem(row, 2, major_item)
+        minor_item = QTableWidgetItem(minor)
+        minor_item.setFlags(minor_item.flags() & ~Qt.ItemIsEditable)
+        minor_item.setToolTip("点击打开分类选择；选「其他」可输入自定义名称")
+        self.table.setItem(row, 3, minor_item)
+        qty_text = fmt_qty(part["qty"]) if part["qty"] else ""
+        for col, value in (
+            (1, qty_text),
+            (4, part["package"]),
+            (5, part["voltage"]),
+            (6, part["dielectric"]),
+            (7, part["tolerance"]),
+            (8, part["lcsc"]),
+            (9, part["link"]),
+            (10, part["note"]),
+        ):
+            item = QTableWidgetItem(str(value or ""))
+            item.setToolTip(str(value or ""))
+            if col == 4:
+                item.setData(Qt.UserRole, str(value or ""))
+            self.table.setItem(row, col, item)
+
+    def _toggle_batch(self, batch_id: int) -> None:
+        if batch_id in self._collapsed:
+            self._collapsed.discard(batch_id)
+        else:
+            self._collapsed.add(batch_id)
+        self.refresh()
+
+    def _rename_batch(self, batch_id: int) -> None:
+        batch = self.store.pending_batch(batch_id)
+        if batch is None:
+            return
+        name, ok = QInputDialog.getText(
+            self, "重命名批次", "批次名", text=batch.name
+        )
+        if not ok:
+            return
+        try:
+            self.store.rename_pending_batch(batch_id, name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "没有重命名", str(exc))
+            return
+        self.refresh()
+        self.dataChanged.emit()
+
+    def _delete_batch(self, batch_id: int) -> None:
+        batch = self.store.pending_batch(batch_id)
+        if batch is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "删除这一组待入库？",
+            f"「{batch.name}」里的待入库零件会一起删除。\n"
+            "已焊接记录和库存不受影响。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.store.delete_pending_batch(batch_id)
+        self.refresh()
+        self.dataChanged.emit()
 
     def _selected_pns(self) -> list[str]:
         pns = []
@@ -263,6 +418,8 @@ class PendingPage(QWidget):
         return text
 
     def _cell_double_clicked(self, row: int, col: int) -> None:
+        if row in self._group_rows:
+            return
         if col in (8, 9) and self._cell(row, col):
             self._open_text(row, col)
             return
@@ -305,10 +462,13 @@ class PendingPage(QWidget):
         records: list[tuple] = []
         errors: list[str] = []
         for i in range(self.table.rowCount()):
+            if i in self._group_rows:
+                continue
             pn_item = self.table.item(i, 0)
             if pn_item is None:
                 continue
             old_pn = str(pn_item.data(Qt.UserRole) or "").strip()
+            batch_id = int(pn_item.data(Qt.UserRole + 1) or 0)
             pn_text = (
                 pn_item.text().strip().replace("Ω", "R").replace("ω", "R")
             )
@@ -363,7 +523,7 @@ class PendingPage(QWidget):
                 name = default_part_name(base)
             records.append(
                 (old_pn, display, base, save_spec, qty, name,
-                 voltage, note, lcsc, dielectric, tolerance, link)
+                 voltage, note, lcsc, dielectric, tolerance, link, batch_id)
             )
 
         if errors:
@@ -391,6 +551,7 @@ class PendingPage(QWidget):
             dielectric,
             tolerance,
             link,
+            batch_id,
         ) in records:
             self.store.save_part_meta(
                 base,
@@ -405,7 +566,9 @@ class PendingPage(QWidget):
             )
             if old_pn and old_pn != display:
                 self.store.set_pending(old_pn, False)
-            self.store.set_pending(display, True, qty)
+            self.store.set_pending(
+                display, True, qty, batch_id=batch_id or None
+            )
             self.store.set_pending_qty(display, qty)
 
         self.refresh()

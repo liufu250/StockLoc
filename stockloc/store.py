@@ -68,9 +68,16 @@ CREATE TABLE IF NOT EXISTS bom (
     qty    REAL NOT NULL DEFAULT 1,
     UNIQUE (parent, child)
 );
+CREATE TABLE IF NOT EXISTS pending_batches (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS pending_parts (
-    pn  TEXT PRIMARY KEY,
-    qty REAL
+    pn       TEXT PRIMARY KEY,
+    qty      REAL,
+    batch_id INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS stock_log (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -235,6 +242,14 @@ class Box:
 
 
 @dataclass(frozen=True)
+class PendingBatch:
+    id: int
+    name: str
+    created_at: str
+    source: str = ""
+
+
+@dataclass(frozen=True)
 class Slot:
     box_id: int
     box: str
@@ -335,6 +350,34 @@ class Store(OplogMixin):
         }
         if "qty" not in pending_columns:
             self.conn.execute("ALTER TABLE pending_parts ADD COLUMN qty REAL")
+        if "batch_id" not in pending_columns:
+            self.conn.execute(
+                "ALTER TABLE pending_parts ADD COLUMN batch_id INTEGER NOT NULL DEFAULT 0"
+            )
+        orphan = self.conn.execute(
+            "SELECT COUNT(*) FROM pending_parts WHERE batch_id IS NULL OR batch_id=0"
+        ).fetchone()[0]
+        if orphan:
+            row = self.conn.execute(
+                "SELECT id FROM pending_batches WHERE name='历史数据'"
+            ).fetchone()
+            if row is None:
+                cur = self.conn.execute(
+                    "INSERT INTO pending_batches(name, created_at, source)"
+                    " VALUES(?,?,?)",
+                    (
+                        "历史数据",
+                        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "历史数据",
+                    ),
+                )
+                batch_id = int(cur.lastrowid)
+            else:
+                batch_id = int(row["id"])
+            self.conn.execute(
+                "UPDATE pending_parts SET batch_id=? WHERE batch_id IS NULL OR batch_id=0",
+                (batch_id,),
+            )
         log_columns = {
             r[1] for r in self.conn.execute("PRAGMA table_info(stock_log)")
         }
@@ -934,16 +977,149 @@ class Store(OplogMixin):
         return [r["parent"] for r in rows]
 
     # ---------------- 待入库 ----------------
-    def pending_parts(self) -> set[str]:
-        return {r["pn"] for r in self.conn.execute("SELECT pn FROM pending_parts")}
+    @staticmethod
+    def default_pending_batch_name(now: datetime | None = None) -> str:
+        moment = now or datetime.now()
+        return moment.strftime("%Y-%m-%d %H:%M") + " 导入"
 
-    def pending_qtys(self) -> dict[str, float]:
-        return {
-            r["pn"]: float(r["qty"])
-            for r in self.conn.execute(
+    def _pending_batch_named(self, name: str) -> PendingBatch | None:
+        row = self.conn.execute(
+            "SELECT * FROM pending_batches WHERE name=?", (name,)
+        ).fetchone()
+        return PendingBatch(**dict(row)) if row else None
+
+    def pending_batches(self) -> list[PendingBatch]:
+        rows = self.conn.execute(
+            "SELECT * FROM pending_batches"
+            " ORDER BY created_at DESC, id DESC"
+        ).fetchall()
+        return [PendingBatch(**dict(r)) for r in rows]
+
+    def pending_batch(self, batch_id: int) -> PendingBatch | None:
+        row = self.conn.execute(
+            "SELECT * FROM pending_batches WHERE id=?", (int(batch_id),)
+        ).fetchone()
+        return PendingBatch(**dict(row)) if row else None
+
+    def pending_batch_name_for_pn(self, pn: str) -> str:
+        row = self.conn.execute(
+            "SELECT b.name FROM pending_parts p"
+            " JOIN pending_batches b ON b.id=p.batch_id"
+            " WHERE p.pn=?",
+            ((pn or "").strip(),),
+        ).fetchone()
+        return str(row["name"]) if row else ""
+
+    def pending_batch_for_pn(self, pn: str) -> int:
+        row = self.conn.execute(
+            "SELECT batch_id FROM pending_parts WHERE pn=?",
+            ((pn or "").strip(),),
+        ).fetchone()
+        return int(row["batch_id"]) if row and row["batch_id"] else 0
+
+    def unique_pending_batch_name(self, name: str) -> str:
+        base = (name or "").strip() or self.default_pending_batch_name()
+        if self._pending_batch_named(base) is None:
+            return base
+        number = 2
+        while self._pending_batch_named(f"{base}#{number}") is not None:
+            number += 1
+        return f"{base}#{number}"
+
+    def create_pending_batch(
+        self,
+        name: str,
+        source: str,
+        items: Iterable[tuple[str, float | None] | dict],
+        created_at: str | None = None,
+    ) -> int:
+        """新建一个待入库批次；名字重复时自动加 #2 / #3。"""
+        batch_name = self.unique_pending_batch_name(name)
+        when = created_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur = self.conn.execute(
+            "INSERT INTO pending_batches(name, created_at, source) VALUES(?,?,?)",
+            (batch_name, when, (source or "").strip()),
+        )
+        batch_id = int(cur.lastrowid)
+        for item in items:
+            if isinstance(item, dict):
+                pn = str(item.get("pn") or "").strip()
+                qty = item.get("qty")
+            else:
+                pn = str(item[0] or "").strip() if item else ""
+                qty = item[1] if len(item) > 1 else None
+            if not pn:
+                continue
+            self.conn.execute(
+                """INSERT INTO pending_parts(pn, qty, batch_id) VALUES(?,?,?)
+                   ON CONFLICT(pn) DO UPDATE SET
+                     qty=excluded.qty, batch_id=excluded.batch_id""",
+                (pn, None if qty is None else float(qty), batch_id),
+            )
+        self._commit()
+        return batch_id
+
+    def rename_pending_batch(self, batch_id: int, name: str) -> str:
+        new_name = (name or "").strip()
+        if not new_name:
+            raise ValueError("批次名不能为空")
+        other = self._pending_batch_named(new_name)
+        if other is not None and other.id != int(batch_id):
+            raise ValueError("这个批次名已经有了")
+        self.conn.execute(
+            "UPDATE pending_batches SET name=? WHERE id=?",
+            (new_name, int(batch_id)),
+        )
+        self._commit()
+        return new_name
+
+    def delete_pending_batch(self, batch_id: int) -> None:
+        """只删这一批待入库零件；焊接记录和库存不动。"""
+        self.conn.execute(
+            "DELETE FROM pending_parts WHERE batch_id=?", (int(batch_id),)
+        )
+        self.conn.execute(
+            "DELETE FROM pending_batches WHERE id=?", (int(batch_id),)
+        )
+        self._commit()
+
+    def _ensure_pending_batch(self) -> int:
+        row = self.conn.execute(
+            "SELECT id FROM pending_batches WHERE name='历史数据'"
+        ).fetchone()
+        if row is not None:
+            return int(row["id"])
+        cur = self.conn.execute(
+            "INSERT INTO pending_batches(name, created_at, source) VALUES(?,?,?)",
+            (
+                "历史数据",
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "历史数据",
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def pending_parts(self, batch_id: int | None = None) -> set[str]:
+        if batch_id is None:
+            rows = self.conn.execute("SELECT pn FROM pending_parts")
+        else:
+            rows = self.conn.execute(
+                "SELECT pn FROM pending_parts WHERE batch_id=?", (int(batch_id),)
+            )
+        return {r["pn"] for r in rows}
+
+    def pending_qtys(self, batch_id: int | None = None) -> dict[str, float]:
+        if batch_id is None:
+            rows = self.conn.execute(
                 "SELECT pn, qty FROM pending_parts WHERE qty IS NOT NULL"
             )
-        }
+        else:
+            rows = self.conn.execute(
+                "SELECT pn, qty FROM pending_parts"
+                " WHERE qty IS NOT NULL AND batch_id=?",
+                (int(batch_id),),
+            )
+        return {r["pn"]: float(r["qty"]) for r in rows}
 
     def _pending_row(self, pn: str) -> dict | None:
         r = self.conn.execute(
@@ -968,22 +1144,31 @@ class Store(OplogMixin):
         return []
 
     def set_pending(
-        self, pn: str, pending: bool, qty: float | None = None
+        self,
+        pn: str,
+        pending: bool,
+        qty: float | None = None,
+        batch_id: int | None = None,
     ) -> None:
         pn = (pn or "").strip()
         if not pn:
             return
         before = self._pending_row(pn)
         if pending:
+            current_batch = self.pending_batch_for_pn(pn)
+            if batch_id is None:
+                batch_id = current_batch or self._ensure_pending_batch()
             if qty is None:
                 self.conn.execute(
-                    "INSERT OR IGNORE INTO pending_parts(pn) VALUES(?)", (pn,)
+                    "INSERT OR IGNORE INTO pending_parts(pn, batch_id) VALUES(?,?)",
+                    (pn, int(batch_id)),
                 )
             else:
                 self.conn.execute(
-                    """INSERT INTO pending_parts(pn, qty) VALUES(?,?)
-                       ON CONFLICT(pn) DO UPDATE SET qty=excluded.qty""",
-                    (pn, qty if qty > 0 else None),
+                    """INSERT INTO pending_parts(pn, qty, batch_id) VALUES(?,?,?)
+                       ON CONFLICT(pn) DO UPDATE SET
+                         qty=excluded.qty, batch_id=excluded.batch_id""",
+                    (pn, qty if qty > 0 else None, int(batch_id)),
                 )
         else:
             self.conn.execute("DELETE FROM pending_parts WHERE pn=?", (pn,))
@@ -1004,6 +1189,28 @@ class Store(OplogMixin):
                 "修改待入库数量",
                 self._pending_diff(pn, before, self._pending_row(pn)),
             )
+        self._commit()
+
+    def adjust_pending(self, pn: str, delta: float, action: str = "") -> None:
+        """焊接确认用：允许把待入库扣成负数，恢复时再加回来。"""
+        pn = (pn or "").strip()
+        if not pn:
+            return
+        before = self._pending_row(pn)
+        current = 0.0 if before is None or before.get("qty") is None else float(
+            before["qty"]
+        )
+        new_qty = current + float(delta)
+        batch_id = self.pending_batch_for_pn(pn) or self._ensure_pending_batch()
+        self.conn.execute(
+            """INSERT INTO pending_parts(pn, qty, batch_id) VALUES(?,?,?)
+               ON CONFLICT(pn) DO UPDATE SET qty=excluded.qty""",
+            (pn, new_qty, batch_id),
+        )
+        self._record_ops(
+            action or "修改待入库数量",
+            self._pending_diff(pn, before, self._pending_row(pn)),
+        )
         self._commit()
 
     # ---------------- 库存变动记录 ----------------

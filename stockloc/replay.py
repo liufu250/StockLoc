@@ -354,10 +354,11 @@ def _apply_pending(store: Store, op: dict) -> None:
         if _blocked(store, op):
             return
         qty = (op["new"] or {}).get("qty")
+        batch_id = store._ensure_pending_batch()
         store.conn.execute(
-            "INSERT INTO pending_parts(pn, qty) VALUES(?,?)"
+            "INSERT INTO pending_parts(pn, qty, batch_id) VALUES(?,?,?)"
             " ON CONFLICT(pn) DO UPDATE SET qty=excluded.qty",
-            (pn, qty),
+            (pn, qty, batch_id),
         )
         _set_clock(store, op, "*")
         return

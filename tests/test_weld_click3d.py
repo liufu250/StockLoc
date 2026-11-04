@@ -53,10 +53,9 @@ class Click3DTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def _pick(self, ref: str, t: float) -> None:
-        """走真实轮询路径：SCRAPE_JS 的返回里带 picked。"""
-        self.page._scrape_done(
-            0, json.dumps({"picked": {"ref": ref, "t": t}, "tables": []})
-        )
+        """走新的页面主动回传路径（boardRef → on_board_ref）。"""
+        self.page.on_board_ref(ref, t)
+        QTest.qWait(50)
 
     def test_pick_selects_scrolls_and_flashes_once(self) -> None:
         calls = []
@@ -72,15 +71,16 @@ class Click3DTest(unittest.TestCase):
         self.assertEqual(self.panel._flash_token, before + 1)
         self.assertEqual(len(calls), 1)
 
-        # 同一个 t 不重复触发
+        # 300ms 内同一个 ref 丢弃
         self._pick("C12", 101)
         self.assertEqual(self.panel._flash_token, before + 1)
-        # 新 t 才再触发
+        # 超过 300ms 后同一个 ref 才重新触发
+        QTest.qWait(320)
         self._pick("C12", 102)
         self.assertEqual(self.panel._flash_token, before + 2)
 
-        # 600ms 后底色恢复
-        QTest.qWait(700)
+        # 900ms 后底色恢复
+        QTest.qWait(950)
         self.assertEqual(self.panel._flash_row, -1)
 
     def test_hidden_row_clears_filters_and_tells_user(self) -> None:

@@ -12,8 +12,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QApplication, QCheckBox
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from stockloc.store import Store
 from stockloc.ui.weld_page import WeldPage
@@ -77,13 +78,6 @@ class ActiveSlotTest(unittest.TestCase):
         _app.processEvents()
         return rows[0]
 
-    def _open_tip(self, row_index: int = 0):
-        self.page.panel._show_row_tip(row_index, QPoint(10, 10))
-        for _ in range(4):
-            _app.processEvents()
-        self.assertTrue(self.page.panel._tip_shown())
-        return self.page.panel._tip.blocks
-
     def _qty(self, box: int) -> float:
         state = self.store.slot_state(box, 0, 0)
         return None if state is None else float(state["qty"])
@@ -92,44 +86,7 @@ class ActiveSlotTest(unittest.TestCase):
         data = json.loads(state_path(self.store.path).read_text(encoding="utf-8"))
         return next(iter(data["boards"].values()))
 
-    def _label(self, slot):
-        for label, item, _text in self.page.panel._cell_lines[0]:
-            if item.box_id == slot.box_id:
-                return label
-        raise AssertionError("找不到库位标签")
-
     # ---- 1. 三块对比表 + 点第 2 块 ----
-    def test_three_slots_have_use_buttons_and_switch(self):
-        row = self._load()
-        token = WeldPage._row_token(row)
-        blocks = self._open_tip()
-        self.assertEqual(len(blocks), 3)
-        self.assertTrue(all(block.matched for block in blocks))
-        self.assertTrue(all(not block.use_btn.isHidden() for block in blocks))
-        self.assertTrue(all(block.active_label.isHidden() for block in blocks))
-
-        blocks[1].use_btn.click()
-        for _ in range(4):
-            _app.processEvents()
-
-        slot_b = row.slots[1]
-        self.assertEqual(self.page._active[token], (slot_b.box_id, 0, 0))
-        saved = self._saved()
-        self.assertEqual(saved["active_slot"][token], [slot_b.box_id, 0, 0])
-        # 浮层没关；第 2 块变「✓ 正在用这个」，其余恢复按钮
-        self.assertTrue(self.page.panel._tip_shown())
-        self.assertFalse(blocks[1].active_label.isHidden())
-        self.assertTrue(blocks[1].use_btn.isHidden())
-        self.assertFalse(blocks[0].use_btn.isHidden())
-        # 清单：第 2 个加粗强调，第 1 个灰
-        active_label = self._label(slot_b)
-        self.assertIn("font-weight:600", active_label.styleSheet())
-        self.assertIn("#2f6fed", active_label.styleSheet())
-        first = self._label(row.slots[0])
-        self.assertIn("#8b95a7", first.styleSheet())
-        self.assertNotIn("font-weight:600", first.styleSheet())
-
-    # ---- 2. 已勾选时切换：旧 +1、新 -1 ----
     def test_switch_after_pick_restores_and_deducts(self):
         row = self._load()
         token = WeldPage._row_token(row)
@@ -161,23 +118,27 @@ class ActiveSlotTest(unittest.TestCase):
         self.assertEqual(self._qty(slot_c.box_id), 0.0)
         self.assertIn("没有库存", self.page.status.text())
 
-    # ---- 6. 清单里单击库位行也能切换 ----
+    # ---- 6. 展开表里单击匹配库位行也能切换 ----
     def test_panel_click_switches_active(self):
         row = self._load()
         token = WeldPage._row_token(row)
         slot_b = row.slots[1]
-        self._label(slot_b).clicked.emit()
-        for _ in range(3):
+        panel = self.page.panel
+        panel.set_mode("search")
+        panel._cell_clicked(0, 0)
+        panel._cell_clicked(0, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        self.assertIsNotNone(inline)
+        self.assertEqual(inline.item(1, 0).data(Qt.ItemDataRole.UserRole), "active")
+        inline.cellClicked.emit(2, 0)
+        for _ in range(4):
             _app.processEvents()
         self.assertEqual(self.page._active[token], (slot_b.box_id, 0, 0))
         self.assertIn(token, self.page._active_explicit)
-        # 活动库位的勾选框可用，其它禁用
-        cell = self.page.panel.table.cellWidget(0, 4)
-        boxes = cell.findChildren(QCheckBox)
-        self.assertEqual(len(boxes), 3)
-        self.assertFalse(boxes[0].isEnabled())
-        self.assertTrue(boxes[1].isEnabled())
-        self.assertFalse(boxes[2].isEnabled())
+        inline = panel._inline_table
+        self.assertEqual(inline.item(2, 0).data(Qt.ItemDataRole.UserRole), "active")
+        self.assertFalse(self.page._solder_state)
 
     # ---- 持久化：重启后还是这块 ----
     def test_active_survives_restart(self):
@@ -198,18 +159,6 @@ class ActiveSlotTest(unittest.TestCase):
             page.close()
 
     # ---- 4. 单库位：没有「用这个」 ----
-    def test_single_slot_has_no_use_button(self):
-        single = self.store.add_box("独 盒", 1, 1, "", 1)
-        self.store.set_slot(single, 0, 0, "22K", 5, spec="0603")
-        row = self._load(value="22K", footprint="R0603")
-        self.assertEqual(len(row.slots), 1)
-        blocks = self._open_tip()
-        self.assertEqual(len(blocks), 1)
-        self.assertFalse(blocks[0].spec.show_action)
-        self.assertTrue(blocks[0].use_btn.isHidden())
-        self.assertTrue(blocks[0].active_label.isHidden())
-
-    # ---- 5. 旧状态文件（无 active_slot） ----
     def test_legacy_state_without_active_slot_keeps_pick(self):
         rows = rows_from_scraped([scraped_row()])
         token = WeldPage._row_token(rows[0])

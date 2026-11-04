@@ -34,6 +34,7 @@ from ..categories import split_category
 from ..store import Store, fmt_qty
 from .ai_thread import AIOrderThread
 from .batch_table import BatchEditTable
+from .pending_batch_dialog import PendingBatchNameDialog
 from .raw_dialogs import AIProgressDialog, RawTextDialog
 
 HEADERS = [
@@ -398,6 +399,7 @@ class StockInPage(QWidget):
             if p.get("lcsc")
         }
         added = 0
+        items: list[tuple[str, float]] = []
         errors: list[str] = []
         for i in selected:
             pn_text = self._cell(i, 1)
@@ -448,13 +450,24 @@ class StockInPage(QWidget):
                 tolerance,
                 link,
             )
-            self.store.set_pending(display, True, qty)
+            items.append((display, qty))
             self.table.item(i, 0).setCheckState(Qt.Unchecked)
             added += 1
 
         if added:
+            dialog = PendingBatchNameDialog(
+                self.store, self, source="入库页"
+            )
+            name = dialog.default_name
+            if dialog.exec() == PendingBatchNameDialog.DialogCode.Accepted:
+                name = dialog.chosen_name()
+            batch_id = self.store.create_pending_batch(
+                name, "入库页", items
+            )
+            batch = self.store.pending_batch(batch_id)
+            shown = batch.name if batch is not None else name
             self.status.setText(
-                f"已把 {added} 项加入待入库；去库位图双击格子，"
+                f"已把 {added} 项加入待入库「{shown}」；去库位图双击格子，"
                 "在右侧待入库清单里选择并保存。"
             )
             self.dataChanged.emit()

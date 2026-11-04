@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import html as _html
 import http.server
 import json
 import re
@@ -23,10 +22,12 @@ from PySide6.QtCore import (
     QEvent,
     QFile,
     QIODevice,
+    QEasingCurve,
     QModelIndex,
     QObject,
     QPoint,
     QPointF,
+    QPropertyAnimation,
     QRect,
     QRectF,
     QSettings,
@@ -42,12 +43,9 @@ from PySide6.QtGui import (
     QCursor,
     QFont,
     QFontMetrics,
-    QGuiApplication,
     QIcon,
-    QImage,
     QKeySequence,
     QPainter,
-    QPalette,
     QPen,
     QPixmap,
     QShortcut,
@@ -66,9 +64,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QStyle,
@@ -79,8 +79,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..box_thumb import render_box_thumb
-from ..jlc import JlcLookup, JlcPart, compare_rows
+from ..bom import package_of, split_spec
 from ..store import Slot as StockSlot
 from ..store import Store, fmt_qty
 from ..weld import (
@@ -259,19 +258,27 @@ SCRAPE_JS = (
     }
     return "";
   }
-  function readPick(doc) {
+  function selectedRef(doc) {
     var body = doc.getElementById("founded");
-    if (!body) return;
+    if (!body) return "";
     var trs = body.querySelectorAll("tbody tr");
     for (var i = 0; i < trs.length; i++) {
       var ref = pickRow(trs[i]);
-      if (ref) {
-        window.__weldPicked = { ref: ref, t: Date.now() };
-        return;
-      }
+      if (ref) return ref;
     }
-    // 点空白：明确回传空 ref，电脑端据此收起二级展开/把推荐高亮拉回来
-    window.__weldPicked = { ref: "", t: Date.now() };
+    return "";
+  }
+  function pushPick(doc) {
+    // 事件驱动：只在用户点完 3D 后读一次页面自己的选中态，然后主动回传。
+    // 不再靠 2 秒轮询去扫 DOM 背景色。
+    var ref = selectedRef(doc);
+    var ts = Date.now();
+    window.__weldPicked = { ref: ref, t: ts };
+    var api = null;
+    try {
+      api = window.stockloc || (window.top && window.top.stockloc);
+    } catch (e) {}
+    if (api && api.boardRef) api.boardRef(ref, ts);
   }
   function ensurePick(w) {
     try {
@@ -282,8 +289,8 @@ SCRAPE_JS = (
       if (!canvas || canvas.__weldPickBound) return;
       canvas.__weldPickBound = true;
       canvas.addEventListener("click", function () {
-        // 等页面自己更新选中态（50ms）再读位号
-        setTimeout(function () { readPick(doc); }, 50);
+        // 等页面自己更新选中态（50ms）再读位号；空白也回传空 ref。
+        setTimeout(function () { pushPick(doc); }, 50);
       }, true);
     } catch (e) {}
   }
@@ -341,7 +348,32 @@ PANEL_FOCUS_JS = (
   return false;
 })(__KEY__)
 """
+
 )
+
+# 清掉立创 BOM 行上的选中态；切推荐组时先 clear 再 focus 新组。
+CLEAR_PANEL_FOCUS_JS = r"""
+(function () {
+  var docs = [document];
+  var nodes = document.querySelectorAll("iframe");
+  for (var i = 0; i < nodes.length; i++) {
+    try { if (nodes[i].contentDocument) docs.push(nodes[i].contentDocument); } catch (e) {}
+  }
+  for (var d = 0; d < docs.length; d++) {
+    var body = docs[d].getElementById("founded");
+    if (!body) continue;
+    var trs = body.querySelectorAll("tr");
+    for (var r = 0; r < trs.length; r++) {
+      var tr = trs[r];
+      tr.setAttribute("aria-selected", "false");
+      tr.classList.remove("selected");
+      tr.classList.remove("active");
+      tr.classList.remove("highlight");
+    }
+  }
+  return true;
+})()
+"""
 
 # 页面 → 面板：用户点立创某一行时把行 key 回传，面板高亮同一行。只挂事件，不改 DOM。
 ROW_FOCUS_JS = (
@@ -428,6 +460,9 @@ CHANNEL_JS2 = r"""
   window.stockloc = {
     rowFocus: function (key) {
       window.qtwebview2.api.rowFocus(key);
+    },
+    boardRef: function (ref, ts) {
+      window.qtwebview2.api.boardRef(String(ref || ""), Number(ts) || 0);
     }
   };
   return true;
@@ -618,31 +653,15 @@ STATUS_STYLES = {
     "未匹配": ("#7a8497", "#eef1f6"),
     "待焊": ("#2f6fed", "#eaf1ff"),
 }
-STATUS_TIPS = {
-    "已焊": "这一行已焊：勾选的库位已经扣过用量",
-    "冲突": "多个库位都有这颗料，勾一个确认从哪盒扣；勾选前不扣库存",
-    "未匹配": "没有匹配到本机库位：只有「已焊」标记，不扣库存",
-    "待焊": "已匹配到库位，勾选库位即扣库存",
-}
-
 CANDIDATE_STYLE = ("#b26a00", "#fff3e0")
 ROW_HEIGHT = 34
 LINE_H = 16
-SLOT_COL_MIN = 200
-SLOT_COL_MAX = 340
-TIP_WIDTH = 560
-SMALL_THUMB = (120, 68)  # 已匹配库位标题行右侧的小盒子图；候选完全不配图
-COMPARE_FIELD_W = 76
-COMPARE_VALUE_W = 190
-COMPARE_ROW_H = 22
-COMPARE_FONT_PT = 12
-THUMB_SCALE_MODE = Qt.TransformationMode.FastTransformation
-REF_COL = 0    # 位号列：悬停看整行对比
-NAME_COL = 1   # 参数 · 型号列：悬停看整行对比
+REF_COL = 0    # 位号列
+NAME_COL = 1   # 参数 · 型号列
 FOOT_COL = 2   # 封装
 QTY_COL = 3    # 用量
-SLOT_COL = 4   # 库位列：悬停看库位图
-STATUS_COL = 5  # 状态
+STATUS_COL = 4  # 状态
+MAIN_COL_MIN = (70, 120, 70, 50, 70)
 
 
 def clamp_panel_width(value) -> int:
@@ -661,116 +680,12 @@ def _status_style(text: str) -> tuple[str, str]:
     return STATUS_STYLES.get(text, STATUS_STYLES["未匹配"])
 
 
-def _slot_caption(row: WeldRow, slot: StockSlot) -> str:
-    """悬停浮层里的库位详情（含盒子缩略图底下的说明）。"""
-    qty = f" ×{fmt_qty(slot.qty)}" if slot.qty is not None else " 数量未知"
-    lines = [f"{slot.box} {slot.label} · {slot.pn}{qty}"]
-    if slot.name:
-        lines.append("名称：" + slot.name)
-    spec = slot.spec or row.footprint
-    if spec:
-        lines.append("封装：" + spec)
-    if slot.voltage:
-        lines.append("耐压：" + slot.voltage)
-    if slot.lcsc:
-        lines.append("立创编号：" + slot.lcsc)
-    if slot.note:
-        lines.append("备注：" + slot.note)
-    value = plain(row.value)
-    model = plain(row.model)
-    if value:
-        lines.append("参数：" + value)
-    if model and model != value:
-        lines.append("型号：" + model)
-    lines.append(f"位号：{', '.join(row.refs) if row.refs else '—'}　用量：{row.usage}")
-    lines.append("勾选＝已焊并从这一格扣用量；双击跳到库位图")
-    return "\n".join(lines)
-
-
-def _want_voltage(row: WeldRow) -> bool:
-    """这一行是不是需要耐压的电容（值里有 uF/nF/pF 单位，或封装是 C 开头）。"""
-    text = (plain(row.value) + " " + plain(row.model)).lower()
-    if re.search(r"\d(?:\.\d+)?\s*(?:uf|nf|pf)\b", text):
-        return True
-    return bool(re.match(r"^\s*C\d", row.footprint, re.IGNORECASE))
-
-
-def _diff_marks(row: WeldRow, slot: StockSlot) -> set[str]:
-    """和本行需求对不上的字段：封装不同 / 值不同 / 耐压缺失（橙色标出）。"""
-    marks: set[str] = set()
-    row_pkg = pkg_key(row.footprint)
-    slot_pkg = pkg_key(slot.spec)
-    if row_pkg and slot_pkg and row_pkg != slot_pkg:
-        marks.add("spec")
-    want = norm_token(plain(row.value))
-    model = norm_token(plain(row.model))
-    have = norm_token(plain(slot.pn))
-    if have:
-        same = want and (want == have or want in have or have in want)
-        if not same and model and (model == have or model in have or have in model):
-            same = True
-        if not same:
-            marks.add("value")
-    if _want_voltage(row) and not slot.voltage:
-        marks.add("voltage")
-    return marks
-
-
-def _reason_html(why: str, matched: bool) -> str:
-    if why:
-        warn = "不同" in why or "未登记" in why or "缺失" in why
-        color = "#c26a00" if warn else "#7a8497"
-        return f'理由：<span style="color:{color};">{_html.escape(why)}</span>'
-    if matched:
-        return "理由：<span style='color:#197a45;'>本行匹配库位</span>"
-    return "理由：—"
-
-
 def _cell_text(value: str) -> str:
     """对比表里没有值的统一显示 —，不留空。"""
     text = (plain(value) or "").strip()
     if text in ("", "-", "--", "—", "–", "－"):
         return "—"
     return text
-
-
-def _field_diff(left: str, right: str) -> bool:
-    """两边都有实值且不一样才算不一致；缺数据不标橙（耐压缺失另判）。"""
-    if not left.strip() or not right.strip():
-        return False
-    return norm_token(left) != norm_token(right)
-
-
-def _row_diff(name: str, need: str, cand: str) -> bool:
-    """嘉立创对比行：两边都有值且不同才标橙；耐压缺失单独算问题。"""
-    if need == "—" or cand == "—":
-        return name == "耐压" and need != "—"
-    return norm_token(need) != norm_token(cand)
-
-
-def _block_fields(
-    row: WeldRow, slot: StockSlot
-) -> list[tuple[str, str, str, bool]]:
-    """对比表 10 行：字段 / 本行需求 / 候选 / 是否整行标橙。"""
-    marks = _diff_marks(row, slot)
-    model = plain(row.model) or plain(row.value)
-    return [
-        ("位号", ", ".join(row.refs) or "—", "—", False),
-        ("用量", f"{row.usage} 个", "—", False),
-        ("型号", _cell_text(model), _cell_text(slot.pn), "value" in marks),
-        (
-            "参数",
-            _cell_text(row.value),
-            _cell_text(slot.name),
-            _field_diff(plain(row.value), plain(slot.name)),
-        ),
-        ("封装", _cell_text(row.footprint), _cell_text(slot.spec), "spec" in marks),
-        ("耐压", "—", _cell_text(slot.voltage), "voltage" in marks),
-        ("容差", "—", "—", False),
-        ("介质", "—", "—", False),
-        ("立创编号", "—", _cell_text(slot.lcsc), False),
-        ("备注", "—", _cell_text(slot.note), False),
-    ]
 
 
 def _row_status(row: WeldRow, token: str, welded: set[str]) -> str:
@@ -812,70 +727,6 @@ class _LinkLabel(QLabel):
         super().mouseReleaseEvent(event)
 
 
-class _PickLabel(QLabel):
-    """库位文字：点文字也能勾选/取消，不用精确点 14px 的小方框。"""
-
-    clicked = Signal()
-
-    def __init__(self, text: str, parent: QWidget | None = None):
-        super().__init__(text, parent)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setWordWrap(True)
-        self.setStyleSheet("color:#3d4657;background:transparent;")
-        self._hover = False
-
-    def enterEvent(self, event) -> None:
-        self._hover = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:
-        self._hover = False
-        self.update()
-        super().leaveEvent(event)
-
-    def paintEvent(self, event) -> None:
-        if self._hover:
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#eef4ff"))
-            painter.drawRoundedRect(self.rect(), 4, 4)
-            painter.end()
-        super().paintEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
-        super().mouseReleaseEvent(event)
-
-
-class _RowCell(QWidget):
-    """表格里的格子容器：自己画行底色（悬停 / 选中 / 斑马纹），
-    这样勾选框和候选链接压在上面也不会把整行高亮盖掉。"""
-
-    def __init__(self, panel: "WeldPanel", row_index: int):
-        super().__init__()
-        self.panel = panel
-        self.row_index = row_index
-        self.setAutoFillBackground(False)
-        self.setMouseTracking(True)
-
-    def paintEvent(self, event) -> None:
-        panel = self.panel
-        if panel is None:
-            return
-        painter = QPainter(self)
-        bg = panel._row_bg(self.row_index)
-        if bg is not None:
-            painter.fillRect(self.rect(), bg)
-        if panel._flash_row == self.row_index:
-            # 3D 反向联动：600ms 的强调底色（#2f6fed 12%）
-            painter.fillRect(self.rect(), QColor(47, 111, 237, 31))
-        painter.end()
-        super().paintEvent(event)
-
-
 class _WeldTable(QTableWidget):
     """滚轮按行高 3 倍滚动；滚动前由面板的 eventFilter 收起浮层。"""
 
@@ -890,7 +741,7 @@ class _WeldTable(QTableWidget):
 
 
 class _WeldDelegate(QStyledItemDelegate):
-    """表格自绘：整行底色、悬停、选中左侧 3px 竖条、状态胶囊。"""
+    """表格自绘：整行底色、选中左侧 3px 竖条、状态胶囊。"""
 
     def __init__(self, panel: "WeldPanel"):
         super().__init__(panel)
@@ -902,10 +753,16 @@ class _WeldDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         if selected:
             painter.fillRect(rect, QColor("#e8f0ff"))
-        elif row == self.panel._hover_row:
-            painter.fillRect(rect, QColor("#f5f8fd"))
         elif row % 2:
             painter.fillRect(rect, QColor("#fbfcfe"))
+        flash_row = getattr(self.panel, "_flash_row", -1)
+        alpha = getattr(self.panel, "_flash_alpha", 0.0)
+        if flash_row >= 0 and alpha > 0:
+            shown = self.panel._shown_index(row)
+            if shown == flash_row:
+                color = QColor("#2f6fed")
+                color.setAlphaF(0.13 * alpha)
+                painter.fillRect(rect, color)
         if selected and col == REF_COL:
             painter.fillRect(
                 QRect(rect.left(), rect.top(), 3, rect.height()), QColor("#2f6fed")
@@ -966,374 +823,6 @@ class _WeldDelegate(QStyledItemDelegate):
         painter.setPen(QColor(fg))
         painter.drawText(QRect(x, y, width, height), Qt.AlignmentFlag.AlignCenter, text)
         painter.restore()
-
-
-class _CompareRow:
-    """对比表的一行：字段 / 本行需求 / 候选；两边对不上时整行标橙。"""
-
-    def __init__(
-        self,
-        font: QFont,
-        name: str,
-        need: str,
-        cand: str,
-        diff: bool,
-        bg: str,
-    ):
-        self.name = name
-        self.need_text = need
-        self.cand_text = cand
-        self.diff = bool(diff)
-        self.widget = QWidget()
-        self.widget.setObjectName("weldCompareRow")
-        self.widget.setAutoFillBackground(True)
-        self.widget.setProperty("diff", self.diff)
-        palette = self.widget.palette()
-        palette.setColor(QPalette.ColorRole.Window, QColor(bg))
-        self.widget.setPalette(palette)
-        self.widget.setFixedHeight(COMPARE_ROW_H)
-        line = QHBoxLayout(self.widget)
-        line.setContentsMargins(2, 0, 2, 0)
-        line.setSpacing(0)
-        self.name_label = QLabel(name)
-        self.name_label.setFont(font)
-        self.name_label.setFixedWidth(COMPARE_FIELD_W - 2)
-        self.need_label = QLabel(self._elide(need, font))
-        self.need_label.setFont(font)
-        self.need_label.setFixedWidth(COMPARE_VALUE_W)
-        self.cand_label = QLabel(self._elide(cand, font))
-        self.cand_label.setFont(font)
-        self.cand_label.setFixedWidth(COMPARE_VALUE_W)
-        name_color = QColor("#c26a00" if diff else "#6b7280")
-        value_color = QColor("#c26a00" if diff else "#1b2331")
-        for label, color in (
-            (self.name_label, name_color),
-            (self.need_label, value_color),
-            (self.cand_label, value_color),
-        ):
-            label.setAlignment(
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-            )
-            label_palette = label.palette()
-            label_palette.setColor(QPalette.ColorRole.WindowText, color)
-            label.setPalette(label_palette)
-        line.addWidget(self.name_label)
-        line.addWidget(self.need_label)
-        line.addWidget(self.cand_label)
-        line.addStretch(1)
-
-    @staticmethod
-    def _elide(text: str, font: QFont) -> str:
-        return QFontMetrics(font).elidedText(
-            text, Qt.TextElideMode.ElideRight, COMPARE_VALUE_W - 6
-        )
-
-
-class _BlockSpec:
-    """一个对比块要显示的全部内容（不含控件，方便先算好再一拍画出来）。"""
-
-    def __init__(
-        self,
-        slot: StockSlot,
-        title: str,
-        fields: list[tuple[str, str, str, bool]],
-        reason: str,
-        matched: bool,
-        pixmap: QPixmap | None = None,
-        note: str = "",
-        hint: str = "",
-        retry_key: str = "",
-        retry=None,
-        token: str = "",
-        active: bool = False,
-        show_action: bool = False,
-        on_use=None,
-    ):
-        self.slot = slot
-        self.title = title
-        self.fields = fields
-        self.reason = reason
-        self.matched = matched
-        self.pixmap = pixmap
-        self.note = note
-        self.hint = hint
-        self.retry_key = retry_key
-        self.retry = retry
-        self.token = token
-        self.active = active
-        self.show_action = show_action
-        self.on_use = on_use
-
-
-class _CompareBlock:
-    """一个库位 / 候选的对比卡：标题 + 字段对比表 + 理由。
-
-    候选完全不配图；已匹配库位在标题右侧带一张 120×68 的小盒子图。
-    """
-
-    def __init__(self, spec: _BlockSpec, with_rows: bool = True):
-        self.spec = spec
-        self.slot = spec.slot
-        self.matched = spec.matched
-        self.pixmap = spec.pixmap
-        self.rows: list[_CompareRow] = []
-        self.built = False
-        self.note_label: QLabel | None = None
-        self.hint_label: QLabel | None = None
-        self._font = QFont()
-        self._font.setPointSize(COMPARE_FONT_PT)
-
-        self.widget = QWidget()
-        self.widget.setObjectName("weldCompareBlock")
-        self.widget.setAutoFillBackground(True)
-        block_palette = self.widget.palette()
-        block_palette.setColor(QPalette.ColorRole.Window, QColor("#ffffff"))
-        self.widget.setPalette(block_palette)
-        self._layout = QVBoxLayout(self.widget)
-        self._layout.setContentsMargins(8, 7, 8, 8)
-        self._layout.setSpacing(2)
-
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(8)
-        self.title_label = QLabel("<b>" + _html.escape(spec.title) + "</b>")
-        self.title_label.setFont(self._font)
-        self.title_label.setTextFormat(Qt.TextFormat.RichText)
-        self.title_label.setWordWrap(True)
-        head.addWidget(self.title_label, 1)
-        self.active_label = QLabel("✓ 正在用这个")
-        self.active_label.setFont(self._font)
-        self.active_label.setStyleSheet(
-            "color:#197a45;background:transparent;font-weight:600;"
-        )
-        self.active_label.setVisible(False)
-        self.use_btn = QPushButton("用这个")
-        self.use_btn.setObjectName("weldUseSlot")
-        self.use_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.use_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.use_btn.setFixedHeight(24)
-        self.use_btn.setStyleSheet(
-            "QPushButton#weldUseSlot{background:#2f6fed;color:#ffffff;border:0;"
-            "border-radius:6px;padding:0 10px;font-size:12px;}"
-            "QPushButton#weldUseSlot:hover{background:#255ec9;}"
-        )
-        if spec.on_use is not None:
-            self.use_btn.clicked.connect(lambda: spec.on_use())
-        head.addWidget(self.active_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.use_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.thumb: QLabel | None = None
-        if spec.matched:
-            self.thumb = QLabel()
-            self.thumb.setObjectName("weldCompareThumb")
-            self.thumb.setFixedSize(*SMALL_THUMB)
-            self.thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.thumb.setStyleSheet("background:#eef2f8;border-radius:6px;")
-            if spec.pixmap is not None:
-                self.thumb.setPixmap(spec.pixmap)
-            head.addWidget(self.thumb, 0, Qt.AlignmentFlag.AlignTop)
-        self._layout.addLayout(head)
-
-        self.reason = QLabel()
-        small = QFont(self._font)
-        small.setPointSize(max(8, COMPARE_FONT_PT - 3))
-        self.reason.setFont(small)
-        self.reason.setTextFormat(Qt.TextFormat.RichText)
-        self.reason.setWordWrap(True)
-
-        if with_rows:
-            self.build_rows()
-        self.set_active(spec.active)
-
-    def set_active(self, active: bool) -> None:
-        """「用这个」↔「✓ 正在用这个」，只动标题行，不重建表格。"""
-        self.active = bool(active)
-        show = bool(self.spec.show_action)
-        self.active_label.setVisible(show and self.active)
-        self.use_btn.setVisible(show and not self.active)
-
-    def build_rows(self) -> None:
-        """字段表下一拍补：浮层先带着标题出现，不等 10 行控件建完。"""
-        if self.built:
-            return
-        for index, (name, need, cand, diff) in enumerate(self.spec.fields):
-            row = _CompareRow(
-                self._font,
-                name,
-                need,
-                cand,
-                diff,
-                "#fafbfc" if index % 2 else "#ffffff",
-            )
-            self.rows.append(row)
-            self._layout.addWidget(row.widget)
-        self.reason.setText(_reason_html(self.spec.reason, self.spec.matched))
-        self._layout.addWidget(self.reason)
-        small = self.reason.font()
-        self.note_label: QLabel | None = None
-        self.hint_label: QLabel | None = None
-        if self.spec.note:
-            note = QLabel(
-                f'<span style="color:#8b95a7;">{_html.escape(self.spec.note)}</span>'
-            )
-            note.setTextFormat(Qt.TextFormat.RichText)
-            note.setFont(small)
-            note.setWordWrap(True)
-            self.note_label = note
-            self._layout.addWidget(note)
-        if self.spec.hint:
-            if self.spec.retry:
-                hint = QLabel(
-                    '<span style="color:#8b95a7;">'
-                    f'{_html.escape(self.spec.hint)}（'
-                    '<a href="retry" style="color:#6b7280;">点这里重试</a>）</span>'
-                )
-                hint.setTextFormat(Qt.TextFormat.RichText)
-                hint.linkActivated.connect(
-                    lambda _=None: self.spec.retry(self.spec.retry_key)
-                )
-            else:
-                hint = QLabel(
-                    f'<span style="color:#8b95a7;">'
-                    f"{_html.escape(self.spec.hint)}</span>"
-                )
-                hint.setTextFormat(Qt.TextFormat.RichText)
-            hint.setFont(small)
-            hint.setWordWrap(True)
-            self.hint_label = hint
-            self._layout.addWidget(hint)
-        self.built = True
-
-
-class _ThumbTip(QWidget):
-    """面板里的浮层覆盖层（子控件，不是独立窗口）。
-
-    没有 HWND 就不会有 setGeometry / 任务栏 / Alt-Tab 问题；显示就是 show()，
-    没有淡入淡出。鼠标停在浮层上可滚动，移出浮层和源单元格才收起。
-    """
-
-    def __init__(self, panel: "WeldPanel"):
-        super().__init__(panel)
-        self.panel = panel
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setObjectName("weldThumbTip")
-        self._pos = QPoint()
-        self.blocks: list[_CompareBlock] = []
-
-        self.body = QWidget()
-        self.body.setObjectName("weldTipBody")
-        self.body_layout = QVBoxLayout(self.body)
-        self.body_layout.setContentsMargins(0, 0, 0, 0)
-        self.body_layout.setSpacing(6)
-        self.body_layout.addStretch(1)
-
-        self.scroll = QScrollArea()
-        self.scroll.setObjectName("weldTipScroll")
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.scroll.setWidget(self.body)
-        self.body.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(8)
-        layout.addWidget(self.scroll)
-
-        self.setStyleSheet(
-            "#weldThumbTip{background:#ffffff;border:1px solid #dfe5ef;border-radius:10px;}"
-            "QScrollArea{background:transparent;border:0;}"
-            "QScrollBar:vertical{width:6px;background:transparent;margin:0;}"
-            "QScrollBar::handle:vertical{background:#d8dee9;border-radius:3px;"
-            "min-height:24px;}"
-            "QScrollBar::handle:vertical:hover{background:#c3ccdb;}"
-            "QScrollBar::add-line,QScrollBar::sub-line{height:0;}"
-            "QScrollBar::add-page,QScrollBar::sub-page{background:transparent;}"
-        )
-
-    # ---------------- 内容 ----------------
-    def clear_rows(self) -> None:
-        for index in reversed(range(self.body_layout.count())):
-            item = self.body_layout.itemAt(index)
-            widget = item.widget()
-            if widget is not None:
-                self.body_layout.takeAt(index)
-                widget.hide()
-                widget.deleteLater()
-        self.blocks = []
-
-    def show_first(self, specs: list[_BlockSpec], pos: QPoint) -> None:
-        """先把第一块的标题贴出来（浮层立刻可见），字段表下一拍补。"""
-        self._pos = pos
-        self.clear_rows()
-        if specs:
-            self._add_block(specs[0], with_rows=False)
-        else:
-            note = QLabel("没有匹配到本机库位，也没有候选。")
-            note.setWordWrap(True)
-            note.setFixedWidth(TIP_WIDTH - 24)
-            note.setStyleSheet("color:#8b95a7;background:transparent;")
-            self.body_layout.insertWidget(self.body_layout.count() - 1, note)
-        self.scroll.verticalScrollBar().setValue(0)
-        self.relayout()
-        self.raise_()
-        self.show()
-
-    def show_rest(self, specs: list[_BlockSpec]) -> None:
-        for spec in specs:
-            self._add_block(spec)
-        self.relayout()
-
-    def update_active(self, token: str, key: tuple[int, int, int]) -> None:
-        for block in self.blocks:
-            if not block.matched or block.spec.token != token:
-                continue
-            block_key = (block.slot.box_id, block.slot.row, block.slot.col)
-            block.set_active(block_key == key)
-
-    def _add_block(self, spec: _BlockSpec, with_rows: bool = True) -> None:
-        block = _CompareBlock(spec, with_rows=with_rows)
-        self.blocks.append(block)
-        self.body_layout.insertWidget(self.body_layout.count() - 1, block.widget)
-
-    def relayout(self) -> None:
-        width = TIP_WIDTH
-        self.scroll.setFixedWidth(width - 24)
-        self.body_layout.activate()
-        self.body.adjustSize()
-        content = self.body.sizeHint().height()
-        panel = self.panel
-        screen = QGuiApplication.screenAt(self._pos) or QGuiApplication.primaryScreen()
-        screen_h = screen.availableGeometry().height() if screen else 900
-        max_h = max(120, min(panel.height() - 12, int(screen_h * 0.6)))
-        scroll_h = max(40, min(content, max_h - 22))
-        self.scroll.setFixedHeight(scroll_h)
-        self.resize(width, min(max_h, 10 + scroll_h + 12))
-        self._place()
-
-    def _place(self) -> None:
-        """在面板内部找位置：优先右下，放不下就翻到左边 / 上边，不越出面板。"""
-        panel = self.panel
-        point = panel.mapFromGlobal(self._pos)
-        width, height = self.width(), self.height()
-        x = point.x() + 16
-        if x + width > panel.width() - 6:
-            x = point.x() - width - 16
-        x = max(6, min(x, max(6, panel.width() - width - 6)))
-        y = point.y() + 14
-        if y + height > panel.height() - 6:
-            y = point.y() - height - 14
-        y = max(6, min(y, max(6, panel.height() - height - 6)))
-        self.move(x, y)
-
-    def move_at(self, pos: QPoint) -> None:
-        self._pos = pos
-        self._place()
-
-    def leaveEvent(self, event) -> None:
-        self.panel._maybe_hide_tip(from_tip=True)
-        super().leaveEvent(event)
 
 
 class _Segmented(QFrame):
@@ -1411,6 +900,8 @@ class _SlotTable(QTableWidget):
     """卡片/二级展开共用的 6 列库位表：需求 + 每个匹配库位一行。"""
 
     slotChosen = Signal(int, int, int)
+    candidateClicked = Signal(object, str)
+    pendingClicked = Signal(object)
     locateRequested = Signal(int, int, int)
     slotHovered = Signal(object, QPoint)
     hoverLeft = Signal()
@@ -1421,6 +912,10 @@ class _SlotTable(QTableWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(0, 6, parent)
         self._slots: list[StockSlot] = []
+        self._candidates: list[tuple[StockSlot, str]] = []
+        self._pending: list[dict] = []
+        self._row_kinds: list[tuple[str, int]] = []
+        self._slot_labels: dict[int, QLabel] = {}
         self._active = None
         self._row = None
         self.setObjectName("weldSlotTable")
@@ -1432,49 +927,129 @@ class _SlotTable(QTableWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # 卡片可能被挤窄：宁可出现横向滚动条，也不能把后面的列挤出视图。
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setItemDelegate(_ActiveBarDelegate(self))
         header = self.horizontalHeader()
         header.setHighlightSections(False)
-        header.setSectionsClickable(False)
-        header.setMinimumSectionSize(40)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for col, width in ((1, 72), (2, 56), (3, 56), (4, 52), (5, 56)):
-            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
-            self.setColumnWidth(col, width)
+        header.setSectionsClickable(True)
+        header.setMinimumSectionSize(60)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self._settings = QSettings("stockloc", "weld")
+        self._loading_cols = False
+        self._default_cols = [200, 160, 70, 110, 70, 60]
+        self._apply_slot_cols()
+        header.sectionResized.connect(self._on_slot_section_resized)
+        header.sectionHandleDoubleClicked.connect(self._autosize_slot_column)
         self.cellClicked.connect(self._clicked)
         self.cellDoubleClicked.connect(self._double_clicked)
 
     def _row_height(self) -> int:
         return max(24, self.fontMetrics().height() + 8)
 
+    def _apply_slot_cols(self) -> None:
+        raw = self._settings.value("cols/inline", None)
+        widths = list(self._default_cols)
+        if isinstance(raw, str):
+            try:
+                raw = [int(part) for part in raw.replace(";", ",").split(",") if part.strip()]
+            except (TypeError, ValueError):
+                raw = None
+        if isinstance(raw, (list, tuple)) and len(raw) == 6:
+            try:
+                widths = [int(value) for value in raw]
+            except (TypeError, ValueError):
+                widths = list(self._default_cols)
+        self._loading_cols = True
+        try:
+            for col, width in enumerate(widths):
+                self.setColumnWidth(col, max(60, int(width)))
+        finally:
+            self._loading_cols = False
+
+    def _on_slot_section_resized(self, index: int, _old: int, new: int) -> None:
+        if self._loading_cols or not (0 <= index < 6):
+            return
+        if new < 60:
+            self._loading_cols = True
+            try:
+                self.setColumnWidth(index, 60)
+            finally:
+                self._loading_cols = False
+        widths = [self.columnWidth(col) for col in range(6)]
+        self._settings.setValue("cols/inline", widths)
+
+    def _autosize_slot_column(self, index: int) -> None:
+        if not (0 <= index < 6):
+            return
+        self.resizeColumnToContents(index)
+        if self.columnWidth(index) < 60:
+            self._loading_cols = True
+            try:
+                self.setColumnWidth(index, 60)
+            finally:
+                self._loading_cols = False
+        widths = [self.columnWidth(col) for col in range(6)]
+        self._settings.setValue("cols/inline", widths)
+
     def set_group(
         self,
         row: WeldRow,
         slots: list[StockSlot],
         active_key: tuple[int, int, int] | None,
+        candidates: list[tuple[StockSlot, str]] | None = None,
+        pending: list[dict] | None = None,
     ) -> None:
         self._row = row
         self._slots = list(slots)
+        self._candidates = list(candidates or [])
+        self._pending = list(pending or [])
+        self._row_kinds = []
+        self._slot_labels = {}
         self._active = active_key
-        self.clearContents()
-        self.setRowCount(1 + len(self._slots))
+        self.setRowCount(0)
+        self.setRowCount(
+            1 + len(self._slots) + len(self._candidates) + len(self._pending)
+        )
         value_name = value_column(row)
         self.setHorizontalHeaderLabels(
             ("库位", value_name, "耐压", "封装", "精度", "库存")
         )
+        active_slot = next(
+            (
+                slot
+                for slot in self._slots
+                if active_key == (slot.box_id, slot.row, slot.col)
+            ),
+            self._slots[0] if self._slots else None,
+        )
+        need_voltage = voltage_text(row.value, row.model)
+        if not need_voltage and active_slot is not None:
+            need_voltage = active_slot.voltage or voltage_text(
+                active_slot.pn, active_slot.name
+            )
+        need_tolerance = tolerance_text(row.value, row.model)
+        if not need_tolerance and active_slot is not None:
+            need_tolerance = tolerance_text(
+                active_slot.pn, active_slot.name, active_slot.note
+            )
+        need_spec = row.footprint.strip()
+        if not need_spec and active_slot is not None:
+            need_spec = active_slot.spec
         demand = [
             "需求",
             _cell_text(row.value or row.model),
-            _cell_text(voltage_text(row.value, row.model)),
-            _cell_text(row.footprint),
-            _cell_text(tolerance_text(row.value, row.model)),
+            _cell_text(need_voltage),
+            _cell_text(need_spec),
+            _cell_text(need_tolerance),
             f"{row.usage} 颗",
         ]
         self._set_line(0, demand, demand=True)
+
         for index, slot in enumerate(self._slots, start=1):
             values = [
-                f"{slot.box} {slot.label}",
+                f"{slot.box} · {slot.label}",
                 _cell_text(slot.pn or slot.name),
                 _cell_text(slot.voltage or voltage_text(slot.pn, slot.name)),
                 _cell_text(slot.spec),
@@ -1483,22 +1058,119 @@ class _SlotTable(QTableWidget):
             ]
             active = active_key == (slot.box_id, slot.row, slot.col)
             self._set_line(index, values, active=active, demand_values=demand)
+            self._row_kinds.append(("slot", index - 1))
+
+        for offset, (slot, why) in enumerate(self._candidates):
+            index = 1 + len(self._slots) + offset
+            values = [
+                f"{slot.box} · {slot.label}",
+                _cell_text(slot.pn or slot.name),
+                _cell_text(slot.voltage or voltage_text(slot.pn, slot.name)),
+                _cell_text(slot.spec),
+                _cell_text(tolerance_text(slot.pn, slot.name, slot.note)),
+                "—" if slot.qty is None else fmt_qty(slot.qty),
+            ]
+            self._set_line(
+                index,
+                values,
+                demand_values=demand,
+                candidate=True,
+            )
+            self._row_kinds.append(("candidate", offset))
+            self._set_candidate_cell(index, slot, why)
+
+        for offset, part in enumerate(self._pending):
+            index = 1 + len(self._slots) + len(self._candidates) + offset
+            values = [
+                str(part.get("pn") or ""),
+                _cell_text(part.get("value") or part.get("pn") or ""),
+                _cell_text(part.get("voltage") or ""),
+                _cell_text(part.get("spec") or ""),
+                _cell_text(part.get("tolerance") or ""),
+                "—" if part.get("qty") is None else fmt_qty(part.get("qty")),
+            ]
+            self._set_line(index, values, demand_values=demand, pending=True)
+            self._row_kinds.append(("pending", offset))
+            self._set_pending_cell(index, part)
+
+        # 默认把当前活动匹配库位设成选中行，确认按钮才有明确目标。
+        active_row = -1
+        if self._slots:
+            active_slot = next(
+                (
+                    slot
+                    for slot in self._slots
+                    if active_key == (slot.box_id, slot.row, slot.col)
+                ),
+                self._slots[0],
+            )
+            active_row = 1 + self._slots.index(active_slot)
+        elif self._pending:
+            active_row = 1 + len(self._slots) + len(self._candidates)
+        if active_row >= 0:
+            self.setCurrentCell(active_row, 0)
+        else:
+            self.selectionModel().clearCurrentIndex()
+
         row_h = self._row_height()
         for index in range(self.rowCount()):
             self.setRowHeight(index, row_h)
-        self.horizontalHeader().setFixedHeight(max(24, self.fontMetrics().height() + 6))
+        self.horizontalHeader().setFixedHeight(
+            max(24, self.fontMetrics().height() + 6)
+        )
+        hbar = self.horizontalScrollBar().sizeHint().height()
         height = (
             self.horizontalHeader().height()
             + row_h * self.rowCount()
             + 2 * self.frameWidth()
             + 2
+            + hbar
         )
-        self.setFixedHeight(min(height, row_h * 9 + 30))
+        self.setFixedHeight(min(height, row_h * 9 + 30 + hbar))
         self.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
             if self.rowCount() > 9
             else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
+
+    def _set_candidate_cell(self, row: int, slot: StockSlot, why: str) -> None:
+        cell = QWidget(self)
+        cell.setObjectName("weldCandidateCell")
+        line = QHBoxLayout(cell)
+        line.setContentsMargins(4, 0, 2, 0)
+        line.setSpacing(5)
+        label = QLabel(f"{slot.box} · {slot.label}", cell)
+        label.setObjectName("weldSlotText")
+        line.addWidget(label, 0)
+        tag = QLabel("候选", cell)
+        tag.setObjectName("weldCandidateTag")
+        line.addWidget(tag, 0)
+        if why:
+            reason = QLabel(why, cell)
+            reason.setObjectName("weldCandidateWhy")
+            reason.setWordWrap(False)
+            line.addWidget(reason, 1)
+        else:
+            line.addStretch(1)
+        self.setCellWidget(row, 0, cell)
+        self._slot_labels[row] = label
+
+    def _set_pending_cell(self, row: int, part: dict) -> None:
+        cell = QWidget(self)
+        cell.setObjectName("weldPendingCell")
+        line = QHBoxLayout(cell)
+        line.setContentsMargins(4, 0, 2, 0)
+        line.setSpacing(5)
+        group = str(part.get("batch") or "").strip()
+        tag_text = f"待入库 · {group}" if group else "待入库"
+        tag = QLabel(tag_text, cell)
+        tag.setObjectName("weldPendingTag")
+        tag.setToolTip(
+            f"{tag_text}\n{part.get('pn') or ''}"
+        )
+        line.addWidget(tag, 0)
+        line.addStretch(1)
+        self.setCellWidget(row, 0, cell)
 
     def _set_line(
         self,
@@ -1507,6 +1179,8 @@ class _SlotTable(QTableWidget):
         *,
         demand: bool = False,
         active: bool = False,
+        candidate: bool = False,
+        pending: bool = False,
         demand_values: list[str] | None = None,
     ) -> None:
         header = self.horizontalHeaderItem(1)
@@ -1517,6 +1191,8 @@ class _SlotTable(QTableWidget):
             item.setTextAlignment(
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             )
+            if col:
+                item.setToolTip(text)
             if demand:
                 item.setBackground(QColor("#f6f7f9"))
                 item.setForeground(QColor("#7a8497"))
@@ -1525,46 +1201,128 @@ class _SlotTable(QTableWidget):
                 item.setFont(font)
             elif active:
                 item.setBackground(QColor("#eef4ff"))
+            elif candidate:
+                item.setBackground(QColor("#fafbfc"))
+            elif pending:
+                item.setBackground(QColor("#f5faff"))
             if active and col == 0:
                 item.setData(Qt.ItemDataRole.UserRole, "active")
                 item.setForeground(QColor("#2f6fed"))
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)
+            if candidate and col == 0:
+                item.setData(Qt.ItemDataRole.UserRole, "candidate")
+                item.setForeground(QColor("#7a8497"))
             if (
                 not demand
                 and demand_values is not None
                 and col in (1, 2, 3, 4)
             ):
-                if not _same_spec(name if col == 1 else self.HEADERS[col], demand_values[col], text):
+                if not _same_spec(
+                    name if col == 1 else self.HEADERS[col],
+                    demand_values[col],
+                    text,
+                ):
                     item.setForeground(QColor("#d97706"))
                     font = item.font()
                     font.setBold(True)
                     item.setFont(font)
             self.setItem(index, col, item)
 
-    def _slot_at_row(self, row: int) -> StockSlot | None:
-        if row <= 0 or row - 1 >= len(self._slots):
+    def _row_kind(self, row: int) -> tuple[str, int] | None:
+        if row <= 0 or row - 1 >= len(self._row_kinds):
             return None
-        return self._slots[row - 1]
+        return self._row_kinds[row - 1]
+
+    def _slot_for_row(self, row: int) -> StockSlot | None:
+        info = self._row_kind(row)
+        if info is None:
+            return None
+        kind, index = info
+        if kind == "slot" and index < len(self._slots):
+            return self._slots[index]
+        if kind == "candidate" and index < len(self._candidates):
+            return self._candidates[index][0]
+        return None
+
+    def selected_kind(self) -> str:
+        info = self._row_kind(self.currentRow())
+        return info[0] if info is not None else ""
+
+    def selected_slot(self) -> StockSlot | None:
+        info = self._row_kind(self.currentRow())
+        if info is None or info[0] != "slot" or info[1] >= len(self._slots):
+            return None
+        return self._slots[info[1]]
+
+    def selected_pending(self) -> dict | None:
+        info = self._row_kind(self.currentRow())
+        if info is None or info[0] != "pending" or info[1] >= len(self._pending):
+            return None
+        return self._pending[info[1]]
 
     def _clicked(self, row: int, _col: int) -> None:
-        slot = self._slot_at_row(row)
-        if slot is not None:
+        info = self._row_kind(row)
+        if info is None:
+            return
+        self.setCurrentCell(row, 0)
+        kind, index = info
+        if kind == "slot" and index < len(self._slots):
+            slot = self._slots[index]
             self.slotChosen.emit(slot.box_id, slot.row, slot.col)
+        elif kind == "candidate" and index < len(self._candidates):
+            slot, why = self._candidates[index]
+            self.candidateClicked.emit(slot, why)
+        elif kind == "pending" and index < len(self._pending):
+            self.pendingClicked.emit(self._pending[index])
 
     def _double_clicked(self, row: int, _col: int) -> None:
-        slot = self._slot_at_row(row)
+        slot = self._slot_for_row(row)
         if slot is not None:
             self.locateRequested.emit(slot.box_id, slot.row, slot.col)
 
+    def slot_text_rect(self, index) -> QRect:
+        """库位格里的实际文字矩形（不是整格、不是整行）。"""
+        if not index.isValid() or index.column() != 0:
+            return QRect()
+        label = self._slot_labels.get(index.row())
+        if label is not None:
+            pos = label.mapTo(self.viewport(), QPoint(0, 0))
+            text = label.text() or ""
+            width = min(
+                label.width(),
+                label.fontMetrics().horizontalAdvance(text),
+            )
+            return QRect(pos, QSize(width, label.height()))
+        item = self.item(index.row(), index.column())
+        rect = self.visualRect(index)
+        if item is None or rect.isEmpty():
+            return QRect()
+        text = item.text() or ""
+        width = min(
+            max(0, rect.width() - 8),
+            self.fontMetrics().horizontalAdvance(text),
+        )
+        height = min(max(1, rect.height() - 4), self.fontMetrics().height())
+        y = rect.top() + (rect.height() - height) // 2
+        return QRect(rect.left() + 4, y, width, height)
+
     def mouseMoveEvent(self, event) -> None:
         index = self.indexAt(event.position().toPoint())
-        slot = self._slot_at_row(index.row()) if index.isValid() else None
+        slot = (
+            self._slot_for_row(index.row())
+            if index.isValid() and index.column() == 0
+            else None
+        )
         if slot is not None:
-            self.slotHovered.emit(slot, event.globalPosition().toPoint())
-        else:
-            self.hoverLeft.emit()
+            text_rect = self.slot_text_rect(index)
+            hit = text_rect.adjusted(-2, -2, 2, 2)
+            if not hit.isNull() and hit.contains(event.position().toPoint()):
+                self.slotHovered.emit(slot, event.globalPosition().toPoint())
+                super().mouseMoveEvent(event)
+                return
+        self.hoverLeft.emit()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:
@@ -1572,12 +1330,32 @@ class _SlotTable(QTableWidget):
         super().leaveEvent(event)
 
 
+class _CardTitle(QLabel):
+    """推荐卡标题：点一下弹最近 10 组。"""
+
+    clicked = Signal()
+
+    def __init__(self, text: str = "", parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("点一下看最近 10 组")
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
 class _RecommendCard(QFrame):
     """推荐模式：一组一张卡。"""
 
     complete = Signal(str)
     skip = Signal(str)
+    prevRequested = Signal()
+    nextRequested = Signal()
+    titleClicked = Signal()
     slotChosen = Signal(str, int, int, int)
+    candidatePicked = Signal(str, int, int, int)
     locateRequested = Signal(int, int, int)
     slotHovered = Signal(object, QPoint)
     hoverLeft = Signal()
@@ -1597,8 +1375,9 @@ class _RecommendCard(QFrame):
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(8)
-        self.value = QLabel("—")
+        self.value = _CardTitle("—")
         self.value.setObjectName("weldCardTitle")
+        self.value.clicked.connect(self.titleClicked)
         self.count = QLabel("")
         self.count.setObjectName("weldCardCount")
         self.count.setAlignment(
@@ -1627,6 +1406,11 @@ class _RecommendCard(QFrame):
         self.table.slotChosen.connect(
             lambda box, row, col: self.slotChosen.emit(self._token, box, row, col)
         )
+        self.table.candidateClicked.connect(
+            lambda slot, _why: self.candidatePicked.emit(
+                self._token, slot.box_id, slot.row, slot.col
+            )
+        )
         self.table.locateRequested.connect(self.locateRequested)
         self.table.slotHovered.connect(self.slotHovered)
         self.table.hoverLeft.connect(self.hoverLeft)
@@ -1635,6 +1419,25 @@ class _RecommendCard(QFrame):
         self.hint.setObjectName("weldCardHint")
         self.hint.setWordWrap(True)
         self.hint.hide()
+
+        nav = QHBoxLayout()
+        nav.setContentsMargins(0, 2, 0, 0)
+        nav.setSpacing(8)
+        self.prev_btn = QPushButton("‹ 上一组")
+        self.prev_btn.setObjectName("weldCardNav")
+        self.prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.prev_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.prev_btn.setToolTip("按推荐顺序看上一组未焊组")
+        self.prev_btn.clicked.connect(self.prevRequested)
+        self.next_btn = QPushButton("下一组 ›")
+        self.next_btn.setObjectName("weldCardNav")
+        self.next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.next_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.next_btn.setToolTip("按推荐顺序看下一组未焊组")
+        self.next_btn.clicked.connect(self.nextRequested)
+        nav.addWidget(self.prev_btn)
+        nav.addStretch(1)
+        nav.addWidget(self.next_btn)
 
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 4, 0, 0)
@@ -1662,6 +1465,7 @@ class _RecommendCard(QFrame):
         layout.addWidget(self.hint)
         layout.addSpacing(2)
         layout.addWidget(self.table)
+        layout.addLayout(nav)
         layout.addLayout(buttons)
         layout.addStretch(1)
 
@@ -1681,6 +1485,10 @@ class _RecommendCard(QFrame):
             self.refs_more.setVisible(more)
             self.refs_more.setText("展开全部")
 
+    def set_nav(self, has_prev: bool, has_next: bool) -> None:
+        self.prev_btn.setEnabled(has_prev)
+        self.next_btn.setEnabled(has_next)
+
     def set_group(self, row: WeldRow, token: str, active_key) -> None:
         self._row = row
         self._token = token
@@ -1689,13 +1497,18 @@ class _RecommendCard(QFrame):
         self.count.setText(f"{row.usage} 颗")
         self.spec.setText(spec_line(row) or "—")
         self._render_refs()
-        self.table.set_group(row, row.slots, active_key)
+        self.table.set_group(
+            row,
+            row.slots,
+            active_key,
+            [(slot, why) for slot, _score, why in row.suggestions],
+        )
         self.hint.setVisible(not row.slots)
         if not row.slots:
             if row.suggestions:
                 self.hint.setText(
                     f"没有匹配库位，下面有 {len(row.suggestions)} 个候选；"
-                    "去「搜索」里确认一个再扣。"
+                    "点候选行确认后就能扣。"
                 )
             else:
                 self.hint.setText("没有匹配库位，也没有候选；只能跳过这一组。")
@@ -1804,7 +1617,27 @@ class _SlotMapTip(QFrame):
         self._box = None
         self._cells: dict = {}
         self._title = ""
+        self.show_count = 0
+        self.hide_count = 0
         self.hide()
+
+    def show(self) -> None:
+        was = self.isVisibleTo(self.parentWidget())
+        super().show()
+        if not was:
+            self.show_count += 1
+
+    def hide(self) -> None:
+        was = self.isVisibleTo(self.parentWidget())
+        super().hide()
+        if was:
+            self.hide_count += 1
+
+    def enterEvent(self, event) -> None:
+        panel = self.parentWidget()
+        if hasattr(panel, "_cancel_hide_hover"):
+            panel._cancel_hide_hover()
+        super().enterEvent(event)
 
     def set_slot(self, slot: StockSlot, box, cells: dict) -> None:
         self._slot = slot
@@ -1868,20 +1701,34 @@ class _SlotMapTip(QFrame):
         painter.drawRect(target.adjusted(-0.5, -0.5, 0.5, 0.5))
         painter.end()
 
-    def place(self, panel: QWidget, global_pos: QPoint) -> None:
-        local = panel.mapFromGlobal(global_pos)
-        x = local.x() - 20
-        y = local.y() - 12
-        if x < 6:
-            x = local.x() + 12
-        if y < 6:
-            y = local.y() + 12
-        x = max(6, min(x, max(6, panel.width() - self.width() - 6)))
-        y = max(6, min(y, max(6, panel.height() - self.height() - 6)))
+    def place(
+        self, panel: QWidget, target_global: QRect, fallback: QPoint
+    ) -> None:
+        """贴着库位文字的右侧或左侧放；放不下再夹紧到面板内。"""
+        width, height = self.width(), self.height()
+        if target_global.isNull():
+            local = panel.mapFromGlobal(fallback)
+            target = QRect(local, QSize(1, 1))
+        else:
+            target = QRect(
+                panel.mapFromGlobal(target_global.topLeft()), target_global.size()
+            )
+        x = target.right() + 1
+        if x + width > panel.width() - 6:
+            x = target.left() - width
+        y = target.top()
+        if y + height > panel.height() - 6:
+            y = panel.height() - height - 6
+        x = max(6, min(x, max(6, panel.width() - width - 6)))
+        y = max(6, min(y, max(6, panel.height() - height - 6)))
         self.move(x, y)
 
     def leaveEvent(self, event) -> None:
-        self.hide()
+        panel = self.parentWidget()
+        if hasattr(panel, "_schedule_hide_hover"):
+            panel._schedule_hide_hover()
+        else:
+            self.hide()
         super().leaveEvent(event)
 
 
@@ -1894,52 +1741,32 @@ class WeldPanel(QWidget):
     candidatePicked = Signal(str, int, int, int)
     activePicked = Signal(str, int, int, int)
     locateRequested = Signal(int, int, int)
-    jlcWarmed = Signal()  # 后台预热/刷新完成（工作线程 emit，UI 线程收）
+    clearFocusRequested = Signal()
+    inlineConfirm = Signal(str, str, object)
 
-    SEL_BG = "#e8f0ff"
-    HOVER_BG = "#f5f8fd"
-    ALT_BG = "#fbfcfe"
 
-    def __init__(
-        self,
-        store: Store,
-        parent: QWidget | None = None,
-        lookup: JlcLookup | None = None,
-    ):
+    def __init__(self, store: Store, parent: QWidget | None = None):
         super().__init__(parent)
         self.setMinimumWidth(PANEL_WIDTH_MIN)
         self.store = store
-        self.jlc = lookup or JlcLookup(self.store.base_dir / "jlc_cache.json")
-        self._jlc_pending = 0
-        self._jlc_attempted: set[str] = set()
-        self.jlcWarmed.connect(self._on_jlc_warmed)
         self.setObjectName("weldPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._items: list[tuple[WeldRow, str]] = []
         self._solder_state: dict = {}
         self._welded: set[str] = set()
         self._active_slots: dict[str, tuple[int, int, int]] = {}
+        self._pending_by_token: dict[str, list[dict]] = {}
         self._explicit_slots: set[str] = set()
         self._shown: list[tuple[WeldRow, str]] = []
         self._row_sigs: dict[int, tuple] = {}
-        self._row_cells: dict[int, list[QWidget]] = {}
-        self._cell_lines: dict[int, list[tuple[QWidget, StockSlot | None]]] = {}
-        self._hover: dict[QWidget, tuple[WeldRow, str, StockSlot | None]] = {}
-        self._hover_row = -1
-        self._hover_col = NAME_COL
-        self._hover_hit = QRect()
         self._syncing = False
         self._flash_row = -1
         self._flash_token = 0
-        self._tip_slot: StockSlot | None = None
-        self._tip_full = True
-        self._tip_cache: dict[tuple, QPixmap] = {}
-        self._thumb_renders = 0
+        self._flash_alpha = 0.0
+        self._flash_anim: QVariantAnimation | None = None
+        self._scroll_anim: QPropertyAnimation | None = None
         self._builds = 0
-        self._tip_pending_rows = None
-        self._tip_reuse = None
         self._mode = "recommend"
-        self._hover_shown = -1
         self._expanded_token = ""
         self._expanded_shown = -1
         self._inline: QWidget | None = None
@@ -1947,8 +1774,11 @@ class WeldPanel(QWidget):
         self._click_token = ""
         self._skipped: set[str] = set()
         self._recommend_token = ""
+        self._recommend_last = ""
+        self._recent_tokens: list[str] = []
         self._board_title = "焊接面板"
         self._settings = QSettings("stockloc", "weld")
+        self._loading_cols = False
         try:
             self._scale = float(self._settings.value("ui_scale", 1.0))
         except (TypeError, ValueError):
@@ -1958,11 +1788,11 @@ class WeldPanel(QWidget):
         self._slotmap = _SlotMapTip(self)
         self._slotmap_slot: StockSlot | None = None
         self._last_global = QPoint()
-        self._tip = _ThumbTip(self)
-        self._tip_timer = QTimer(self)
-        self._tip_timer.setSingleShot(True)
-        self._tip_timer.setInterval(0)
-        self._tip_timer.timeout.connect(self._tip_step)
+        self._slotmap_target_rect = QRect()
+        self._hover_hide_timer = QTimer(self)
+        self._hover_hide_timer.setSingleShot(True)
+        self._hover_hide_timer.setInterval(150)
+        self._hover_hide_timer.timeout.connect(self._hide_hover_now)
 
         self.title = QLabel("焊接面板")
         self.title.setObjectName("section")
@@ -2012,14 +1842,14 @@ class WeldPanel(QWidget):
         self.scale.setToolTip("界面缩放（只影响焊接页，跟随系统 DPI）")
         self.scale.currentIndexChanged.connect(self._scale_changed)
 
-        self.table = _WeldTable(0, 6)
+        self.table = _WeldTable(0, 5)
         self.table.setObjectName("weldTable")
         self.table.setFrameShape(QFrame.Shape.NoFrame)
         self.table.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self.table.setHorizontalHeaderLabels(
-            ["位号", "参数 · 型号", "封装", "用量", "库位", "状态"]
+            ["位号", "参数 · 型号", "封装", "用量", "状态"]
         )
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
@@ -2036,20 +1866,12 @@ class WeldPanel(QWidget):
         self.table.setItemDelegate(_WeldDelegate(self))
         header = self.table.horizontalHeader()
         header.setHighlightSections(False)
-        header.setSectionsClickable(False)
+        header.setSectionsClickable(True)
         header.setFixedHeight(30)
-        header.setMinimumSectionSize(40)
-        header.setSectionResizeMode(REF_COL, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(REF_COL, 118)
-        header.setSectionResizeMode(NAME_COL, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(FOOT_COL, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(FOOT_COL, 76)
-        header.setSectionResizeMode(QTY_COL, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(QTY_COL, 54)
-        header.setSectionResizeMode(SLOT_COL, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(SLOT_COL, 240)
-        header.setSectionResizeMode(STATUS_COL, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(STATUS_COL, 80)
+        header.setMinimumSectionSize(50)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.sectionResized.connect(self._on_main_section_resized)
+        header.sectionHandleDoubleClicked.connect(self._autosize_main_column)
         self.table.cellClicked.connect(self._cell_clicked)
         self.table.verticalScrollBar().valueChanged.connect(self._on_scrolled)
         self.table.itemSelectionChanged.connect(self._repaint_rows)
@@ -2059,8 +1881,8 @@ class WeldPanel(QWidget):
 
         self._empty_text = (
             "还没有读到 BOM。\n"
-            "打开立创焊接 HTML（或「立创在线」）后，每一行的库位会列在这里；"
-            "鼠标停在行上可以看到盒子缩略图和全部候选对比。"
+            "打开立创焊接 HTML（或「立创在线」）后，第二次点击行会展开需求与库位；"
+            "在展开表的库位文字上悬停可以看这个盒子的库位图。"
         )
         self.empty = QLabel(self._empty_text)
         self.empty.setObjectName("weldEmpty")
@@ -2070,10 +1892,14 @@ class WeldPanel(QWidget):
         self.recommend = _RecommendCard(self)
         self.recommend.complete.connect(self._complete_group)
         self.recommend.skip.connect(self._skip_group)
-        self.recommend.slotChosen.connect(self._queue_active)
+        self.recommend.prevRequested.connect(lambda: self._nav_recommend(-1))
+        self.recommend.nextRequested.connect(lambda: self._nav_recommend(1))
+        self.recommend.titleClicked.connect(self._show_recent_menu)
+        self.recommend.slotChosen.connect(self._choose_slot)
+        self.recommend.candidatePicked.connect(self.candidatePicked)
         self.recommend.locateRequested.connect(self.locateRequested)
-        self.recommend.slotHovered.connect(self._show_slotmap)
-        self.recommend.hoverLeft.connect(self._slotmap.hide)
+        self.recommend.table.slotHovered.connect(self._show_slotmap)
+        self.recommend.table.hoverLeft.connect(self._maybe_hide_slotmap)
         recommend_scroll = QScrollArea()
         recommend_scroll.setObjectName("weldRecommendScroll")
         recommend_scroll.setWidgetResizable(True)
@@ -2095,7 +1921,7 @@ class WeldPanel(QWidget):
 
         footer = QLabel(
             "推荐：Enter 完成当前组，Space 勾选；搜索：单击选中、再点展开，"
-            "↑↓ 选行，Esc 收起。悬停位号/参数看对比表，悬停库位看库位图。"
+            "↑↓ 选行，Esc 收起。详情点第二次展开；悬停展开表的库位文字看库位图。"
         )
         footer.setObjectName("hint")
         footer.setWordWrap(True)
@@ -2203,6 +2029,10 @@ class WeldPanel(QWidget):
             "#weldCardSkip{background:#ffffff;color:#5b6577;border:1px solid #d7dde7;"
             "border-radius:8px;padding:6px 16px;}"
             "#weldCardSkip:hover{background:#f4f6f9;}"
+            "#weldCardNav{background:transparent;border:0;color:#2f6fed;"
+            "padding:2px 0;font-weight:600;}"
+            "#weldCardNav:hover{color:#255ec9;}"
+            "#weldCardNav:disabled{color:#b9c3d2;}"
             "#weldSlotTable{background:#ffffff;border:0;outline:0;}"
             "#weldSlotTable::item{border:0;padding:0 6px;}"
             "#weldSlotTable QHeaderView::section{background:#ffffff;border:0;"
@@ -2212,6 +2042,23 @@ class WeldPanel(QWidget):
             "border-radius:3px;min-height:20px;}"
             "#weldSlotTable QScrollBar::add-line,#weldSlotTable QScrollBar::sub-line{"
             "height:0;}"
+            "#weldCandidateCell{background:#fafbfc;}"
+            "#weldSlotText{color:#55607a;background:transparent;}"
+            "#weldCandidateTag{color:#7a8497;background:#eef1f6;border-radius:3px;"
+            "padding:0 4px;}"
+            "#weldCandidateWhy{color:#9aa3b2;background:transparent;}"
+            "#weldInline{background:#ffffff;border-left:2px solid #2f6fed;}"
+            "#weldInlineIcon{background:transparent;border:0;color:#8b95a7;"
+            "font-size:12px;padding:0;}"
+            "#weldInlineIcon:hover{color:#2f6fed;background:#eef4ff;"
+            "border-radius:4px;}"
+            "#weldInlineConfirm{background:#2f6fed;color:#ffffff;border:0;"
+            "border-radius:8px;font-weight:600;}"
+            "#weldInlineConfirm:hover{background:#255ec9;}"
+            "#weldInlineConfirm:disabled{background:#e4e9f2;color:#9aa3b2;}"
+            "#weldPendingCell{background:#f5faff;}"
+            "#weldPendingTag{color:#1d6fd6;background:#e6f2ff;"
+            "border-radius:3px;padding:0 4px;}"
             "#weldWeldedHead{border:0;background:transparent;text-align:left;"
             "color:#8b95a7;padding:5px 2px;}"
             "#weldWeldedHead:hover{color:#3d4657;}"
@@ -2244,16 +2091,68 @@ class WeldPanel(QWidget):
             self._rebuild()
             self._update_recommend()
 
+    def _load_cols(self, key: str, count: int, defaults: list[int]) -> list[int]:
+        raw = self._settings.value(key, None)
+        if isinstance(raw, str):
+            try:
+                raw = [int(part) for part in raw.replace(";", ",").split(",") if part.strip()]
+            except (TypeError, ValueError):
+                raw = None
+        if isinstance(raw, (list, tuple)) and len(raw) == count:
+            try:
+                return [int(value) for value in raw]
+            except (TypeError, ValueError):
+                pass
+        return list(defaults)
+
+    def _save_cols(self, key: str, widths: list[int]) -> None:
+        self._settings.setValue(key, [int(width) for width in widths])
+
     def _apply_columns(self) -> None:
         metrics = self.table.fontMetrics()
-        ref_w = max(92, metrics.horizontalAdvance("R1, R2, R3") + 30)
-        self.table.setColumnWidth(REF_COL, ref_w)
-        self.table.setColumnWidth(FOOT_COL, max(64, metrics.horizontalAdvance("R0603") + 22))
-        self.table.setColumnWidth(QTY_COL, max(46, metrics.horizontalAdvance("999 个") + 18))
-        status_w = 80 if self.width() >= 600 else 30
-        self.table.setColumnWidth(STATUS_COL, status_w)
-        self.table.setColumnWidth(SLOT_COL, self._slot_col_width([]))
+        defaults = [
+            max(MAIN_COL_MIN[REF_COL], metrics.horizontalAdvance("R1, R2, R3") + 30),
+            220,
+            max(MAIN_COL_MIN[FOOT_COL], metrics.horizontalAdvance("SOT-89-3") + 24),
+            max(MAIN_COL_MIN[QTY_COL], metrics.horizontalAdvance("999 个") + 18),
+            80 if self.width() >= 600 else MAIN_COL_MIN[STATUS_COL],
+        ]
+        widths = self._load_cols("cols/main", 5, defaults)
+        self._loading_cols = True
+        try:
+            for col, width in enumerate(widths):
+                self.table.setColumnWidth(col, max(MAIN_COL_MIN[col], int(width)))
+        finally:
+            self._loading_cols = False
         self._status_icon_only = self.width() < 600
+
+    def _on_main_section_resized(self, index: int, _old: int, new: int) -> None:
+        if self._loading_cols or not (0 <= index < 5):
+            return
+        minimum = MAIN_COL_MIN[index]
+        if new < minimum:
+            self._loading_cols = True
+            try:
+                self.table.setColumnWidth(index, minimum)
+            finally:
+                self._loading_cols = False
+        self._save_cols(
+            "cols/main", [self.table.columnWidth(col) for col in range(5)]
+        )
+
+    def _autosize_main_column(self, index: int) -> None:
+        if not (0 <= index < 5):
+            return
+        self.table.resizeColumnToContents(index)
+        if self.table.columnWidth(index) < MAIN_COL_MIN[index]:
+            self._loading_cols = True
+            try:
+                self.table.setColumnWidth(index, MAIN_COL_MIN[index])
+            finally:
+                self._loading_cols = False
+        self._save_cols(
+            "cols/main", [self.table.columnWidth(col) for col in range(5)]
+        )
 
     def _scale_changed(self, _index: int) -> None:
         value = self.scale.currentData()
@@ -2325,28 +2224,152 @@ class WeldPanel(QWidget):
         except RuntimeError:
             pass
 
-    def _next_recommend(self) -> tuple[WeldRow, str] | None:
+    def _recommend_queue(self) -> list[tuple[WeldRow, str]]:
+        """按推荐顺序排列的未焊组（跳过也还在队列里，方便前后翻/最近跳回）。"""
         rows = recommend_sorted([row for row, _token in self._items])
-        by_token = {id(row): token for row, token in self._items}
+        by_id = {id(row): token for row, token in self._items}
+        out: list[tuple[WeldRow, str]] = []
         for row in rows:
-            token = by_token.get(id(row), "")
-            if token and token not in self._welded and token not in self._skipped:
-                return row, token
-        return None
+            token = by_id.get(id(row), "")
+            if token and token not in self._welded:
+                out.append((row, token))
+        return out
 
-    def _update_recommend(self) -> None:
-        nxt = self._next_recommend()
-        if nxt is None:
+    def _full_recommend_order(self) -> list[str]:
+        rows = recommend_sorted([row for row, _token in self._items])
+        by_id = {id(row): token for row, token in self._items}
+        return [by_id[id(row)] for row in rows if id(row) in by_id]
+
+    def _recommend_successor(self, last_token: str, prefer_unskipped: bool = True) -> str:
+        order = self._full_recommend_order()
+        if not order:
+            return ""
+        start = 0
+        if last_token in order:
+            start = order.index(last_token) + 1
+        for offset in range(len(order)):
+            token = order[(start + offset) % len(order)]
+            if token in self._welded:
+                continue
+            if prefer_unskipped and token in self._skipped:
+                continue
+            return token
+        # 全部跳过时也留一组在卡上，别把推荐卡整个藏起来
+        for offset in range(len(order)):
+            token = order[(start + offset) % len(order)]
+            if token not in self._welded:
+                return token
+        return ""
+
+    def _set_recommend(self, token: str, remember: bool = True) -> None:
+        if not token or token in self._welded:
+            return
+        row = next((item for item, _tok in self._items if _tok == token), None)
+        if row is None:
+            return
+        changed = token != self._recommend_token
+        self._recommend_token = token
+        self._recommend_last = token
+        self.recommend.show()
+        self.recommend.set_group(row, token, self._active_slots.get(token))
+        self._update_recommend_nav()
+        if remember:
+            self._remember_recommend(token)
+        if self._mode == "recommend":
+            self._sync_recommend_focus(force=changed)
+
+    def _remember_recommend(self, token: str) -> None:
+        if not token:
+            return
+        if token in self._recent_tokens:
+            self._recent_tokens.remove(token)
+        self._recent_tokens.insert(0, token)
+        del self._recent_tokens[10:]
+
+    def _update_recommend_nav(self) -> None:
+        tokens = [token for _row, token in self._recommend_queue()]
+        if self._recommend_token in tokens:
+            index = tokens.index(self._recommend_token)
+            self.recommend.set_nav(index > 0, index < len(tokens) - 1)
+        else:
+            self.recommend.set_nav(False, False)
+
+    def _update_recommend(
+        self, *, force_next: bool = False, last_token: str = ""
+    ) -> None:
+        queue = self._recommend_queue()
+        if not queue:
             self.recommend.hide()
             self._recommend_token = ""
+            self._recommend_last = ""
             self._recommend_focused = ""
             return
-        row, token = nxt
-        self.recommend.show()
-        self._recommend_token = token
-        self.recommend.set_group(row, token, self._active_slots.get(token))
-        if self._mode == "recommend":
-            self._sync_recommend_focus()
+        tokens = [token for _row, token in queue]
+        if not force_next and self._recommend_token in tokens:
+            token = self._recommend_token
+        else:
+            anchor = last_token or self._recommend_token or self._recommend_last
+            token = self._recommend_successor(anchor, prefer_unskipped=True)
+            if not token:
+                token = tokens[0]
+        self._set_recommend(token)
+
+    def _nav_recommend(self, delta: int) -> None:
+        tokens = [token for _row, token in self._recommend_queue()]
+        if not tokens:
+            return
+        if self._recommend_token in tokens:
+            index = tokens.index(self._recommend_token)
+        else:
+            index = 0 if delta > 0 else len(tokens) - 1
+        target = index + delta
+        if 0 <= target < len(tokens):
+            self._set_recommend(tokens[target])
+        else:
+            self._update_recommend_nav()
+
+    def _jump_recommend(self, token: str) -> None:
+        tokens = [tok for _row, tok in self._recommend_queue()]
+        if token not in tokens:
+            return
+        self._skipped.discard(token)
+        self._set_recommend(token)
+        self._update_stats()
+
+    def _build_recent_menu(self) -> QMenu:
+        menu = QMenu(self)
+        rows = {token: row for row, token in self._recommend_queue()}
+        shown = 0
+        for token in self._recent_tokens:
+            row = rows.get(token)
+            if row is None:
+                continue
+            label = (
+                f"{row.value.strip() or row.model.strip()} · "
+                f"{refs_summary(row, 4)} · {row.usage} 颗"
+            )
+            action = menu.addAction(label)
+            if token == self._recommend_token:
+                action.setCheckable(True)
+                action.setChecked(True)
+            action.triggered.connect(
+                lambda _checked=False, t=token: self._jump_recommend(t)
+            )
+            shown += 1
+            if shown >= 10:
+                break
+        if shown == 0:
+            action = menu.addAction("还没有最近的组")
+            action.setEnabled(False)
+        return menu
+
+    def _show_recent_menu(self) -> None:
+        menu = self._build_recent_menu()
+        menu.exec(
+            self.recommend.value.mapToGlobal(
+                QPoint(0, self.recommend.value.height())
+            )
+        )
 
     def _complete_group(self, token: str) -> None:
         row = next((item for item, _tok in self._items if _tok == token), None)
@@ -2373,7 +2396,7 @@ class WeldPanel(QWidget):
         if not token:
             return
         self._skipped.add(token)
-        self._update_recommend()
+        self._update_recommend(force_next=True, last_token=token)
         self._update_stats()
 
 
@@ -2386,19 +2409,21 @@ class WeldPanel(QWidget):
         active_slots: dict[str, tuple[int, int, int]] | None = None,
         explicit_slots: set[str] | None = None,
         board_title: str = "",
+        pending_by_token: dict[str, list[dict]] | None = None,
     ) -> None:
         self._items = list(items)
         self._solder_state = solder_state
         self._welded = set(welded)
         self._active_slots = dict(active_slots or {})
         self._explicit_slots = set(explicit_slots or set())
+        self._pending_by_token = {
+            token: list(parts)
+            for token, parts in (pending_by_token or {}).items()
+            if parts
+        }
         if board_title:
             self._board_title = board_title
         rows = self._visible()
-        # 列宽变了（最长库位文案变长/变短）：重新铺一遍，标签宽度才跟着改
-        if self._apply_slot_width(rows):
-            self._rebuild()
-            return
         if [token for _row, token in rows] != [token for _row, token in self._shown]:
             self._rebuild()
             return
@@ -2456,6 +2481,14 @@ class WeldPanel(QWidget):
             picked,
             self._active_slots.get(token),
             token in self._explicit_slots,
+            tuple(
+                (
+                    part.get("pn"),
+                    part.get("qty"),
+                    part.get("batch"),
+                )
+                for part in self._pending_by_token.get(token, [])
+            ),
         )
 
     # ---------------- 过滤 ----------------
@@ -2516,21 +2549,16 @@ class WeldPanel(QWidget):
 
     def _rebuild(self, *_args) -> None:
         self._clear_hover()
-        self._tip_reuse = None
         self._stop_inline_anim()
         token_at = self._selected_token()
         bar = self.table.verticalScrollBar()
         scroll = bar.value()
-        self._hover.clear()
         self.table.clearSpans()
         self.table.setRowCount(0)
         self._row_sigs = {}
-        self._row_cells = {}
-        self._cell_lines = {}
         self._inline = None
         rows = self._visible()
         self._shown = rows
-        self._apply_slot_width(rows)
         self._expanded_shown = -1
         if self._expanded_token and self._mode == "search":
             self._expanded_shown = next(
@@ -2559,11 +2587,6 @@ class WeldPanel(QWidget):
         self._builds += 1
 
     def _fill_row(self, index: int, row: WeldRow, token: str) -> None:
-        # 同一行会换掉格子里的控件：旧的悬停登记先清掉，别让悬停表越攒越大
-        self._tip_reuse = None
-        self._hover = {
-            widget: info for widget, info in self._hover.items() if info[1] != token
-        }
         trow = self._table_row(index)
         value = plain(row.value)
         model = plain(row.model)
@@ -2574,180 +2597,27 @@ class WeldPanel(QWidget):
 
         refs_item = QTableWidgetItem(refs)
         refs_item.setData(Qt.ItemDataRole.UserRole, token)
-        refs_item.setToolTip(f"{refs}\n{params} · {row.usage} 个")
+        refs_item.setToolTip(refs)
         self.table.setItem(trow, REF_COL, refs_item)
-        self.table.setItem(trow, NAME_COL, QTableWidgetItem(params))
-        self.table.setItem(
-            trow, FOOT_COL, QTableWidgetItem(row.footprint.strip() or "—")
-        )
-        self.table.setItem(trow, QTY_COL, QTableWidgetItem(f"{row.usage} 个"))
-
-        slot_item = QTableWidgetItem("")
-        slot_item.setData(Qt.ItemDataRole.UserRole, token)
-        self.table.setItem(trow, SLOT_COL, slot_item)
+        name_item = QTableWidgetItem(params)
+        name_item.setToolTip(params)
+        self.table.setItem(trow, NAME_COL, name_item)
+        foot_text = row.footprint.strip() or "—"
+        foot_item = QTableWidgetItem(foot_text)
+        foot_item.setToolTip(foot_text)
+        self.table.setItem(trow, FOOT_COL, foot_item)
+        qty_text = f"{row.usage} 个"
+        qty_item = QTableWidgetItem(qty_text)
+        qty_item.setToolTip(qty_text)
+        self.table.setItem(trow, QTY_COL, qty_item)
 
         status_text = _row_status(row, token, self._welded)
         status = QTableWidgetItem(status_text)
-        status.setToolTip(
-            STATUS_TIPS.get(status_text, f"有 {len(row.suggestions)} 个候选库位，悬停查看对比")
-        )
+        status.setToolTip(status_text)
         self.table.setItem(trow, STATUS_COL, status)
 
-        slot_cell = self._slot_cell(
-            row, token, index, self.table.columnWidth(SLOT_COL)
-        )
-        self.table.setCellWidget(trow, SLOT_COL, slot_cell)
-        self._row_cells[index] = [slot_cell]
-        # 单库位保持基础行高；多库位 / 多候选按行数长高（每行 + 上下 padding）
-        self.table.setRowHeight(
-            trow, max(self._row_height(), slot_cell.sizeHint().height())
-        )
+        self.table.setRowHeight(trow, self._row_height())
         self._row_sigs[index] = self._row_signature(row, token)
-
-    @staticmethod
-    def _slot_line_text(slot: StockSlot) -> str:
-        return f"{slot.box} {slot.label} · {slot.pn}" if slot.pn else f"{slot.box} {slot.label}"
-
-    @staticmethod
-    def _candidate_text(slot: StockSlot) -> str:
-        return f"{slot.pn} · {slot.box} {slot.label}" if slot.pn else f"{slot.box} {slot.label}"
-
-    def _slot_col_width(self, rows: list[tuple[WeldRow, str]]) -> int:
-        metrics = self.fontMetrics()
-        need = 0
-        for row, _token in rows:
-            for slot in row.slots:
-                need = max(need, metrics.horizontalAdvance(self._slot_line_text(slot)))
-            for slot, _score, _why in row.suggestions:
-                need = max(need, metrics.horizontalAdvance(self._candidate_text(slot)))
-        return max(SLOT_COL_MIN, min(SLOT_COL_MAX, need + 46))
-
-    def _apply_slot_width(self, rows: list[tuple[WeldRow, str]]) -> bool:
-        """库位列宽度：按最长的「盒名 格位 · 料号」算，200–340 之间。"""
-        width = self._slot_col_width(rows)
-        if self.table.columnWidth(SLOT_COL) == width:
-            return False
-        self.table.setColumnWidth(SLOT_COL, width)
-        return True
-
-    def _slot_cell(
-        self, row: WeldRow, token: str, index: int, width: int
-    ) -> QWidget:
-        """库位/候选格：有匹配就一个库位一行；没匹配就「已焊」+ 全部候选一行一个。"""
-        box = _RowCell(self, index)
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(8, 4, 6, 4)
-        layout.setSpacing(0)
-        layout.addStretch(1)
-        text_width = max(80, width - 42)
-        line_h = self._line_h()
-        lines: list[tuple[QWidget, StockSlot | None, str]] = []
-
-        if not row.slots:
-            line = QWidget()
-            inner = QHBoxLayout(line)
-            inner.setContentsMargins(0, 0, 0, 0)
-            inner.setSpacing(4)
-            mark = QCheckBox("已焊")
-            mark.setFixedHeight(line_h)
-            mark.setChecked(token in self._welded)
-            mark.setToolTip("这一行没有匹配到库位：只记已焊，不扣库存")
-            mark.toggled.connect(
-                lambda checked, t=token: self._queue_mark(t, bool(checked))
-            )
-            inner.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
-            if not row.suggestions:
-                hint = QLabel("无库位")
-                hint.setObjectName("hint")
-                inner.addWidget(hint, 0, Qt.AlignmentFlag.AlignVCenter)
-            inner.addStretch(1)
-            layout.addWidget(line)
-            self._attach_hover(mark, row, token, None)
-            self._attach_hover(line, row, token, None)
-            for slot, _score, why in row.suggestions:
-                link = _LinkLabel(self._candidate_text(slot))
-                link.setWordWrap(True)
-                link.setFixedWidth(max(80, width - 14))
-                link.setFixedHeight(
-                    max(line_h, link.heightForWidth(max(80, width - 14)))
-                )
-                extra = "\n".join(
-                    text
-                    for text in (
-                        f"{slot.box} {slot.label}",
-                        why,
-                        "点一下＝改用这个库位（不扣库存）",
-                    )
-                    if text
-                )
-                link.setToolTip(extra)
-                link.clicked.connect(
-                    lambda _=False, t=token, s=slot: self._queue_candidate(t, s)
-                )
-                self._attach_hover(link, row, token, slot)
-                layout.addWidget(link)
-                lines.append((link, slot, self._candidate_text(slot)))
-                self._attach_hover(line, row, token, None)
-            layout.addStretch(1)
-            self._attach_hover(box, row, token, None)
-            self._cell_lines[index] = lines
-            return box
-
-        for slot in row.slots:
-            line = QWidget()
-            inner = QHBoxLayout(line)
-            inner.setContentsMargins(0, 0, 0, 0)
-            inner.setSpacing(4)
-            pick = QCheckBox()
-            pick.setFixedHeight(line_h)
-            key = (slot.box_id, slot.row, slot.col)
-            picked = (token, *key) in self._solder_state
-            pick.setChecked(picked)
-            multi = len(row.slots) > 1
-            is_active = key == self._active_slots.get(token)
-            explicit = token in self._explicit_slots
-            if multi:
-                # 只有活动库位的勾选框能扣库存，其余只是切换入口
-                pick.setEnabled(is_active)
-            pick.setToolTip(_slot_caption(row, slot))
-            pick.toggled.connect(
-                lambda checked, t=token, s=slot: self._queue_pick(t, s, bool(checked))
-            )
-            label = _PickLabel(self._slot_line_text(slot))
-            label.setFixedWidth(text_width)
-            label.setFixedHeight(max(line_h, label.heightForWidth(text_width)))
-            if multi:
-                label.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-                if explicit:
-                    color = "#2f6fed" if is_active else "#8b95a7"
-                    weight = "font-weight:600;" if is_active else ""
-                else:
-                    color = "#3d4657"
-                    weight = ""
-                label.setStyleSheet(
-                    f"color:{color};{weight}background:transparent;"
-                )
-                label.setToolTip("单击切换为这一行扣减的库位；双击跳库位图")
-                if is_active:
-                    label.clicked.connect(pick.toggle)
-                else:
-                    label.clicked.connect(
-                        lambda _=False, t=token, s=slot: self._queue_active(t, s)
-                    )
-            else:
-                label.clicked.connect(pick.toggle)
-            inner.addWidget(pick, 0, Qt.AlignmentFlag.AlignTop)
-            inner.addWidget(label, 1)
-            line.setFixedHeight(max(line_h, label.height()))
-            layout.addWidget(line)
-            lines.append((label, slot, self._slot_line_text(slot)))
-            self._attach_hover(pick, row, token, slot)
-            self._attach_hover(label, row, token, slot)
-            self._attach_hover(line, row, token, slot)
-        layout.addStretch(1)
-        self._attach_hover(box, row, token, row.slots[0])
-        self._cell_lines[index] = lines
-        return box
 
     def _stop_inline_anim(self) -> None:
         if self._inline_anim is not None:
@@ -2763,43 +2633,68 @@ class WeldPanel(QWidget):
         widget = QWidget()
         widget.setObjectName("weldInline")
         layout = QVBoxLayout(widget)
-        layout.setContentsMargins(6, 6, 6, 8)
+        layout.setContentsMargins(6, 4, 6, 6)
         layout.setSpacing(4)
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(8)
-        title = QLabel(
-            f"{refs_summary(row, 8)} · {row.value.strip() or row.model.strip()}"
-            f" · {row.usage} 颗"
-        )
-        title.setObjectName("weldInlineTitle")
-        title.setWordWrap(True)
-        close = _LinkLabel("收起 ⌃")
-        close.setObjectName("weldInlineClose")
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        close = QPushButton("⌃")
+        close.setObjectName("weldInlineIcon")
+        close.setFixedSize(18, 16)
+        close.setFlat(True)
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        close.setToolTip("收起")
         close.clicked.connect(lambda: self._collapse_inline(animate=True))
-        head.addWidget(title, 1)
-        head.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        top.addStretch(1)
+        top.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+
         table = _SlotTable(widget)
-        table.set_group(row, row.slots, self._active_slots.get(token))
+        table.set_group(
+            row,
+            row.slots,
+            self._active_slots.get(token),
+            [(slot, why) for slot, _score, why in row.suggestions],
+            self._pending_by_token.get(token, []),
+        )
         table.slotChosen.connect(
             lambda box, r, c, t=token: self._choose_slot(t, box, r, c)
         )
         table.locateRequested.connect(self.locateRequested)
         table.slotHovered.connect(self._show_slotmap)
-        table.hoverLeft.connect(self._slotmap.hide)
-        footer = QLabel("点库位行切换 · 双击跳库位图")
-        footer.setObjectName("hint")
-        layout.addLayout(head)
+        table.hoverLeft.connect(self._maybe_hide_slotmap)
+        table.currentCellChanged.connect(
+            lambda *_args: self._update_inline_confirm(action_token=token)
+        )
+        table.pendingClicked.connect(
+            lambda _part: self._update_inline_confirm(action_token=token)
+        )
+
+        confirm_row = QHBoxLayout()
+        confirm_row.setContentsMargins(0, 0, 0, 0)
+        confirm = QPushButton("确认焊接")
+        confirm.setObjectName("weldInlineConfirm")
+        confirm.setFixedSize(120, 30)
+        confirm.setCursor(Qt.CursorShape.PointingHandCursor)
+        confirm.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        confirm.clicked.connect(
+            lambda: self._confirm_inline(token, table)
+        )
+        confirm_row.addStretch(1)
+        confirm_row.addWidget(confirm, 0, Qt.AlignmentFlag.AlignRight)
+
+        layout.addLayout(top)
         layout.addWidget(table)
-        layout.addWidget(footer)
-        self.table.setSpan(trow, 0, 1, 6)
+        layout.addLayout(confirm_row)
+        self.table.setSpan(trow, 0, 1, 5)
         self.table.setCellWidget(trow, 0, widget)
         target = max(80, widget.sizeHint().height())
         self.table.setRowHeight(trow, 0 if animate else target)
         self._inline = widget
         self._inline_table = table
-        self._inline_title = title
+        self._inline_confirm = confirm
         self._inline_target = target
+        self._update_inline_confirm(action_token=token)
         self._stop_inline_anim()
         if not animate:
             return
@@ -2820,16 +2715,58 @@ class WeldPanel(QWidget):
         if shown >= len(self._shown):
             return
         row, token = self._shown[shown]
-        self._inline_title.setText(
-            f"{refs_summary(row, 8)} · {row.value.strip() or row.model.strip()}"
-            f" · {row.usage} 颗"
-        )
         self._inline_table.set_group(
-            row, row.slots, self._active_slots.get(token)
+            row,
+            row.slots,
+            self._active_slots.get(token),
+            [(slot, why) for slot, _score, why in row.suggestions],
+            self._pending_by_token.get(token, []),
         )
+        self._update_inline_confirm(action_token=token)
         target = max(80, self._inline.sizeHint().height())
         self._inline_target = target
         self.table.setRowHeight(shown + 1, target)
+
+    def _update_inline_confirm(self, action_token: str) -> None:
+        button = getattr(self, "_inline_confirm", None)
+        table = getattr(self, "_inline_table", None)
+        if button is None or table is None:
+            return
+        kind = table.selected_kind()
+        welded = action_token in self._welded
+        if welded:
+            restorable = kind == "pending" or any(
+                key[0] == action_token for key in self._solder_state
+            )
+            button.setText("取消已焊并恢复库存")
+            button.setEnabled(restorable)
+            button.setToolTip("" if restorable else "没有可恢复的扣减记录")
+            return
+        button.setText("确认焊接")
+        enabled = kind in ("slot", "pending")
+        button.setEnabled(enabled)
+        if enabled:
+            button.setToolTip("")
+        elif kind == "candidate":
+            button.setToolTip("候选库位不能直接扣，请先确认")
+        else:
+            button.setToolTip("先选一个匹配库位或待入库行")
+
+    def _confirm_inline(self, token: str, table: _SlotTable) -> None:
+        if token in self._welded:
+            self.inlineConfirm.emit(token, "restore", None)
+            return
+        kind = table.selected_kind()
+        if kind == "slot":
+            slot = table.selected_slot()
+            if slot is not None:
+                self.inlineConfirm.emit(
+                    token, "slot", (slot.box_id, slot.row, slot.col)
+                )
+        elif kind == "pending":
+            part = table.selected_pending()
+            if part is not None:
+                self.inlineConfirm.emit(token, "pending", part.get("pn"))
 
     def _open_inline(self, shown: int) -> None:
         if shown < 0 or shown >= len(self._shown):
@@ -2910,14 +2847,24 @@ class WeldPanel(QWidget):
 
     # ---------------- 库位图浮层 ----------------
     def _show_slotmap(self, slot: StockSlot, global_pos: QPoint) -> None:
+        self._cancel_hide_hover()
         self._last_global = global_pos
-        self._tip.hide()
-        self._tip_timer.stop()
-        self._tip_slot = None
-        self._tip_pending_rows = None
+        target = QRect()
+        sender = self.sender()
+        if isinstance(sender, _SlotTable):
+            local = sender.viewport().mapFromGlobal(global_pos)
+            index = sender.indexAt(local)
+            if index.isValid():
+                rect = sender.slot_text_rect(index)
+                if not rect.isNull():
+                    target = QRect(
+                        sender.viewport().mapToGlobal(rect.topLeft()), rect.size()
+                    )
+        if not target.isNull():
+            self._slotmap_target_rect = target
         same = (
             self._slotmap_slot is not None
-            and self._slotmap.isVisible()
+            and self._slotmap.isVisibleTo(self)
             and self._slotmap_slot.box_id == slot.box_id
             and self._slotmap_slot.row == slot.row
             and self._slotmap_slot.col == slot.col
@@ -2927,23 +2874,10 @@ class WeldPanel(QWidget):
             cells = self.store.slots(slot.box_id)
             self._slotmap.set_slot(slot, box, cells)
             self._slotmap_slot = slot
-        self._slotmap.place(self, global_pos)
+        self._slotmap.place(self, self._slotmap_target_rect, global_pos)
+        if not self._slotmap.isVisibleTo(self):
+            self._slotmap.show()
         self._slotmap.raise_()
-        self._slotmap.show()
-
-    def _hide_tips(self) -> None:
-        self._tip.hide()
-        self._tip_timer.stop()
-        self._tip_slot = None
-        self._tip_pending_rows = None
-        self._slotmap.hide()
-        self._slotmap_slot = None
-        if self._hover_row != -1:
-            self._hover_row = -1
-            self._hover_shown = -1
-            self._repaint_rows()
-            self.table.viewport().update()
-
 
     def _queue_pick(self, token: str, slot: StockSlot, checked: bool) -> None:
         """隔一拍再回写：面板更新会删掉正在发信号的勾选框，先让它的处理函数退栈。"""
@@ -2979,6 +2913,10 @@ class WeldPanel(QWidget):
         )
 
     def _queue_active(self, token: str, slot: StockSlot) -> None:
+        if not isinstance(slot, StockSlot):
+            raise TypeError(
+                f"_queue_active 需要 StockSlot，收到 {type(slot).__name__}"
+            )
         QTimer.singleShot(
             0,
             partial(
@@ -2990,17 +2928,6 @@ class WeldPanel(QWidget):
                 slot.col,
             ),
         )
-
-    def update_tip_active(self, token: str, key: tuple[int, int, int]) -> None:
-        """不重建浮层：把同一行各块的「用这个 / ✓ 正在用这个」就地换过来。"""
-        self._active_slots[token] = key
-        self._explicit_slots.add(token)
-        if not self._tip_shown() or self._hover_shown < 0:
-            return
-        row_index = self._hover_shown
-        if row_index >= len(self._shown) or self._shown[row_index][1] != token:
-            return
-        self._tip.update_active(token, key)
 
     def _cell_clicked(self, row_index: int, _column: int) -> None:
         if self._syncing:
@@ -3084,10 +3011,14 @@ class WeldPanel(QWidget):
         return None
 
     def focus_ref(self, ref: str) -> str:
-        """3D 点中的位号 → 选中并滚到对应 BOM 行；返回 found/cleared/missing。"""
+        """3D 点中的位号 → 选中并滚到对应 BOM 行。
+
+        返回 found / cleared / missing / blank。
+        """
         ref = (ref or "").strip()
         if not ref:
-            return "missing"
+            self.clear_board_highlight()
+            return "blank"
         index = self._row_with_ref(ref)
         cleared = False
         if index is None:
@@ -3098,28 +3029,99 @@ class WeldPanel(QWidget):
                 index = self._row_with_ref(ref)
         if index is None:
             return "missing"
+        token = self._shown[index][1]
         self._syncing = True
         try:
-            self.table.setCurrentCell(index, NAME_COL)
-            self.table.selectRow(index)
-            item = self.table.item(index, 0)
-            if item is not None:
-                self.table.scrollToItem(
-                    item, QAbstractItemView.ScrollHint.PositionAtCenter
-                )
+            # 展开区如果停在别的行，先收起；再按普通二次点击的同一路径展开目标行。
+            if self._expanded_shown >= 0 and self._expanded_token != token:
+                self._collapse_inline(animate=False)
+                self._open_inline(index)
+            self._select_row(index)
+            self._scroll_to_center(index)
         finally:
             self._syncing = False
+        self._start_flash(index)
+        return "cleared" if cleared else "found"
+
+    def _select_row(self, index: int) -> int:
+        """按普通单击行的路径选中某一行；index 是 _shown 的下标。"""
+        table_row = self._table_row(index)
+        item = self.table.item(table_row, 0)
+        if item is None:
+            return -1
+        self.table.setCurrentCell(table_row, NAME_COL)
+        self.table.selectRow(table_row)
+        return table_row
+
+    def _scroll_to_center(self, index: int) -> None:
+        """滚到可视区中间；scrollToItem 只调一次，随后 200ms 平滑到位。"""
+        table_row = self._table_row(index)
+        item = self.table.item(table_row, 0)
+        if item is None:
+            return
+        bar = self.table.verticalScrollBar()
+        start = bar.value()
+        self.table.scrollToItem(
+            item, QAbstractItemView.ScrollHint.PositionAtCenter
+        )
+        target = bar.value()
+        bar.setValue(start)
+        if self._scroll_anim is not None:
+            self._scroll_anim.stop()
+            self._scroll_anim.deleteLater()
+            self._scroll_anim = None
+        if start == target:
+            return
+        anim = QPropertyAnimation(bar, b"value", self)
+        anim.setStartValue(start)
+        anim.setEndValue(target)
+        anim.setDuration(200)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._scroll_anim = anim
+        anim.start()
+
+    def _start_flash(self, index: int) -> None:
         self._flash_token += 1
         token = self._flash_token
         self._flash_row = index
+        self._flash_alpha = 1.0
+        if self._flash_anim is not None:
+            self._flash_anim.stop()
+            self._flash_anim.deleteLater()
+            self._flash_anim = None
+        anim = QVariantAnimation(self)
+        anim.setStartValue(1.0)
+        anim.setEndValue(0.0)
+        anim.setDuration(900)
+        anim.valueChanged.connect(
+            lambda value: self._set_flash_alpha(float(value))
+        )
+        anim.finished.connect(lambda: self._end_flash(token))
+        self._flash_anim = anim
+        anim.start()
         self._repaint_rows()
-        QTimer.singleShot(600, lambda: self._end_flash(token))
-        return "cleared" if cleared else "found"
+
+    def _set_flash_alpha(self, value: float) -> None:
+        self._flash_alpha = max(0.0, min(1.0, value))
+        self._repaint_rows()
 
     def _end_flash(self, token: int) -> None:
         if token != self._flash_token:
             return
         self._flash_row = -1
+        self._flash_alpha = 0.0
+        self._flash_anim = None
+        self._repaint_rows()
+
+    def clear_board_highlight(self) -> None:
+        """页面点空白：只清淡蓝高亮，不动选中和滚动。"""
+        self._flash_token += 1
+        if self._flash_anim is not None:
+            self._flash_anim.stop()
+            self._flash_anim.deleteLater()
+            self._flash_anim = None
+        self._flash_row = -1
+        self._flash_alpha = 0.0
         self._repaint_rows()
 
     def _update_stats(self) -> None:
@@ -3137,37 +3139,15 @@ class WeldPanel(QWidget):
         )
 
     # ---------------- 行底色 / 悬停 ----------------
-    def _row_bg(self, row: int) -> QColor | None:
-        trow = self._table_row(row)
-        selection = self.table.selectionModel()
-        if selection is not None and selection.isRowSelected(trow, QModelIndex()):
-            return QColor(self.SEL_BG)
-        if trow == self._hover_row:
-            return QColor(self.HOVER_BG)
-        if trow % 2:
-            return QColor(self.ALT_BG)
-        return None
-
     def _repaint_rows(self, *_args) -> None:
-        for cells in list(self._row_cells.values()):
-            for cell in cells:
-                try:
-                    cell.update()
-                except RuntimeError:
-                    pass  # 行刚被重建，旧 cell 已删
-
-    def _attach_hover(
-        self, widget: QWidget, row: WeldRow, token: str, slot: StockSlot | None
-    ) -> None:
-        widget.setMouseTracking(True)
-        widget.installEventFilter(self)
-        self._hover[widget] = (row, token, slot)
+        self.table.viewport().update()
 
     def _blank_clicked(self) -> None:
         self._click_token = ""
         if self._expanded_shown >= 0:
             self._collapse_inline(animate=False)
         self._clear_hover()
+        self.clearFocusRequested.emit()
 
     def _handle_key(self, event) -> bool:
         if not hasattr(event, "key"):
@@ -3251,7 +3231,7 @@ class WeldPanel(QWidget):
     def eventFilter(self, obj, event) -> bool:
         kind = event.type()
         if kind == QEvent.Type.KeyPress and (
-            obj is self.table or obj is self.table.viewport() or obj in self._hover
+            obj is self.table or obj is self.table.viewport()
         ):
             if self._handle_key(event):
                 return True
@@ -3259,35 +3239,18 @@ class WeldPanel(QWidget):
             if kind in (QEvent.Type.KeyPress, QEvent.Type.Wheel):
                 self._clear_hover()
             return super().eventFilter(obj, event)
-        if obj is self.table.viewport() or obj in self._hover:
-            if kind == QEvent.Type.MouseMove:
-                self._hover_at(event.globalPosition().toPoint())
-                return False
-            if kind == QEvent.Type.Enter:
-                self._hover_at(event.globalPosition().toPoint())
-                return False
+        if obj is self.table.viewport():
             if kind in (QEvent.Type.Leave, QEvent.Type.Hide):
-                self._maybe_hide_tip()
+                self._maybe_hide_slotmap()
                 return False
             if kind == QEvent.Type.Wheel:
                 self._clear_hover()
                 return False
-            if (
-                kind == QEvent.Type.MouseButtonRelease
-                and obj is self.table.viewport()
-            ):
+            if kind == QEvent.Type.MouseButtonRelease:
                 pos = event.position().toPoint()
                 if not self.table.indexAt(pos).isValid():
                     self._blank_clicked()
                     return False
-            if kind == QEvent.Type.ToolTip:
-                return True  # 挡掉系统自带的延迟 tooltip
-            target = self._hover.get(obj) if isinstance(obj, QWidget) else None
-            if target is not None and kind == QEvent.Type.MouseButtonDblClick:
-                slot = target[2]
-                if slot is not None:
-                    self.locateRequested.emit(slot.box_id, slot.row, slot.col)
-                    return True
         return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event) -> None:
@@ -3295,445 +3258,65 @@ class WeldPanel(QWidget):
             return
         super().keyPressEvent(event)
 
-    def _tip_shown(self) -> bool:
-        """浮层是不是显示着（面板本身没显示时也按“会显示”算，测试无头可用）。"""
-        return self._tip.isVisibleTo(self)
-
     def _slotmap_shown(self) -> bool:
         return self._slotmap.isVisibleTo(self)
-
-    @staticmethod
-    def _slot_key(slot: StockSlot | None):
-        return None if slot is None else (slot.box_id, slot.row, slot.col)
-
-    @classmethod
-    def _same_slot(cls, left: StockSlot | None, right: StockSlot | None) -> bool:
-        return cls._slot_key(left) == cls._slot_key(right)
-
-    def _cell_hover_slot(
-        self, shown: int, trow: int, pos: QPoint
-    ) -> tuple[StockSlot | None, QRect]:
-        """「库位」列：只有压在某一行的文字上才算命中。"""
-        cell = self.table.cellWidget(trow, SLOT_COL)
-        lines = self._cell_lines.get(shown) or []
-        if cell is None or not lines:
-            return None, QRect()
-        local = cell.mapFrom(self.table.viewport(), pos)
-        cores: list[tuple[StockSlot | None, QRect]] = []
-        for widget, slot, text in lines:
-            top_left = widget.mapTo(cell, QPoint(0, 0))
-            width = min(
-                widget.width(), widget.fontMetrics().horizontalAdvance(text)
-            )
-            cores.append((slot, QRect(top_left.x(), top_left.y(), width, widget.height())))
-        # 先按文字本体判定：相邻两行的 2px 容差会重叠，不让上一行抢下一行
-        for slot, core in cores:
-            if core.contains(local):
-                top_left = cell.mapTo(self.table.viewport(), core.topLeft())
-                return slot, QRect(top_left, core.size())
-        for slot, core in cores:
-            hit = core.adjusted(-2, -2, 2, 2)
-            if hit.contains(local):
-                top_left = cell.mapTo(self.table.viewport(), hit.topLeft())
-                return slot, QRect(top_left, hit.size())
-        return None, QRect()
-
-    def _text_hit(self, trow: int, col: int, pos: QPoint) -> QRect:
-        """位号/参数列：只压在文字上才算命中（左右 2px 容差）。"""
-        rect = self.table.visualRect(self.table.model().index(trow, col))
-        item = self.table.item(trow, col)
-        if rect.isEmpty() or item is None:
-            return QRect()
-        metrics = self.table.fontMetrics()
-        width = min(
-            rect.width() - 16, metrics.horizontalAdvance(str(item.text() or ""))
-        )
-        line_h = metrics.height()
-        top = rect.top() + (rect.height() - line_h) // 2
-        hit = QRect(rect.left() + 8 - 2, top - 2, width + 4, line_h + 4)
-        return hit if hit.contains(pos) else QRect()
-
-    def _hover_at(self, global_pos: QPoint) -> None:
-        """位号/参数 → 对比表；库位文字 → 库位图；展开时都不弹。"""
-        viewport = self.table.viewport()
-        pos = viewport.mapFromGlobal(global_pos)
-        self._last_global = global_pos
-        if self._expanded_token:
-            self._hide_tips()
-            return
-        index = self.table.indexAt(pos)
-        if not index.isValid():
-            self._hide_tips()
-            return
-        trow = index.row()
-        shown = self._shown_index(trow)
-        if shown is None:
-            self._hide_tips()
-            return
-        if index.column() == SLOT_COL:
-            focus, hit = self._cell_hover_slot(shown, trow, pos)
-            if focus is None or hit.isNull():
-                self._hide_tips()
-                return
-            self._show_slotmap(focus, global_pos)
-            return
-        if index.column() in (REF_COL, NAME_COL):
-            hit = self._text_hit(trow, index.column(), pos)
-            if hit.isNull():
-                self._hide_tips()
-                return
-            if (
-                shown == self._hover_shown
-                and self._tip_shown()
-                and not self._slotmap.isVisible()
-            ):
-                self._tip.move_at(global_pos)
-                return
-            self._slotmap.hide()
-            self._slotmap_slot = None
-            self._hover_col = index.column()
-            self._hover_hit = hit
-            self._show_row_tip(shown, global_pos)
-            return
-        self._hide_tips()
-
-    def _show_row_tip(
-        self,
-        index: int,
-        pos: QPoint,
-        focus: StockSlot | None = None,
-        full: bool = True,
-    ) -> None:
-        if index < 0 or index >= len(self._shown):
-            return
-        row, token = self._shown[index]
-        self._slotmap.hide()
-        self._slotmap_slot = None
-        signature = self._row_signature(row, token)
-        # 同一行隐藏后再次悬停：直接重新显示已经建好的浮层。
-        # 行数据/活动库位没变时不重建控件，也不重新画缩略图。
-        if (
-            self._tip_reuse is not None
-            and self._tip_reuse[0] == index
-            and self._tip_reuse[1] == token
-            and self._tip_reuse[2] == signature
-            and self._tip.blocks
-        ):
-            self._hover_shown = index
-            self._hover_row = self._table_row(index)
-            self._repaint_rows()
-            self.table.viewport().update()
-            self._tip.move_at(pos)
-            self._tip.raise_()
-            self._tip.show()
-            self._tip_pending_rows = self._tip_reuse[3]
-            self._tip_timer.start()
-            return
-        matched = bool(row.slots)
-        if matched:
-            pairs = [(slot, "") for slot in row.slots]
-        else:
-            pairs = [(slot, why) for slot, _score, why in row.suggestions]
-        total = len(pairs)
-        numbered = [
-            (number, slot, why)
-            for number, (slot, why) in enumerate(pairs, start=1)
-        ]
-        self._hover_shown = index
-        self._hover_row = self._table_row(index)
-        self._repaint_rows()
-        self.table.viewport().update()
-        # 第一张对比表同步画出来（出现 ≤5ms）；其余候选的规格计算和控件
-        # 都留到下一拍，别让第一张被后面几块拖慢。
-        first_spec = (
-            self._block_spec(
-                row, numbered[0][1], numbered[0][2], numbered[0][0], total,
-                matched, token, with_thumb=False,
-            )
-            if numbered
-            else None
-        )
-        self._tip.show_first([first_spec] if first_spec else [], pos)
-        self._tip_slot = None
-        self._tip_full = True
-        self._tip_pending_rows = (
-            (row, token, matched, total, numbered[1:])
-            if first_spec and len(numbered) > 1
-            else None
-        )
-        self._tip_reuse = (index, token, signature, self._tip_pending_rows)
-        # 立即显示只带标题；字段表由 _tip_step 在下一拍补
-        self._tip_timer.start()
-
-    def _block_spec(
-        self,
-        row: WeldRow,
-        slot: StockSlot,
-        why: str,
-        number: int,
-        total: int,
-        matched: bool,
-        token: str,
-        with_thumb: bool = True,
-    ) -> _BlockSpec:
-        qty = "—" if slot.qty is None else fmt_qty(slot.qty)
-        if matched:
-            title = (
-                f"库位 {number} / {total} · {slot.box} {slot.label}"
-                f" · 库存 {slot.pn} ×{qty}"
-            )
-        else:
-            title = f"候选 {number} / {total} · {slot.box} {slot.label} · 库存 {qty}"
-        pixmap = self._thumb_pix(slot, *SMALL_THUMB) if matched and with_thumb else None
-        fields, part = self._compare_fields(row, slot)
-        hint = ""
-        retry_key = ""
-        if part is None:
-            if self._jlc_pending:
-                hint = "正在获取嘉立创参数…"
-            else:
-                hint = "未获取嘉立创参数"
-                retry_key = self._jlc_key(slot)
-        note = (
-            "按型号匹配，可能不是同一颗"
-            if part is not None and part.matched_by == "keyword"
-            else ""
-        )
-        key = (slot.box_id, slot.row, slot.col)
-        show_action = bool(matched and total > 1)
-        return _BlockSpec(
-            slot,
-            title,
-            fields,
-            why,
-            matched,
-            pixmap,
-            note=note,
-            hint=hint,
-            retry_key=retry_key,
-            retry=self._retry_jlc if retry_key else None,
-            token=token,
-            active=bool(
-                matched
-                and token in self._explicit_slots
-                and self._active_slots.get(token) == key
-            ),
-            show_action=show_action,
-            on_use=(
-                (lambda t=token, s=slot: self._queue_active(t, s))
-                if show_action
-                else None
-            ),
-        )
-
-    # ---------------- 嘉立创参数 ----------------
-    @staticmethod
-    def _jlc_key(slot: StockSlot) -> str:
-        return (slot.lcsc or slot.pn or "").strip()
-
-    def start_jlc_warm(self, keys) -> None:
-        """把一批编号/型号丢进后台预热；UI 不等待，完成时发一次信号。"""
-        todo: list[str] = []
-        for raw in keys:
-            key = (raw or "").strip()
-            if key and key not in self._jlc_attempted:
-                todo.append(key)
-        if not todo:
-            return
-        self._jlc_attempted.update(todo)
-        self._jlc_pending += 1
-        future = self.jlc.warm(todo)
-        future.add_done_callback(lambda _future: self.jlcWarmed.emit())
-
-    def _on_jlc_warmed(self) -> None:
-        self._jlc_pending = max(0, self._jlc_pending - 1)
-        self._refresh_tip()
-
-    def _refresh_tip(self) -> None:
-        """参数到齐后原地重画已经打开的浮层。"""
-        if self._hover_shown < 0 or not self._tip_shown():
-            return
-        self._tip_reuse = None
-        self._show_row_tip(
-            self._hover_shown,
-            self._tip._pos,
-            focus=self._tip_slot,
-            full=self._tip_full,
-        )
-
-    def _jlc_peek(self, slot: StockSlot) -> JlcPart | None:
-        """纯缓存查询；hover 路径绝不能走网络（首次请求要 1.3–2.9s）。"""
-        key = self._jlc_key(slot)
-        if not key:
-            return None
-        norm = key.upper() if re.match(r"^C\d+$", key, re.IGNORECASE) else key
-        try:
-            return self.jlc._fresh(norm)  # jlc.py 没有公开 peek，这是它的缓存入口
-        except Exception:
-            return None
-
-    def _retry_jlc(self, key: str) -> None:
-        """用户点「重试」：后台 refresh=True 拉一次，绝不阻塞 UI。"""
-        key = (key or "").strip()
-        if not key:
-            return
-        self._jlc_attempted.add(key)
-        self._jlc_pending += 1
-
-        def work() -> None:
-            self.jlc.get(key, refresh=True)
-            self.jlcWarmed.emit()
-
-        threading.Thread(target=work, daemon=True).start()
-        self._refresh_tip()
-
-    def _compare_fields(
-        self, row: WeldRow, slot: StockSlot
-    ) -> tuple[list[tuple[str, str, str, bool]], JlcPart | None]:
-        part = self._jlc_peek(slot)
-        if part is None:
-            fields = _block_fields(row, slot)
-            if self._jlc_pending:
-                # 预热中：参数列先占位，别让人以为是「没有」
-                fields = [
-                    (name, need, "…" if name == "参数" else cand, diff)
-                    for name, need, cand, diff in fields
-                ]
-            return fields, None
-        ours = {
-            "value": plain(row.value),
-            "footprint": plain(row.footprint),
-            "pn": plain(row.model) or plain(row.value),
-            "model": plain(row.model) or plain(row.value),
-            "tolerance": "",
-            "voltage": "",
-            "brand": "",
-        }
-        fields = []
-        for name, need, cand in compare_rows(part.category, ours, part):
-            need = _cell_text(need)
-            cand = _cell_text(cand)
-            fields.append((name, need, cand, _row_diff(name, need, cand)))
-        return fields, part
-
-    def _tip_step(self) -> None:
-        """第一块字段表 → 其余候选：都在浮层可见之后再补，不拖慢出现。"""
-        if not self._tip_shown():
-            self._tip_pending_rows = None
-            return
-        blocks = self._tip.blocks
-        if blocks and not blocks[0].built:
-            block = blocks[0]
-            # 缩略图第一拍不画：先让浮层带标题出现，下一拍再把小盒子图补上
-            if block.matched and block.pixmap is None and block.thumb is not None:
-                pixmap = self._thumb_pix(block.slot, *SMALL_THUMB)
-                if pixmap is not None:
-                    block.pixmap = pixmap
-                    block.thumb.setPixmap(pixmap)
-            block.build_rows()
-            self._tip.relayout()
-            self._tip_timer.start()
-            return
-        rows = self._tip_pending_rows
-        if rows:
-            self._tip_pending_rows = None
-            row, token, matched, total, rest = rows
-            specs = [
-                self._block_spec(row, slot, why, number, total, matched, token)
-                for number, slot, why in rest
-            ]
-            self._tip.show_rest(specs)
-
-    def _thumb_pix(self, slot: StockSlot, width: int, height: int) -> QPixmap | None:
-        dpr = max(1.0, float(self.devicePixelRatioF()))
-        key = (slot.box_id, slot.row, slot.col, width, height, round(dpr, 2))
-        pixmap = self._tip_cache.get(key)
-        if pixmap is not None:
-            return pixmap
-        box = self.store.box(slot.box_id)
-        if box is None:
-            return None
-        pw, ph = max(1, int(round(width * dpr))), max(1, int(round(height * dpr)))
-        inner = render_box_thumb(
-            box, [(slot.row, slot.col)], max_width=pw, max_height=ph
-        )
-        # 固定缩略图槽位：盒子格子按实际宽高比居中放进去；按物理像素渲染
-        image = QImage(pw, ph, QImage.Format_ARGB32)
-        image.fill(QColor("#ffffff"))
-        painter = QPainter(image)
-        painter.drawImage((pw - inner.width()) // 2, (ph - inner.height()) // 2, inner)
-        painter.end()
-        pixmap = QPixmap.fromImage(image)
-        pixmap.setDevicePixelRatio(dpr)
-        # 不插值：1px 网格线保持清楚，不糊成一团
-        pixmap = pixmap.scaled(
-            width,
-            height,
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            THUMB_SCALE_MODE,
-        )
-        pixmap.setDevicePixelRatio(dpr)
-        self._tip_cache[key] = pixmap
-        self._thumb_renders += 1
-        return pixmap
 
     def _cursor_pos(self) -> QPoint:
         return QCursor.pos()
 
-    def _pointer_over_tip(self, margin: int = 0) -> bool:
-        if not self._tip_shown():
-            return False
-        local = self._tip.mapFromGlobal(self._cursor_pos())
-        return self._tip.rect().adjusted(-margin, -margin, margin, margin).contains(
-            local
-        )
+    def _pointer_global(self) -> QPoint:
+        """真实窗口和测试都走 _cursor_pos（测试可替换它来模拟光标）。"""
+        return self._cursor_pos()
 
-    def _pointer_over_source_cell(self) -> bool:
-        """光标还在触发浮层的那一段文字上（命中矩形自带 2px 容差）。"""
-        if self._hover_hit.isNull():
+    def _pointer_over_slotmap(self) -> bool:
+        if not self._slotmap.isVisibleTo(self):
             return False
-        pos = self.table.viewport().mapFromGlobal(self._cursor_pos())
-        return self._hover_hit.contains(pos)
+        local = self._slotmap.mapFromGlobal(self._pointer_global())
+        return self._slotmap.rect().contains(local)
 
-    def _maybe_hide_tip(self, from_tip: bool = False) -> None:
-        """离开源单元格/面板就收起；停在浮层上（或从格子挪向浮层的空隙里）不收起。"""
-        if self._slotmap.isVisible():
-            local = self.mapFromGlobal(self._last_global)
-            if self._slotmap.geometry().contains(local):
-                return
-        if not self._tip_shown():
-            self._clear_hover()
+    def _cancel_hide_hover(self) -> None:
+        self._hover_hide_timer.stop()
+
+    def _schedule_hide_hover(self) -> None:
+        if self._pointer_over_slotmap():
+            self._cancel_hide_hover()
             return
-        if from_tip:
-            # 从浮层里出来：回到源单元格就继续显示，否则立刻收起
-            if not self._pointer_over_source_cell():
-                self._clear_hover()
-            return
-        if self._pointer_over_tip(20) or self._pointer_over_source_cell():
+        self._hover_hide_timer.start(150)
+
+    def _hide_hover_now(self) -> None:
+        if self._pointer_over_slotmap():
+            self._cancel_hide_hover()
             return
         self._clear_hover()
 
-    def _clear_hover(self) -> None:
-        self._tip_pending_rows = None
-        self._tip_slot = None
-        self._tip_full = True
-        self._hover_hit = QRect()
-        if self._hover_row != -1 or self._hover_shown != -1:
-            self._hover_row = -1
-            self._hover_shown = -1
-            self._repaint_rows()
-            self.table.viewport().update()
-        self._tip.hide()
+    def _maybe_hide_slotmap(self) -> None:
+        """离开库位文字：不在浮层里就立即收起。"""
+        if not self._slotmap.isVisibleTo(self):
+            self._clear_hover()
+            return
+        if self._pointer_over_slotmap():
+            self._cancel_hide_hover()
+            return
+        self._hide_hover_now()
+
+    def _hide_slotmap(self) -> None:
+        self._hover_hide_timer.stop()
+        self._slotmap_target_rect = QRect()
         self._slotmap.hide()
         self._slotmap_slot = None
+
+    def _clear_hover(self) -> None:
+        self._hide_slotmap()
 
     def _on_scrolled(self, *_args) -> None:
         self._clear_hover()
 
     def resizeEvent(self, event) -> None:
-        # 面板大小变了：浮层还开着就重新贴边定位，不越出面板
-        if self._tip_shown():
-            self._tip.relayout()
+        # 面板大小变了：库位图还开着就重新贴边定位，不越出面板
+        if self._slotmap.isVisibleTo(self):
+            self._slotmap.place(
+                self, self._slotmap_target_rect, self._last_global
+            )
         super().resizeEvent(event)
 
     def hideEvent(self, event) -> None:
@@ -3749,6 +3332,10 @@ class WeldBridge(QObject):
     @Slot(str)
     def rowFocus(self, key: str) -> None:
         self.page.focus_panel_row(key)
+
+    @Slot(str, float)
+    def boardRef(self, ref: str, ts: float) -> None:
+        self.page.on_board_ref(ref, ts)
 
 
 def _load_qwebchannel_js() -> str:
@@ -3781,6 +3368,8 @@ class WeldPage(QWidget):
             tuple[str, int, int, int], tuple[float | None, float]
         ] = {}
         self._welded: set[str] = set()
+        # 待入库确认过的行：token → 料号；取消已焊时按这个记录加回数量
+        self._pending_welds: dict[str, str] = {}
         # 用户点候选确认过的库位：行 token → 库位；不落库，只在本页有效
         self._manual: dict[str, StockSlot] = {}
         # 每行的活动库位：token → (box, row, col)；没有就默认第一个匹配库位
@@ -3792,6 +3381,14 @@ class WeldPage(QWidget):
         self._restore_scheduled = False
         self._load_note = ""
         self._board_key = ""
+        self._syncFromBoard = False
+        self._pending_board_ref: str | None = None
+        self._last_board_ref = ""
+        self._last_board_ref_at = 0.0
+        self._board_ref_timer = QTimer(self)
+        self._board_ref_timer.setSingleShot(True)
+        self._board_ref_timer.setInterval(30)
+        self._board_ref_timer.timeout.connect(self._apply_board_ref)
         self._status_at = 0.0
         self._state = WeldState(state_path(store.path))
         self._web: QWidget | None = None
@@ -3804,6 +3401,7 @@ class WeldPage(QWidget):
         self._scrape_token = 0
         self._loaded_once = False
         self._settings = QSettings("stockloc", "weld")
+        self._loading_cols = False
         self._last_path = self._settings.value("html", "", str)
         self._panel_open = True
         saved_ratio = self._settings.value("panel_ratio", None)
@@ -3831,15 +3429,16 @@ class WeldPage(QWidget):
         self._httpd: http.server.ThreadingHTTPServer | None = None
         self._http_thread: threading.Thread | None = None
 
-        self.jlc = JlcLookup(store.base_dir / "jlc_cache.json")
-        self.panel = WeldPanel(store, lookup=self.jlc)
+        self.panel = WeldPanel(store)
         self.panel.setMinimumWidth(PANEL_WIDTH_MIN)
-        self.panel.rowFocus.connect(self._focus_page_row)
+        self.panel.rowFocus.connect(self._focus_group)
         self.panel.pickToggled.connect(self.set_slot_pick)
         self.panel.activePicked.connect(self.set_active_slot)
         self.panel.markToggled.connect(self.set_weld_mark)
         self.panel.candidatePicked.connect(self.use_suggested_slot)
         self.panel.locateRequested.connect(self.locateRequested)
+        self.panel.clearFocusRequested.connect(self._on_panel_blank)
+        self.panel.inlineConfirm.connect(self._confirm_inline_action)
 
         self.open_btn = QPushButton("打开立创焊接 HTML…")
         self.open_btn.setObjectName("accent")
@@ -4171,6 +3770,7 @@ class WeldPage(QWidget):
         self._rows = []
         self._solder_state.clear()
         self._welded.clear()
+        self._pending_welds.clear()
         self._manual.clear()
         self._active.clear()
         self._active_explicit.clear()
@@ -4239,7 +3839,10 @@ class WeldPage(QWidget):
         try:
             web = QtWebView2Widget(
                 parent=self,
-                js_apis={"rowFocus": self._bridge.rowFocus},
+                js_apis={
+                    "rowFocus": self._bridge.rowFocus,
+                    "boardRef": self._bridge.boardRef,
+                },
             )
         except Exception:
             return None
@@ -4373,7 +3976,9 @@ class WeldPage(QWidget):
             return
         if not isinstance(data, dict):
             return
-        self._consume_pick(data.get("picked"))
+        # 反向联动改由页面点击事件通过 boardRef 主动回传；
+        # 这里的 picked 只保留给旧版页面/调试，不再驱动清单。
+
         rows = rows_from_scraped(data.get("tables") or [])
         if not rows and isinstance(data.get("pcbdata"), dict):
             rows = rows_from_pcbdata(data["pcbdata"])
@@ -4387,7 +3992,6 @@ class WeldPage(QWidget):
         self._match_rows()
         self._ensure_board()
         self._refresh_panel()
-        self._warm_jlc()
         self._run_js(ROW_FOCUS_JS)
         self._restore_welded()
         # 每 2 秒都会重读一次 BOM，别把刚弹出来的提示冲掉
@@ -4419,16 +4023,24 @@ class WeldPage(QWidget):
             # 面板的点击状态，否则第二次点击永远展开不了。
             if not previous_ref:
                 return
+            if self.panel.mode() == "recommend":
+                return  # 推荐组高亮常亮，点空白不取消
             self.panel.collapse_inline(animate=True)
             self.panel._click_token = ""
-            if self.panel.mode() == "recommend":
-                token = self.panel.recommend_token()
-                if token:
-                    self._focus_page_row(token)
+            self._clear_page_focus()
             return
         if self.panel.mode() == "recommend":
             return  # 推荐模式固定高亮当前组，不跟着 3D 点选
         self._focus_ref_from_3d(ref)
+
+    def _clear_page_focus(self) -> None:
+        """搜索模式点空白：只清立创页面高亮，不碰推荐组。"""
+        if self._web is not None:
+            self._run_js(CLEAR_PANEL_FOCUS_JS)
+
+    def _on_panel_blank(self) -> None:
+        if self.panel.mode() == "search":
+            self._clear_page_focus()
 
     def _focus_ref_from_3d(self, ref: str) -> None:
         if self._syncing:
@@ -4444,18 +4056,6 @@ class WeldPage(QWidget):
             self._set_status(f"已清除筛选以显示 {ref}")
         else:
             self._set_status(f"3D 里点了 {ref}，已定位到 BOM 行")
-
-    def _warm_jlc(self) -> None:
-        """这一板所有库位的立创编号/型号丢后台预热；UI 照常显示，不等待。"""
-        keys: list[str] = []
-        for row in self._rows:
-            slots = list(row.slots) + [
-                slot for slot, _score, _why in row.suggestions
-            ]
-            for slot in slots:
-                keys.append(slot.lcsc or slot.pn)
-        if keys:
-            self.panel.start_jlc_warm(keys)
 
     def _match_rows(self) -> None:
         if not self._index_loaded:
@@ -4537,6 +4137,11 @@ class WeldPage(QWidget):
 
     def _refresh_panel(self) -> None:
         items = [(row, self._row_token(row)) for row in self._rows]
+        pending: dict[str, list[dict]] = {}
+        for row in self._rows:
+            matches = self._pending_matches(row)
+            if matches:
+                pending[self._row_token(row)] = matches
         self.panel.set_data(
             items,
             self._solder_state,
@@ -4544,7 +4149,152 @@ class WeldPage(QWidget):
             self._active,
             self._active_explicit,
             board_title=self._board_label(),
+            pending_by_token=pending,
         )
+
+    def _pending_matches(self, row: WeldRow) -> list[dict]:
+        """待入库里和这一行值/型号、封装、耐压、精度都对得上的料。"""
+        pending_pns = self.store.pending_parts()
+        if not pending_pns:
+            return []
+        qtys = self.store.pending_qtys()
+        result: list[dict] = []
+        row_voltage = voltage_text(row.value, row.model)
+        row_tolerance = tolerance_text(row.value, row.model)
+        row_passive = parse_passive_text(row.value) or parse_passive_text(row.model)
+        row_tokens = {
+            token
+            for token in (
+                norm_token(row.value),
+                norm_token(row.model),
+            )
+            if token
+        }
+        for pn in sorted(pending_pns):
+            base, spec = split_spec(pn)
+            if (
+                spec
+                and not (parse_passive_text(base) or passive_from_pn(base))
+                and not pkg_key(spec)
+            ):
+                base, spec = pn, ""
+            info = self.store.part(base) or {}
+            name = str(info.get("name") or "").strip()
+            pending_voltage = voltage_text(
+                info.get("voltage"), info.get("spec"), pn
+            )
+            pending_tolerance = (
+                str(info.get("tolerance") or "").strip()
+                or tolerance_text(info.get("spec"), pn)
+            )
+            if row_voltage and pending_voltage and row_voltage != pending_voltage:
+                continue
+            if (
+                row_tolerance
+                and pending_tolerance
+                and norm_token(row_tolerance) != norm_token(pending_tolerance)
+            ):
+                continue
+            package = package_of(
+                spec or str(info.get("spec") or "")
+            )
+            if row.footprint and package:
+                if pkg_key(row.footprint) != pkg_key(package):
+                    continue
+            pending_passive = parse_passive_text(base) or passive_from_pn(base)
+            value_ok = False
+            if row_passive and pending_passive:
+                value_ok = (
+                    row_passive[0] == pending_passive[0]
+                    and abs(row_passive[1] - pending_passive[1])
+                    <= max(abs(row_passive[1]) * 5e-4, 1e-15)
+                )
+            if not value_ok:
+                candidates = {
+                    token
+                    for token in (
+                        norm_token(base),
+                        norm_token(name),
+                        norm_token(pn),
+                    )
+                    if token
+                }
+                value_ok = any(
+                    token in other or other in token
+                    for token in candidates
+                    for other in row_tokens
+                )
+            if not value_ok:
+                continue
+            result.append(
+                {
+                    "pn": pn,
+                    "value": base or name or pn,
+                    "voltage": pending_voltage
+                    or str(info.get("voltage") or "").strip(),
+                    "spec": package or spec,
+                    "tolerance": pending_tolerance,
+                    "qty": qtys.get(pn),
+                    "batch": self.store.pending_batch_name_for_pn(pn),
+                }
+            )
+        return result
+
+    def _confirm_inline_action(
+        self, token: str, action: str, payload: object
+    ) -> None:
+        row_obj = next(
+            (item for item in self._rows if self._row_token(item) == token),
+            None,
+        )
+        if row_obj is None:
+            return
+        need = float(row_obj.usage)
+        if action == "restore":
+            restored = 0.0
+            for key in [key for key in self._solder_state if key[0] == token]:
+                restored += self._restore_soldered(key)
+            pending_pn = self._pending_welds.pop(token, "")
+            if pending_pn and need > 0:
+                self.store.adjust_pending(
+                    pending_pn, need, action="焊接恢复"
+                )
+                restored += need
+            self._welded.discard(token)
+            self.stockChanged.emit()
+            self._save_board()
+            self._refresh_panel()
+            self._apply_row_native(row_obj, False)
+            self.panel.collapse_inline(animate=True)
+            self._set_status(
+                f"已取消焊接并恢复库存 {fmt_qty(restored)}"
+                if restored
+                else "已取消这一行的已焊标记"
+            )
+            return
+
+        if action == "slot" and isinstance(payload, tuple) and len(payload) == 3:
+            box_id, r, c = payload
+            self.set_slot_pick(token, int(box_id), int(r), int(c), True, need)
+            if token not in self._welded:
+                return
+            self.panel.collapse_inline(animate=True)
+            if self.panel.mode() == "recommend":
+                self.panel._update_recommend(force_next=True, last_token=token)
+            return
+
+        if action == "pending" and isinstance(payload, str) and payload:
+            self.store.adjust_pending(payload, -need, action="焊接扣减待入库")
+            self._pending_welds[token] = payload
+            self._welded.add(token)
+            self.stockChanged.emit()
+            self._save_board()
+            self._refresh_panel()
+            self._apply_row_native(row_obj, True)
+            self.panel.collapse_inline(animate=True)
+            if self.panel.mode() == "recommend":
+                self.panel._update_recommend(force_next=True, last_token=token)
+            self._set_status(f"已从待入库 {payload} 扣 {fmt_qty(need)}")
 
     # ---------------- 板子勾选状态（落盘） ----------------
     def _ensure_board(self) -> None:
@@ -4553,9 +4303,11 @@ class WeldPage(QWidget):
             return
         self._board_key = board_key(self._row_token(row) for row in self._rows)
         self.next_btn.setEnabled(True)
-        restored, skipped, welded = self._restore_board(
-            self._state.record(self._board_key)
-        )
+        record = self._state.record(self._board_key)
+        restored, skipped, welded = self._restore_board(record)
+        for token, pn in (record.get("pending_welds") or {}).items():
+            if token in self._welded and isinstance(pn, str) and pn:
+                self._pending_welds[token] = pn
         self._resolve_active()
         parts = []
         if self._state.corrupt:
@@ -4618,10 +4370,11 @@ class WeldPage(QWidget):
         return restored, skipped, len(self._welded)
 
     def _sync_welded(self) -> None:
-        """匹配行的「已焊接」跟着库位勾选走：有勾选就算焊了，最后一个取消就不算。"""
+        """匹配行的「已焊接」跟着库位勾选走；待入库确认过的行单独保留。"""
         picked = {key[0] for key in self._solder_state}
         matched = {self._row_token(row) for row in self._rows if row.slots}
-        self._welded = (self._welded - matched) | picked
+        pending = set(self._pending_welds) & self._welded
+        self._welded = (self._welded - matched) | picked | pending
 
     def _save_board(self) -> None:
         if not self._board_key:
@@ -4647,6 +4400,7 @@ class WeldPage(QWidget):
                 in self._solder_state.items()
             ],
             "welded": sorted(self._welded),
+            "pending_welds": dict(self._pending_welds),
             "active_slot": {
                 token: [box_id, row, col]
                 for token, (box_id, row, col) in self._active.items()
@@ -4788,6 +4542,7 @@ class WeldPage(QWidget):
         welded_keys = [key for key in self._welded_keys() if key]
         self._solder_state.clear()
         self._welded.clear()
+        self._pending_welds.clear()
         self._active.clear()
         self._active_explicit.clear()
         self._active_reported.clear()
@@ -4814,13 +4569,59 @@ class WeldPage(QWidget):
         return answer == QMessageBox.StandardButton.Yes
 
     # ---------------- 页面 ↔ 面板 ----------------
+    def on_board_ref(self, ref: str, _ts: float = 0.0) -> None:
+        """页面点击元件后主动回传 ref；30ms 内只处理最后一个。"""
+        ref = str(ref or "").strip()
+        now = time.monotonic()
+        if (
+            ref
+            and ref == self._last_board_ref
+            and now - self._last_board_ref_at < 0.3
+        ):
+            return
+        self._pending_board_ref = ref
+        self._board_ref_timer.start(30)
+
+    def _apply_board_ref(self) -> None:
+        ref = self._pending_board_ref
+        self._pending_board_ref = None
+        if ref is None:
+            return
+        if not ref:
+            # 页面点空白：只清反向联动的高亮，不动选中和滚动。
+            self.panel.clear_board_highlight()
+            return
+        self._last_board_ref = ref
+        self._last_board_ref_at = time.monotonic()
+        self._syncFromBoard = True
+        try:
+            result = self.panel.focus_ref(ref)
+        finally:
+            self._syncFromBoard = False
+        if result == "missing":
+            self._set_status(f"3D 里点的是 {ref}，BOM 里没有这一项")
+        elif result == "cleared":
+            self._set_status(f"已清除筛选以显示 {ref}")
+        else:
+            self._set_status(f"3D 里点了 {ref}，已定位到 BOM 行")
+
+    def _focus_group(self, token: str) -> None:
+        """面板点行 → 3D 聚焦；反向联动期间必须短路，避免自激。"""
+        if self._syncing or self._syncFromBoard:
+            return
+        self._focus_page_row(token)
+
     def _focus_page_row(self, token: str) -> None:
-        if self._syncing:
+        if self._syncing or self._syncFromBoard:
             return  # 3D 自己带过来的选中，不要再点回去
         row = next((item for item in self._rows if self._row_token(item) == token), None)
         if row is None or not row.key or self._web is None:
             return
-        js = PANEL_FOCUS_JS.replace("__KEY__", json.dumps(row.key))
+        js = (
+            CLEAR_PANEL_FOCUS_JS
+            + ";"
+            + PANEL_FOCUS_JS.replace("__KEY__", json.dumps(row.key))
+        )
         self._run_js(js)
 
     def focus_panel_row(self, key: str) -> None:
@@ -4924,7 +4725,6 @@ class WeldPage(QWidget):
             self._active_explicit.add(token)
             self._save_board()
             self._refresh_panel()
-            self.panel.update_tip_active(token, new_key)
             self._set_status(f"活动库位已改为 {slot.box} {slot.label}")
             return
         if old_pick is None:
@@ -4932,7 +4732,6 @@ class WeldPage(QWidget):
             self._active_explicit.add(token)
             self._save_board()
             self._refresh_panel()
-            self.panel.update_tip_active(token, new_key)
             self._set_status(
                 f"活动库位已改为 {slot.box} {slot.label}（还没勾选，不扣库存）"
             )
@@ -4965,7 +4764,6 @@ class WeldPage(QWidget):
         self._save_board()
         self._sync_welded()
         self._refresh_panel()
-        self.panel.update_tip_active(token, new_key)
         self._set_status(
             f"已改从 {slot.box} {slot.label} 扣 {fmt_qty(used)}"
             f"（原 {old_text} 已恢复）"
