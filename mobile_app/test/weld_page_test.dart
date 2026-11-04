@@ -330,7 +330,7 @@ void main() {
       );
       // 节流按墙钟算：pump 只走假时钟，这里要真等
       await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 170)),
+        () => Future<void>.delayed(const Duration(milliseconds: 260)),
       );
       await tester.pump();
     }

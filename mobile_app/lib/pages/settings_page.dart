@@ -29,12 +29,17 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver {
+class _SettingsPageState extends State<SettingsPage>
+    with WidgetsBindingObserver {
   bool _unpairing = false;
   bool _statsStarted = false;
   Map<String, int>? _stats;
   AppState? _app;
   int _seenVersion = -1;
+
+  /// 3D 画质（`devicePixelRatio` 上限）：1.5 流畅 / 2.0 标准 / 3.0 高清。
+  double _quality = 2.0;
+  static const String _qualityKey = 'weld.quality';
 
   /// OTA：检查/下载/安装的临时状态都留在这个页面上，离开再回来也不丢。
   bool _checking = false;
@@ -75,12 +80,28 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     _app = AppScope.read(context);
     _app!.addListener(_onAppChanged);
     _refreshStats();
+    _loadQuality();
   }
 
   void _onAppChanged() {
     if (_app!.dataVersion == _seenVersion) return;
     _seenVersion = _app!.dataVersion;
     _refreshStats();
+  }
+
+  Future<void> _loadQuality() async {
+    final raw = await _app?.database?.metaValue(_qualityKey);
+    final value = double.tryParse((raw ?? '').trim());
+    if (value == null || !mounted) return;
+    setState(() => _quality = value);
+  }
+
+  /// 存进 meta，然后通知一次本地变更：焊接页收到后会按新画质重载 3D。
+  Future<void> _setQuality(double value) async {
+    if (value == _quality) return;
+    setState(() => _quality = value);
+    await _app?.database?.setMetaValue(_qualityKey, value.toStringAsFixed(1));
+    _app?.notifyLocalChange();
   }
 
   Future<void> _refreshStats() async {
@@ -111,7 +132,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     }
     setState(() {
       _pending = apk;
-      _hint = '安装包已经下载好了（${apk.record.versionName}），'
+      _hint =
+          '安装包已经下载好了（${apk.record.versionName}），'
           '点「安装更新」直接安装，不用重新下载。';
     });
   }
@@ -217,8 +239,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('有新版本 ${release.versionName}',
-            style: const TextStyle(fontSize: 16)),
+        title: Text(
+          '有新版本 ${release.versionName}',
+          style: const TextStyle(fontSize: 16),
+        ),
         content: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -344,7 +368,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
       if (!mounted) return;
       setState(() {
         _installing = false;
-        _error = '问不到「安装未知应用」权限（${error.message}）。'
+        _error =
+            '问不到「安装未知应用」权限（${error.message}）。'
             '请到系统设置 → 应用 → 库位管家 → 安装未知应用里打开开关，再点「安装更新」。';
       });
       return;
@@ -366,7 +391,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         if (!mounted) return;
         _stage = _InstallStage.none;
         setState(() {
-          _error = '打不开系统设置页。请自己到「设置 → 应用 → 库位管家 → 安装未知应用」'
+          _error =
+              '打不开系统设置页。请自己到「设置 → 应用 → 库位管家 → 安装未知应用」'
               '打开开关，再回来点「安装更新」。';
         });
       }
@@ -428,10 +454,13 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
       });
       return;
     }
-    setState(() => _error = '安装没有完成（可能被系统拦截或签名不一致）。'
-        '本机仍是 ${app.versionName}，安装包还在，可以再点「安装更新」重试；'
-        '如果系统提示「应用未安装」，多半是新旧版本签名不一致，'
-        '需要先卸载旧版本（会清掉配对信息）。');
+    setState(
+      () => _error =
+          '安装没有完成（可能被系统拦截或签名不一致）。'
+          '本机仍是 ${app.versionName}，安装包还在，可以再点「安装更新」重试；'
+          '如果系统提示「应用未安装」，多半是新旧版本签名不一致，'
+          '需要先卸载旧版本（会清掉配对信息）。',
+    );
   }
 
   Future<void> _confirmUnpair() async {
@@ -526,9 +555,9 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         content: Text(
           cloud
               ? '会从坚果云重新拉一份全量库存覆盖本机缓存；'
-                  '本机还没同步的修改（发件箱）会保留，并在之后按顺序重发。'
+                    '本机还没同步的修改（发件箱）会保留，并在之后按顺序重发。'
               : '会从电脑重新拉一份全量库存覆盖本机缓存；'
-                  '本机还没同步的修改（发件箱）会保留，并在之后按顺序重发。',
+                    '本机还没同步的修改（发件箱）会保留，并在之后按顺序重发。',
           style: const TextStyle(fontSize: 13.5, height: 1.5),
         ),
         actions: [
@@ -559,14 +588,20 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
             const Text(
               '本机模式：数据只存在这台手机上，不联网、不登录账号。',
               style: TextStyle(
-                  fontSize: 13, height: 1.55, fontWeight: FontWeight.w600),
+                fontSize: 13,
+                height: 1.55,
+                fontWeight: FontWeight.w600,
+              ),
             ),
             const SizedBox(height: 6),
             const Text(
               '查、改、扫码、蓝牙打印都能用；以后想同步时点下面的按钮登录坚果云，'
               '本机库存会保留。',
               style: TextStyle(
-                  fontSize: 11.5, height: 1.5, color: AppColors.placeholder),
+                fontSize: 11.5,
+                height: 1.5,
+                color: AppColors.placeholder,
+              ),
             ),
             const SizedBox(height: 10),
             FilledButton.tonalIcon(
@@ -581,15 +616,13 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     final (text, color) = switch (sync?.phase) {
       SyncPhase.syncing => ('正在同步…', AppColors.accent),
       SyncPhase.online => (
-          app.mode == SyncMode.cloud ? '已连上坚果云，自动同步' : '在线，已和电脑同步',
-          AppColors.ok
-        ),
+        app.mode == SyncMode.cloud ? '已连上坚果云，自动同步' : '在线，已和电脑同步',
+        AppColors.ok,
+      ),
       SyncPhase.offline => (
-          app.mode == SyncMode.cloud
-              ? '未连上坚果云，改动先存在本机'
-              : '离线，数据在本机可用',
-          AppColors.warn
-        ),
+        app.mode == SyncMode.cloud ? '未连上坚果云，改动先存在本机' : '离线，数据在本机可用',
+        AppColors.warn,
+      ),
       _ => ('等待第一次同步', AppColors.muted),
     };
     final stats = _stats;
@@ -601,12 +634,14 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
               sync.pendingCount > 0
                   ? '${sync.pendingCount} 条待同步'
                   : (sync.conflictCount > 0
-                      ? '${sync.conflictCount} 条冲突'
-                      : '已同步'),
+                        ? '${sync.conflictCount} 条冲突'
+                        : '已同步'),
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
-                color: sync.conflictCount > 0 ? AppColors.warn : AppColors.muted,
+                color: sync.conflictCount > 0
+                    ? AppColors.warn
+                    : AppColors.muted,
               ),
             ),
       child: Column(
@@ -615,7 +650,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           Text(
             text,
             style: TextStyle(
-                fontSize: 13, fontWeight: FontWeight.w600, color: color),
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
           ),
           const SizedBox(height: 4),
           KvRow(
@@ -639,7 +677,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
             Text(
               sync.lastError!,
               style: const TextStyle(
-                  fontSize: 12, height: 1.5, color: AppColors.warn),
+                fontSize: 12,
+                height: 1.5,
+                color: AppColors.warn,
+              ),
             ),
           ],
           const SizedBox(height: 10),
@@ -667,7 +708,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                 TextButton(
                   onPressed: _confirmDavLogout,
                   style: TextButton.styleFrom(
-                      foregroundColor: AppColors.danger),
+                    foregroundColor: AppColors.danger,
+                  ),
                   child: const Text('退出登录'),
                 ),
             ],
@@ -678,7 +720,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                 ? '坚果云连不上也能查、能改；改动用发件箱存在本机，连上后自动按顺序同步。'
                 : '电脑不在线也能查、能改；改动用发件箱存在本机，连上电脑后自动按顺序同步。',
             style: const TextStyle(
-                fontSize: 11.5, height: 1.45, color: AppColors.placeholder),
+              fontSize: 11.5,
+              height: 1.45,
+              color: AppColors.placeholder,
+            ),
           ),
         ],
       ),
@@ -695,22 +740,20 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
     final (statusText, statusColor) = switch (app.mode) {
       SyncMode.local => ('本机模式：不联网，数据只在这台手机上', AppColors.muted),
       SyncMode.cloud => switch (app.sync?.phase) {
-          SyncPhase.online => ('已连上坚果云', AppColors.ok),
-          SyncPhase.syncing => ('正在同步…', AppColors.accent),
-          SyncPhase.offline => ('未连上坚果云', AppColors.warn),
-          _ => ('还没同步过', AppColors.muted),
-        },
+        SyncPhase.online => ('已连上坚果云', AppColors.ok),
+        SyncPhase.syncing => ('正在同步…', AppColors.accent),
+        SyncPhase.offline => ('未连上坚果云', AppColors.warn),
+        _ => ('还没同步过', AppColors.muted),
+      },
       _ => switch (app.conn) {
-          ConnState.online => (
-              health == null
-                  ? '已连接'
-                  : '已连接 · ${health.app} ${health.appVersion}',
-              AppColors.ok
-            ),
-          ConnState.checking => ('正在连接电脑…', AppColors.accent),
-          ConnState.offline => ('连不上电脑', AppColors.warn),
-          ConnState.unknown => ('还没检查', AppColors.muted),
-        },
+        ConnState.online => (
+          health == null ? '已连接' : '已连接 · ${health.app} ${health.appVersion}',
+          AppColors.ok,
+        ),
+        ConnState.checking => ('正在连接电脑…', AppColors.accent),
+        ConnState.offline => ('连不上电脑', AppColors.warn),
+        ConnState.unknown => ('还没检查', AppColors.muted),
+      },
     };
 
     return ListView(
@@ -721,15 +764,15 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           trailing: app.mode == SyncMode.local
               ? null
               : (app.mode == SyncMode.cloud
-                  ? ConnBadge(
-                      conn: app.conn,
-                      textStyle: TextStyle(
-                        fontSize: 12,
-                        color: statusColor,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    )
-                  : ConnBadge(conn: app.conn)),
+                    ? ConnBadge(
+                        conn: app.conn,
+                        textStyle: TextStyle(
+                          fontSize: 12,
+                          color: statusColor,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      )
+                    : ConnBadge(conn: app.conn)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -759,7 +802,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                   Text(
                     app.sync!.lastError!,
                     style: const TextStyle(
-                        fontSize: 12, height: 1.5, color: AppColors.warn),
+                      fontSize: 12,
+                      height: 1.5,
+                      color: AppColors.warn,
+                    ),
                   ),
                 ],
                 if (app.lastChecked != null)
@@ -774,12 +820,14 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                           ? null
                           : app.checkConnection,
                       child: Text(
-                          app.conn == ConnState.checking ? '检查中…' : '重新检查'),
+                        app.conn == ConnState.checking ? '检查中…' : '重新检查',
+                      ),
                     ),
                     TextButton(
                       onPressed: _confirmDavLogout,
                       style: TextButton.styleFrom(
-                          foregroundColor: AppColors.danger),
+                        foregroundColor: AppColors.danger,
+                      ),
                       child: const Text('退出登录'),
                     ),
                   ],
@@ -790,7 +838,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                   '不登录账号、不访问网络。本地库、扫码和蓝牙打印都照常可用；'
                   '想同步时点「登录并同步」。',
                   style: TextStyle(
-                      fontSize: 12, height: 1.5, color: AppColors.placeholder),
+                    fontSize: 12,
+                    height: 1.5,
+                    color: AppColors.placeholder,
+                  ),
                 ),
                 const SizedBox(height: 10),
                 FilledButton.tonalIcon(
@@ -807,7 +858,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                     '换过 Wi-Fi 的话点「重新检查」——同一台电脑换了 IP，'
                     'App 会用 mDNS 自己把它找回来。',
                     style: TextStyle(
-                        fontSize: 12, height: 1.5, color: AppColors.warn),
+                      fontSize: 12,
+                      height: 1.5,
+                      color: AppColors.warn,
+                    ),
                   ),
                 ],
                 const SizedBox(height: 6),
@@ -826,18 +880,16 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                     label: '接口版本',
                     value: 'api ${health.api} · schema ${health.schema}',
                   ),
-                  KvRow(
-                    label: '传输',
-                    value: health.tls ? 'HTTPS' : '明文 HTTP',
-                  ),
+                  KvRow(label: '传输', value: health.tls ? 'HTTPS' : '明文 HTTP'),
                   KvRow(label: '电脑时间', value: health.serverTime),
                 ],
                 if (app.lastChecked != null)
                   KvRow(label: '上次检查', value: _time(app.lastChecked)),
                 const SizedBox(height: 10),
                 OutlinedButton(
-                  onPressed:
-                      app.conn == ConnState.checking ? null : app.checkConnection,
+                  onPressed: app.conn == ConnState.checking
+                      ? null
+                      : app.checkConnection,
                   child: Text(app.conn == ConnState.checking ? '检查中…' : '重新检查'),
                 ),
               ] else ...[
@@ -845,7 +897,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                 const Text(
                   '还没有登录。点下面的按钮用坚果云账号登录，或者只在手机上使用。',
                   style: TextStyle(
-                      fontSize: 12, height: 1.5, color: AppColors.placeholder),
+                    fontSize: 12,
+                    height: 1.5,
+                    color: AppColors.placeholder,
+                  ),
                 ),
                 const SizedBox(height: 10),
                 FilledButton.tonalIcon(
@@ -873,6 +928,49 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         ],
         const SizedBox(height: 10),
         SectionCard(
+          title: '焊接 3D 画质',
+          child: Column(
+            children: [
+              const Text(
+                '画质越低越流畅：按 CSS 尺寸 × 画质上限渲染 3D 画布。',
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+              const SizedBox(height: 6),
+              for (final option in const [
+                (1.5, '流畅', '默认，最省电'),
+                (2.0, '标准', '清晰一些'),
+                (3.0, '高清', '最清晰，发热也最大'),
+              ])
+                // SectionCard 自带背景色：ListTile 必须有自己的 Material，
+                // 否则 Flutter 会断言「背景/水波纹会被挡住」
+                Material(
+                  type: MaterialType.transparency,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      option.$2,
+                      style: const TextStyle(fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      option.$3,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    trailing: (_quality == option.$1)
+                        ? const Icon(
+                            Icons.check_rounded,
+                            size: 18,
+                            color: AppColors.accent,
+                          )
+                        : null,
+                    onTap: () => _setQuality(option.$1),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        SectionCard(
           title: '版本与更新',
           trailing: _downloading
               ? const Text(
@@ -880,14 +978,15 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                   style: TextStyle(fontSize: 12, color: AppColors.accent),
                 )
               : _pending != null
-                  ? Text(
-                      '待安装 ${_pending!.record.versionName}',
-                      style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.ok),
-                    )
-                  : null,
+              ? Text(
+                  '待安装 ${_pending!.record.versionName}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.ok,
+                  ),
+                )
+              : null,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -898,7 +997,8 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
               if (_release != null) ...[
                 KvRow(
                   label: '新版本',
-                  value: '${_release!.versionName}'
+                  value:
+                      '${_release!.versionName}'
                       '（${_release!.versionCode}）· ${_release!.sizeText}',
                 ),
                 if (_release!.notes.trim().isNotEmpty)
@@ -907,7 +1007,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                     child: Text(
                       _release!.notes.trim(),
                       style: const TextStyle(
-                          fontSize: 12.5, height: 1.5, color: AppColors.text),
+                        fontSize: 12.5,
+                        height: 1.5,
+                        color: AppColors.text,
+                      ),
                     ),
                   ),
               ],
@@ -932,7 +1035,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                 Text(
                   _hint!,
                   style: const TextStyle(
-                      fontSize: 12, height: 1.5, color: AppColors.muted),
+                    fontSize: 12,
+                    height: 1.5,
+                    color: AppColors.muted,
+                  ),
                 ),
               ],
               if (_error != null) ...[
@@ -940,14 +1046,14 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                 Text(
                   _error!,
                   style: const TextStyle(
-                      fontSize: 12, height: 1.5, color: AppColors.danger),
+                    fontSize: 12,
+                    height: 1.5,
+                    color: AppColors.danger,
+                  ),
                 ),
               ],
               const SizedBox(height: 12),
-              FilledButton(
-                onPressed: _updateAction,
-                child: Text(_updateLabel),
-              ),
+              FilledButton(onPressed: _updateAction, child: Text(_updateLabel)),
               if ((_release != null || _pending != null) && !_downloading)
                 Padding(
                   padding: const EdgeInsets.only(top: 4),
@@ -975,7 +1081,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                   '改数量/备注/料号、清空格位、待入库增删改会先存本机，'
                   '回网后自动同步。',
                   style: TextStyle(
-                      fontSize: 12, height: 1.5, color: AppColors.muted),
+                    fontSize: 12,
+                    height: 1.5,
+                    color: AppColors.muted,
+                  ),
                 ),
               ),
             ],

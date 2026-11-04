@@ -210,6 +210,13 @@ void main() {
     );
     await tester.pump(); // 等 _restorePending 的 async 回调 setState
 
+    // 设置页在「版本与更新」前面还有画质等卡片，安装按钮可能在首屏之外
+    await tester.scrollUntilVisible(
+      find.text('安装更新（1.0.4）'),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+
     // 没有再走「检查更新 → 下载」：按钮直接就是安装已下好的包
     expect(find.text('安装更新（1.0.4）'), findsOneWidget);
     expect(find.textContaining('安装包已经下载好了'), findsOneWidget);

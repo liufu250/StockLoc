@@ -49,59 +49,54 @@ class _HomeShellState extends State<HomeShell> {
       ],
     );
 
-    // 横屏：页签收进左侧栏，底部不再有页签
-    if (landscape) {
-      return Scaffold(
-        body: SafeArea(
-          child: Row(
-            children: [
-              _rail(context),
-              Expanded(child: content),
-            ],
-          ),
-        ),
-      );
-    }
-
+    // 横竖屏共用**同一棵树**（只换 Flex 方向和栏的位置）：
+    // 旋转时不重建页面，3D、搜索框、二级详情都不会丢状态。
     return Scaffold(
       body: SafeArea(
         bottom: false,
-        child: Column(
+        child: Flex(
+          direction: landscape ? Axis.horizontal : Axis.vertical,
           children: [
-            if (showTitle)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: Row(
-                  children: [
-                    const Text(
-                      '库位管家',
-                      style: TextStyle(
-                        fontSize: 34,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.text,
-                        letterSpacing: 0.37,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: SyncBadge(
-                          phase: sync?.phase ?? SyncPhase.idle,
-                          conn: app.conn,
-                          mode: app.mode,
-                          lastSyncAt: sync?.lastSyncAt,
-                          pending: sync?.pendingCount ?? 0,
-                          conflicts: sync?.conflictCount ?? 0,
-                          onTap: () => app.syncNow(),
+            // 0: 横屏左侧栏 / 竖屏占位
+            landscape ? _rail(context) : const SizedBox.shrink(),
+            // 1: 竖屏大标题 / 横屏占位
+            !landscape && showTitle
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: Row(
+                      children: [
+                        const Text(
+                          '库位管家',
+                          style: TextStyle(
+                            fontSize: 34,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.text,
+                            letterSpacing: 0.37,
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: SyncBadge(
+                              phase: sync?.phase ?? SyncPhase.idle,
+                              conn: app.conn,
+                              mode: app.mode,
+                              lastSyncAt: sync?.lastSyncAt,
+                              pending: sync?.pendingCount ?? 0,
+                              conflicts: sync?.conflictCount ?? 0,
+                              onTap: () => app.syncNow(),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              ),
+                  )
+                : const SizedBox.shrink(),
+            // 2: 内容区（位置固定，旋转时 element 不会换位置）
             Expanded(child: content),
-            _tabBar(context),
+            // 3: 竖屏底部页签 / 横屏占位
+            landscape ? const SizedBox.shrink() : _tabBar(context),
           ],
         ),
       ),

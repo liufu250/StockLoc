@@ -12,6 +12,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -19,6 +20,30 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import '../theme.dart';
+
+/// 探针包：只打点、不做任何优化（`--dart-define=WELD_BASELINE=true`）。
+///
+/// 「优化前/优化后」用同一份代码量，差别只有这个开关：关掉 gzip、
+/// 关掉 dpr 上限（画质 0 = 不改 devicePixelRatio）、关掉空闲暂停。
+const bool kWeldBaseline = bool.fromEnvironment('WELD_BASELINE');
+
+/// 打点日志开关（`--dart-define=WELD_PERF=true`）；正式包不打印。
+const bool kWeldPerfLog = bool.fromEnvironment('WELD_PERF');
+
+/// 一次 HTTP 发送的记账（t1 = 开始写响应，t2 = 写完）。
+class WeldSendStats {
+  WeldSendStats({
+    required this.began,
+    required this.finished,
+    required this.bytes,
+    required this.gzip,
+  });
+
+  final DateTime began;
+  final DateTime finished;
+  final int bytes;
+  final bool gzip;
+}
 
 /// 本机环回 HTTP 服务：只服务一份 HTML。
 ///
@@ -32,6 +57,12 @@ class WeldHtmlServer {
   HttpServer? _server;
   File? _file;
 
+  /// 画质 = `devicePixelRatio` 上限；0 = 不改（探针基线用）。
+  double _quality = 0;
+
+  /// 最近一次发送的 t1 / t2 字节数（给加载打点用）。
+  WeldSendStats? lastSend;
+
   /// 只读文件开头这么多字节，用来找 `<head>` 的插入点。
   static const int _probeBytes = 64 * 1024;
 
@@ -41,8 +72,9 @@ class WeldHtmlServer {
     return 'http://127.0.0.1:${server.port}/board.html';
   }
 
-  Future<String> start(String path) async {
+  Future<String> start(String path, {double quality = 0}) async {
     await stop();
+    _quality = quality;
     final file = File(path);
     _file = file;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -67,7 +99,14 @@ class WeldHtmlServer {
           charset: 'utf-8',
         );
         response.headers.set('Cache-Control', 'no-store');
-        await _send(response, current);
+        // 本机环回：gzip 只是省拷贝/解码，主要还是靠浏览器缓存；探针基线关掉
+        final accept = (request.headers.value('accept-encoding') ?? '')
+            .toLowerCase();
+        await _send(
+          response,
+          current,
+          gzipOk: !kWeldBaseline && accept.contains('gzip'),
+        );
         await response.close();
       } catch (_) {
         try {
@@ -78,8 +117,16 @@ class WeldHtmlServer {
     return url!;
   }
 
-  /// 流式转发文件，并在 `<head>` 之后插一段样式（原文件不动）。
-  Future<void> _send(HttpResponse response, File file) async {
+  /// 转发文件，并在 `<head>` 之后插样式 + 渲染脚本（原文件不动）。
+  ///
+  /// 支持 gzip 的客户端走 `_ensureGzip` 的缓存文件：19MB 的页面只压一次，
+  /// 之后每次打开都是直接读那个 1.x MB 的 `.gz`。
+  Future<void> _send(
+    HttpResponse response,
+    File file, {
+    required bool gzipOk,
+  }) async {
+    final began = DateTime.now();
     final length = await file.length();
     final handle = await file.open();
     Uint8List probe;
@@ -89,19 +136,89 @@ class WeldHtmlServer {
       await handle.close();
     }
     final at = _styleInsertOffset(probe);
-    final style = utf8.encode(
-      '<style id="stockloc-hide">$weld3dCss</style>',
-    );
     if (at == null) {
       // 结构不认识的页面：老老实实原样发，靠加载完成后的运行时注入兜底
       response.contentLength = length;
       await response.addStream(file.openRead());
+      lastSend = WeldSendStats(
+        began: began,
+        finished: DateTime.now(),
+        bytes: length,
+        gzip: false,
+      );
       return;
     }
-    response.contentLength = length + style.length;
+    final injection = _injection();
+    if (gzipOk) {
+      final gz = await _ensureGzip(file, at, probe.sublist(0, at), injection);
+      final size = await gz.length();
+      response.headers.set('Content-Encoding', 'gzip');
+      response.headers.set('Vary', 'Accept-Encoding');
+      response.contentLength = size;
+      await response.addStream(gz.openRead());
+      lastSend = WeldSendStats(
+        began: began,
+        finished: DateTime.now(),
+        bytes: size,
+        gzip: true,
+      );
+      return;
+    }
+    response.contentLength = length + injection.length;
     response.add(probe.sublist(0, at));
-    response.add(style);
+    response.add(injection);
     await response.addStream(file.openRead(at));
+    lastSend = WeldSendStats(
+      began: began,
+      finished: DateTime.now(),
+      bytes: length + injection.length,
+      gzip: false,
+    );
+  }
+
+  /// 注入的内容：先样式（页面脚本之前就要生效），再渲染脚本（先于页面脚本跑）。
+  Uint8List _injection() {
+    final cap = kWeldBaseline ? 0.0 : _quality;
+    return utf8.encode(
+      '<style id="stockloc-hide">$weld3dCss</style>'
+      '<script id="stockloc-perf">'
+      '${weldPerfJs(dprCap: cap, pause: !kWeldBaseline)}'
+      '</script>',
+    );
+  }
+
+  /// 画质标记：0 = 原始 dpr（探针基线），否则 `q1_5` / `q2_0` / `q3_0`。
+  String get _qualityTag => _quality <= 0
+      ? 'raw'
+      : 'q${_quality.toStringAsFixed(1).replaceAll('.', '_')}';
+
+  /// 压缩结果的磁盘缓存：按 mtime 判断新鲜度，只压一次。
+  ///
+  /// 压缩放到独立 isolate 里跑：19MB → 4.4MB 在本机要好几秒，放在 UI
+  /// isolate 上会把首次打开卡住（实测 t1→t2 从 0.85s 掉到 4.5s）。
+  Future<File> _ensureGzip(
+    File source,
+    int at,
+    Uint8List head,
+    Uint8List injection,
+  ) async {
+    final gzPath = '${source.path}.$_qualityTag.stockloc.gz';
+    final gz = File(gzPath);
+    final srcStat = await source.stat();
+    if (await gz.exists()) {
+      final st = await gz.stat();
+      if (st.size > 0 && !st.modified.isBefore(srcStat.modified)) return gz;
+    }
+    await Isolate.run(
+      () => _compressBoard(
+        sourcePath: source.path,
+        insertAt: at,
+        head: head,
+        injection: injection,
+        targetPath: gzPath,
+      ),
+    );
+    return gz;
   }
 
   /// `<head>` 结束的位置；找不到就 null。
@@ -115,6 +232,37 @@ class WeldHtmlServer {
       return end + 1;
     }
     return null;
+  }
+
+  /// 独立 isolate 里做的实际压缩（只传路径/字节，不传 File）。
+  static Future<void> _compressBoard({
+    required String sourcePath,
+    required int insertAt,
+    required Uint8List head,
+    required Uint8List injection,
+    required String targetPath,
+  }) async {
+    final source = File(sourcePath);
+    final tmp = File('$targetPath.tmp');
+    final sink = tmp.openWrite();
+    try {
+      Stream<List<int>> body() async* {
+        yield head;
+        yield injection;
+        yield* source.openRead(insertAt);
+      }
+
+      await body().transform(gzip.encoder).pipe(sink);
+      await tmp.rename(targetPath);
+    } catch (_) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   Future<void> stop() async {
@@ -329,6 +477,101 @@ const String weldBridgeJs = r'''
     }
     return false;
   };
+  // 3D 首帧：画布出现、尺寸非零，再等两帧确认真的画了，然后回传时间戳。
+  (function watch3d() {
+    var n = 0;
+    var timer = setInterval(function () {
+      var el = null;
+      try {
+        el = document.getElementById("smt-engine-canvas")
+          || document.querySelector("#te canvas");
+      } catch (e) {}
+      if (el && el.width > 0 && el.height > 0 && el.clientWidth > 0) {
+        clearInterval(timer);
+        try {
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+              var T = window.__weldTiming || {};
+              T.first3d = performance.now();
+              var info = "none";
+              try {
+                info = el.width + "x" + el.height +
+                  " css " + Math.round(el.clientWidth) + "x" +
+                  Math.round(el.clientHeight) + " dpr " +
+                  (window.devicePixelRatio || 1).toFixed(2);
+              } catch (e) {}
+              post({
+                type: "timing",
+                dcl: T.dcl || 0,
+                loaded: T.loaded || 0,
+                first3d: T.first3d,
+                cap: window.__weldQualityCap || 0,
+                canvases: document.querySelectorAll("canvas").length,
+                canvas: info
+              });
+              if (window.__weldAllowPause) window.__weldAllowPause();
+            });
+          });
+        } catch (e) {}
+        return;
+      }
+      if (++n > 240) clearInterval(timer);
+    }, 125);
+  })();
+
+  // 锁定自由旋转：超过 8px 的拖动在捕获阶段拦掉，页面自己的轨道控制收不到；
+  // 点击（<8px）照旧，元件定位不受影响。顺带回传一次「视图已锁定」。
+  (function lockRotate() {
+    var drag = null;
+    var all = docs();
+    for (var d = 0; d < all.length; d++) {
+      var doc = all[d];
+      var canvas = null;
+      try {
+        canvas = doc.getElementById("smt-engine-canvas")
+          || doc.querySelector("#te canvas");
+      } catch (e) {}
+      if (!canvas || canvas.__weldLock) continue;
+      canvas.__weldLock = true;
+      canvas.addEventListener("pointerdown", function (ev) {
+        drag = { x: ev.clientX, y: ev.clientY, told: false };
+      }, true);
+      canvas.addEventListener("pointermove", function (ev) {
+        if (!drag) return;
+        var dx = ev.clientX - drag.x;
+        var dy = ev.clientY - drag.y;
+        if (dx * dx + dy * dy <= 64) return;
+        if (!drag.told) {
+          drag.told = true;
+          post({ type: "locked" });
+        }
+        try { ev.stopPropagation(); } catch (e) {}
+        try { ev.preventDefault(); } catch (e) {}
+      }, true);
+      canvas.addEventListener("pointerup", function () { drag = null; }, true);
+      canvas.addEventListener("pointercancel", function () { drag = null; }, true);
+    }
+  })();
+
+  // 预设视角：页面自带同名按钮就点它（电脑版有这排，手机版不渲染）；
+  // 没有就返回空串，由 Dart 侧把整个 WebView 翻转（页面一个字节都不动）。
+  window.__weldView = function (label) {
+    var nodes = [];
+    var all = docs();
+    for (var d = 0; d < all.length; d++) {
+      try {
+        nodes = nodes.concat(Array.prototype.slice.call(
+          all[d].querySelectorAll("div,button,a,span")));
+      } catch (e) {}
+    }
+    for (var i = 0; i < nodes.length; i++) {
+      if (text(nodes[i]) === label) {
+        try { nodes[i].click(); return "page"; } catch (e) {}
+      }
+    }
+    return "";
+  };
+
   window.__weldCanvas = function () {
     var count = 0;
     var all = docs();
@@ -402,6 +645,134 @@ const String weld3dDegradedCss = r'''
 #smt-ui-container>.container_nNYA->div[class*="smt-preview-header-wrap"] div[class*="weld_phone_header"]{display:flex!important;}
 #te{top:40px!important;height:calc(100vh - 40px)!important;}
 ''';
+
+/// 渲染侧脚本：**必须排在页面自己的脚本之前**（服务端塞在 `<head>` 后面）。
+///
+/// 做三件事：
+/// 1. 画质：把 `devicePixelRatio` 封顶到 [dprCap]（1.5 / 2.0 / 3.0），
+///    3D 引擎按物理像素分配画布，1080 宽的屏从 2.625 倍降到 1.5 倍 ≈ 省 3 倍像素；
+/// 2. 空闲暂停：[pause] 为真时，1.5 秒没有鼠标/触摸输入就停掉 rAF 循环，
+///    有输入立刻恢复；3D 出来之前不许停（否则引擎初始化会被卡住）；
+/// 3. 打点：`DOMContentLoaded`/`load` 时间戳，以及按需开启的帧率统计。
+String weldPerfJs({double dprCap = 0, bool pause = true}) {
+  final cap = dprCap <= 0 ? '0' : dprCap.toStringAsFixed(1);
+  final allowPause = pause ? 'true' : 'false';
+  return """
+(function () {
+  var CAP = $cap;
+  try {
+    var real = window.devicePixelRatio || 1;
+    if (CAP > 0 && CAP < real) {
+      Object.defineProperty(window, "devicePixelRatio",
+        { configurable: true, get: function () { return CAP; } });
+    }
+    window.__weldQualityCap = CAP > 0 ? CAP : real;
+  } catch (e) {}
+
+  var T = window.__weldTiming =
+    { start: (performance.now ? performance.now() : 0), dcl: 0, loaded: 0, first3d: 0 };
+  try {
+    document.addEventListener("DOMContentLoaded",
+      function () { T.dcl = performance.now(); }, true);
+    window.addEventListener("load",
+      function () { T.loaded = performance.now(); }, true);
+  } catch (e) {}
+
+  var raf = window.requestAnimationFrame.bind(window);
+  var caf = window.cancelAnimationFrame.bind(window);
+  // 3D 出来之前不许暂停：否则引擎初始化的 rAF 会被排队，首帧永远等不到
+  var paused = false, allowPause = false;
+  var nextId = 1, natives = {}, queued = [], idle = null;
+
+  window.requestAnimationFrame = function (cb) {
+    var id = nextId++;
+    natives[id] = raf(function (t) {
+      delete natives[id];
+      if (!paused) {
+        try { cb(t); } catch (e) {}
+        return;
+      }
+      queued.push({ id: id, cb: cb });
+      if (queued.length > 8) queued.shift();
+    });
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (natives[id] != null) {
+      try { caf(natives[id]); } catch (e) {}
+      delete natives[id];
+    }
+    queued = queued.filter(function (e) { return e.id !== id; });
+  };
+
+  function pauseNow() { if (!allowPause || paused) return; paused = true; }
+  function resumeNow() {
+    if (!paused) return;
+    paused = false;
+    var q = queued;
+    queued = [];
+    for (var i = 0; i < q.length; i++) {
+      try { q[i].cb(performance.now()); } catch (e) {}
+    }
+  }
+  function arm() {
+    if (!allowPause) return;
+    if (idle) clearTimeout(idle);
+    idle = setTimeout(pauseNow, 1500);
+  }
+  window.__weldPause = pauseNow;
+  window.__weldResume = function () { resumeNow(); arm(); };
+  window.__weldAllowPause = function () { allowPause = $allowPause; arm(); };
+  try {
+    ["pointerdown", "mousedown", "wheel", "touchstart", "touchmove", "keydown"]
+      .forEach(function (name) {
+        window.addEventListener(name, function () { resumeNow(); arm(); },
+          { passive: true, capture: true });
+      });
+  } catch (e) {}
+
+  // ---- 帧率统计：按需开一个窗口，取的时候一次性返回 ----
+  var stats = null;
+  window.__weldFramesStart = function (ms) {
+    resumeNow();
+    stats = { t0: performance.now(), ms: ms || 3000, gaps: [], last: 0, long: 0 };
+    var tick = function (t) {
+      if (!stats) return;
+      if (stats.last) {
+        var gap = t - stats.last;
+        stats.gaps.push(gap);
+        if (gap > 33.4) stats.long++;
+      }
+      stats.last = t;
+      if (t - stats.t0 < stats.ms) { raf(tick); return; }
+      arm();
+    };
+    raf(tick);
+    return "1";
+  };
+  window.__weldFramesTake = function () {
+    var s = stats;
+    stats = null;
+    if (!s || s.gaps.length < 4) return JSON.stringify({ fps: 0 });
+    var gaps = s.gaps.slice().sort(function (a, b) { return a - b; });
+    function pct(p) {
+      return gaps[Math.min(gaps.length - 1,
+        Math.max(0, Math.round((gaps.length - 1) * p)))];
+    }
+    var span = s.last - s.t0;
+    var max = gaps.length ? gaps[gaps.length - 1] : 0;
+    return JSON.stringify({
+      fps: span > 0 ? Math.round((s.gaps.length + 1) * 1000 / span * 10) / 10 : 0,
+      p50: Math.round(pct(0.5)),
+      p95: Math.round(pct(0.95)),
+      max: Math.round(max),
+      longFrames: s.long,
+      samples: s.gaps.length
+    });
+  };
+})();
+""";
+}
 
 /// 注入样式（幂等：只在内容变了时更新，不重复插节点）。
 ///
@@ -509,8 +880,16 @@ class WeldInjection {
     }
   }
 
-  static bool _fit(Object? raw) =>
-      _decode(raw)?['ok'] == true;
+  /// 只复核画布有没有铺满（不再下发注入脚本）。
+  Future<bool> refit() async => _fit(await _eval(weld3dFitJs));
+
+  /// 撤销降级：恢复「只留 3D」的样式，再点一次 3D。
+  Future<void> undoDegrade() async {
+    await _eval(weld3dJs());
+    await _eval(weld3dEnsure3dJs);
+  }
+
+  static bool _fit(Object? raw) => _decode(raw)?['ok'] == true;
 
   static Map<String, dynamic>? _decode(Object? raw) {
     if (raw is Map) return {for (final e in raw.entries) '${e.key}': e.value};
@@ -521,7 +900,9 @@ class WeldInjection {
       }
       try {
         final decoded = jsonDecode(text);
-        if (decoded is Map) return {for (final e in decoded.entries) '${e.key}': e.value};
+        if (decoded is Map) {
+          return {for (final e in decoded.entries) '${e.key}': e.value};
+        }
       } catch (_) {}
     }
     return null;
@@ -533,12 +914,24 @@ class WeldBoardView extends StatefulWidget {
   const WeldBoardView({
     super.key,
     required this.htmlPath,
+    this.quality = 1.5,
+    this.visible = true,
     this.onRowTapped,
     this.onReady,
     this.onDegraded,
+    this.onLocked,
   });
 
   final String htmlPath;
+
+  /// 画质 = `devicePixelRatio` 上限：1.5 流畅 / 2.0 标准 / 3.0 高清。
+  final double quality;
+
+  /// 页签是否可见（IndexedStack 保活时靠它暂停/恢复页面渲染）。
+  final bool visible;
+
+  /// 用户拖了超过 8px：视角锁着，提示一句。
+  final VoidCallback? onLocked;
 
   /// 页面里点了某一行：回传这一行的位号（清单据此高亮）。
   final void Function(List<String> refs)? onRowTapped;
@@ -564,6 +957,12 @@ class WeldBoardViewState extends State<WeldBoardView> {
   String? _error;
   bool _started = false;
 
+  /// 点开板子的时刻（t0，加载打点用）。
+  DateTime? _loadT0;
+
+  /// 底面：把 WebView 整体翻过来（页面没有视角接口时的兜底）。
+  bool _flipped = false;
+
   /// 3D 没画出来：页面已经退回简图，原生按钮放行了。
   bool get degraded => _degraded;
 
@@ -578,18 +977,23 @@ class WeldBoardViewState extends State<WeldBoardView> {
   @override
   void didUpdateWidget(covariant WeldBoardView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.htmlPath != widget.htmlPath) {
+    // 换板子 / 换画质都要重新起服务（注入的脚本按画质生成）
+    if (oldWidget.htmlPath != widget.htmlPath ||
+        oldWidget.quality != widget.quality) {
       _ready = false;
       _degraded = false;
       _progress = 0;
       _failed = false;
       _boot();
+      return;
     }
+    if (oldWidget.visible != widget.visible) setVisible(widget.visible);
   }
 
   Future<void> _boot() async {
+    final t0 = DateTime.now();
     try {
-      final url = await _server.start(widget.htmlPath);
+      final url = await _server.start(widget.htmlPath, quality: widget.quality);
       if (!mounted) return;
       final controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -624,6 +1028,7 @@ class WeldBoardViewState extends State<WeldBoardView> {
         onMessageReceived: (message) => _onMessage(message.message),
       );
       if (!mounted) return;
+      _loadT0 = t0;
       setState(() => _web = controller);
       await controller.loadRequest(Uri.parse(url));
     } catch (error) {
@@ -660,6 +1065,15 @@ class WeldBoardViewState extends State<WeldBoardView> {
     if (!mounted || _injection != injection) return;
     setState(() => _degraded = true);
     widget.onDegraded?.call();
+    // 慢机器上 3D 首帧可能晚于 3 秒自查：再等 5 秒复核，画布补上了就撤销降级，
+    // 免得「3D 明明画出来了却提示已切简图」。
+    await Future<void>.delayed(const Duration(seconds: 5));
+    if (!mounted || _injection != injection) return;
+    if (!await injection.refit()) return;
+    await injection.undoDegrade();
+    if (!mounted) return;
+    setState(() => _degraded = false);
+    widget.onReady?.call();
   }
 
   void _onMessage(String raw) {
@@ -667,11 +1081,40 @@ class WeldBoardViewState extends State<WeldBoardView> {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return;
-      if (decoded['type'] != 'row') return;
-      final refs = decoded['refs'];
-      if (refs is! List) return;
-      widget.onRowTapped?.call([for (final item in refs) '$item']);
+      switch (decoded['type']) {
+        case 'row':
+          final refs = decoded['refs'];
+          if (refs is! List) return;
+          widget.onRowTapped?.call([for (final item in refs) '$item']);
+        case 'timing':
+          _logLoad(decoded);
+        case 'locked':
+          widget.onLocked?.call();
+      }
     } catch (_) {}
+  }
+
+  /// 加载打点：t1 服务开始写、t2 写完、t3 DOMContentLoaded、t4 3D 首帧。
+  ///
+  /// 页面里的 `performance.now()` 从导航开始算，所以 t3/t4 用 `t2 + 页面内耗时`。
+  void _logLoad(Map<dynamic, dynamic> timing) {
+    if (!kWeldPerfLog) return;
+    final t0 = _loadT0;
+    final send = _server.lastSend;
+    if (t0 == null || send == null) return;
+    final t1 = send.began.difference(t0).inMilliseconds;
+    final t2 = send.finished.difference(t0).inMilliseconds;
+    final dcl = (timing['dcl'] as num?)?.toDouble() ?? 0;
+    final first3d = (timing['first3d'] as num?)?.toDouble() ?? 0;
+    final t3 = t2 + dcl;
+    final t4 = t2 + first3d;
+    debugPrint(
+      '[weld-load] t0->t1=${t1}ms t1->t2=${t2 - t1}ms '
+      't2->t3=${(t3 - t2).round()}ms t3->t4=${(t4 - t3).round()}ms '
+      'total=${t4.round()}ms gzip=${send.gzip} bytes=${send.bytes} '
+      'cap=${timing['cap']} canvases=${timing['canvases']} '
+      'canvas=${timing['canvas']}',
+    );
   }
 
   /// 清单 → 页面：滚到这一行并点它自己的行单元格（选中/高亮）。
@@ -703,7 +1146,8 @@ class WeldBoardViewState extends State<WeldBoardView> {
   }
 
   /// 清单勾选 → 页面原生「已焊接」框（单向，原生不回写）。
-  Future<bool> setWelded(List<String> refs, bool checked) async {    final web = _web;
+  Future<bool> setWelded(List<String> refs, bool checked) async {
+    final web = _web;
     if (web == null) return false;
     try {
       final result = await web.runJavaScriptReturningResult(
@@ -746,6 +1190,68 @@ class WeldBoardViewState extends State<WeldBoardView> {
     }
   }
 
+  /// 预设视角：`顶面` / `底面`。
+  ///
+  /// 页面自己有点这排按钮（电脑版）就点它；手机版页面不渲染这排按钮，
+  /// 那就由这里把 WebView 整体翻过来（Flutter 侧 Transform，页面不动）。
+  /// 返回值 = 是不是我们翻的。
+  Future<bool> setBoardView(String label) async {
+    final web = _web;
+    if (web != null) {
+      try {
+        final raw = await web.runJavaScriptReturningResult(
+          'window.__weldView ? window.__weldView(${jsonEncode(label)}) : ""',
+        );
+        if (_unwrap(raw).replaceAll('"', '') == 'page') return false;
+      } catch (_) {}
+    }
+    if (!mounted) return false;
+    setState(() => _flipped = label == '底面');
+    return true;
+  }
+
+  /// 页签切走/切回：直接暂停/恢复页面渲染（不重新加载）。
+  void setVisible(bool visible) {
+    final web = _web;
+    if (web == null) return;
+    final call = visible ? '__weldResume' : '__weldPause';
+    unawaited(
+      web
+          .runJavaScript('window.$call ? window.$call() : 0')
+          .catchError((Object _) {}),
+    );
+  }
+
+  /// 探针用：量 [ms] 内的帧间隔，返回 `{fps,p50,p95,longFrames,samples}`。
+  Future<Map<String, dynamic>?> measureFrames({int ms = 3000}) async {
+    final web = _web;
+    if (web == null) return null;
+    try {
+      await web.runJavaScript(
+        'window.__weldFramesStart ? window.__weldFramesStart($ms) : 0',
+      );
+      await Future<void>.delayed(Duration(milliseconds: ms + 300));
+      final raw = await web.runJavaScriptReturningResult(
+        'window.__weldFramesTake ? window.__weldFramesTake() : "{}"',
+      );
+      final text = _unwrap(raw);
+      final decoded = jsonDecode(text);
+      if (decoded is Map) {
+        return {for (final e in decoded.entries) '${e.key}': e.value};
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// `runJavaScriptReturningResult` 可能带回一层引号/转义。
+  static String _unwrap(Object? raw) {
+    var text = '$raw'.trim();
+    if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+      text = text.substring(1, text.length - 1);
+    }
+    return text.replaceAll(r'\"', '"');
+  }
+
   Future<void> reload() async {
     final web = _web;
     if (web == null) {
@@ -775,7 +1281,12 @@ class WeldBoardViewState extends State<WeldBoardView> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (web != null) WebViewWidget(controller: web),
+          if (web != null)
+            // 底面：整体翻 180°，指针坐标由 Flutter 的命中测试一起翻
+            Transform.flip(
+              flipY: _flipped,
+              child: WebViewWidget(controller: web),
+            ),
           if (_failed)
             Center(
               child: Padding(

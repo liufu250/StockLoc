@@ -103,11 +103,15 @@ class _WeldPageState extends State<WeldPage> {
   ///
   /// 只跟右上角那个按钮走，**不记忆、进页面不自动转**：进页就转屏会让
   /// 用户按原来的坐标点哪里都没反应（看起来像整个界面点不动）。
-  bool _landscape = false;
   bool _visible = true;
 
-  /// 我们真的把屏幕锁成横屏了吗 —— 只有锁过才需要还原。
-  bool _landscapeLocked = false;
+  /// 屏幕方向：自动（跟随系统）/ 锁定横屏 / 锁定竖屏。
+  _Orient _orient = _Orient.auto;
+
+  /// 3D 画质 = `devicePixelRatio` 上限，设置页里改（默认流畅 1.5）。
+  /// 探针基线包用 0 = 不封顶。
+  double _quality = kWeldBaseline ? 0 : 2.0;
+  static const String _qualityKey = 'weld.quality';
 
   // 「从电脑取导出文件」的进度：阶段名 + 已收 / 总字节（见 _fetchBanner）
   String? _fetchStage;
@@ -122,11 +126,7 @@ class _WeldPageState extends State<WeldPage> {
     final visible = Visibility.of(context);
     if (visible != _visible) {
       _visible = visible;
-      if (visible) {
-        if (_landscape) _lockLandscape();
-      } else {
-        _restorePortrait();
-      }
+      if (!visible) _releaseOrient();
     }
     if (_started) return;
     _started = true;
@@ -135,10 +135,23 @@ class _WeldPageState extends State<WeldPage> {
     _boot();
   }
 
+  /// 设置页改了画质：重新读一次，值变了就让板图重建（会重新起本地服务）。
+  Future<void> _refreshQuality() async {
+    if (kWeldBaseline) return;
+    final raw = await _app?.database?.metaValue(_qualityKey);
+    final value = double.tryParse((raw ?? '').trim());
+    if (value == null || value <= 0 || value == _quality) return;
+    if (!mounted) return;
+    setState(() => _quality = value);
+  }
+
   Future<void> _boot() async {
     final db = _app?.database;
     if (db == null) return;
     final weldedOpen = (await db.metaValue(_weldedOpenKey) ?? '') == '1';
+    final storedQuality = double.tryParse(
+      (await db.metaValue(_qualityKey) ?? '').trim(),
+    );
     final desk = WeldDesk(
       db: db,
       onStockChanged: () => _app?.notifyLocalChange(),
@@ -149,6 +162,9 @@ class _WeldPageState extends State<WeldPage> {
     setState(() {
       _desk = desk;
       _weldedOpen = weldedOpen;
+      if (!kWeldBaseline && storedQuality != null && storedQuality > 0) {
+        _quality = storedQuality;
+      }
     });
     final initial = widget.initialBoardPath;
     if (initial != null) await _open(initial);
@@ -165,12 +181,15 @@ class _WeldPageState extends State<WeldPage> {
     if (version == _seenVersion) return;
     _seenVersion = version;
     _desk?.reloadInventory();
+    unawaited(_refreshQuality());
   }
 
   @override
   void dispose() {
-    // 离开焊接页无条件回到竖屏，否则整个 App 卡在横屏
-    _restorePortrait();
+    // 离开焊接页交还方向（系统自动旋转），别把整个 App 卡在某个方向
+    if (_orient != _Orient.auto) {
+      SystemChrome.setPreferredOrientations(const []);
+    }
     _debounceTimer?.cancel();
     _app?.removeListener(_onAppChanged);
     _desk?.removeListener(_onDeskChanged);
@@ -180,34 +199,57 @@ class _WeldPageState extends State<WeldPage> {
     super.dispose();
   }
 
-  // ---------------- 横屏 ----------------
+  // ---------------- 屏幕方向：自动 / 锁定横屏 / 锁定竖屏 ----------------
+  //
+  // 默认「自动」= 空数组，交还给系统自动旋转开关；进页面不强制任何方向。
+  // 离开页面也回到自动，别的页面一律跟随系统。
 
-  Future<void> _lockLandscape() async {
-    _landscapeLocked = true;
-    await SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
-  }
-
-  void _restorePortrait() {
-    if (!_landscapeLocked) return;
-    _landscapeLocked = false;
-    // 平板要能锁回竖屏，所以明确给两个竖屏方向，不能传空数组
-    SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.portraitDown,
-    ]);
-  }
-
-  Future<void> _toggleLandscape() async {
-    final next = !_landscape;
-    setState(() => _landscape = next);
-    if (next) {
-      await _lockLandscape();
-    } else {
-      _restorePortrait();
+  /// 顶面 / 底面：页面自带按钮优先，手机版没有这排按钮时整体翻转（见 `__weldView`）。
+  Future<void> _setBoardView(String label) async {
+    final board = _boardKey.currentState;
+    if (board == null) {
+      _snack('板图还没准备好。');
+      return;
     }
+    final flipped = await board.setBoardView(label);
+    if (!mounted) return;
+    if (flipped) {
+      _snack('已切到$label（手机版页面没有视角按钮，这里是整体翻转）');
+    }
+  }
+
+  Future<void> _setOrient(_Orient next) async {
+    setState(() => _orient = next);
+    switch (next) {
+      case _Orient.auto:
+        await SystemChrome.setPreferredOrientations(const []);
+      case _Orient.landscape:
+        // 只给 landscapeLeft：系统方向锁开着时也能强转过去
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.landscapeLeft,
+        ]);
+      case _Orient.portrait:
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.portraitUp,
+        ]);
+    }
+  }
+
+  /// 按钮循环：自动 → 横屏 → 竖屏 → 自动。
+  Future<void> _cycleOrient() async {
+    final next = switch (_orient) {
+      _Orient.auto => _Orient.landscape,
+      _Orient.landscape => _Orient.portrait,
+      _Orient.portrait => _Orient.auto,
+    };
+    await _setOrient(next);
+  }
+
+  /// 离开页面：交还系统（不记忆方向）。
+  void _releaseOrient() {
+    if (_orient == _Orient.auto) return;
+    _orient = _Orient.auto;
+    SystemChrome.setPreferredOrientations(const []);
   }
 
   // ---------------- 导入 / 换板 ----------------
@@ -1413,6 +1455,8 @@ class _WeldPageState extends State<WeldPage> {
               : WeldBoardView(
                   key: _boardKey,
                   htmlPath: path,
+                  quality: _quality,
+                  visible: _visible,
                   onRowTapped: _onBoardRowTapped,
                   onReady: () {
                     _boardReady = true;
@@ -1423,6 +1467,10 @@ class _WeldPageState extends State<WeldPage> {
                     if (!mounted) return;
                     _snack('3D 未能加载，已切到简图');
                   },
+                  onLocked: () {
+                    if (!mounted) return;
+                    _snack('视图已锁定，用顶面/底面切换');
+                  },
                 ),
         ),
         Positioned(
@@ -1431,7 +1479,32 @@ class _WeldPageState extends State<WeldPage> {
           child: _BoardProgress(done: desk.done, total: desk.board?.total ?? 0),
         ),
         Positioned(top: 6, right: 6, child: _boardBar()),
+        if (const bool.fromEnvironment('WELD_PERF'))
+          Positioned(top: 6, left: 6, child: _perfProbe()),
       ],
+    );
+  }
+
+  /// 探针包专用：量 3 秒帧率并打日志（正式包不编译这段）。
+  Widget _perfProbe() {
+    return Material(
+      color: const Color(0xB81C1C1E),
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: () async {
+          final stats = await _boardKey.currentState?.measureFrames();
+          debugPrint('[weld-frames] $stats');
+          if (mounted) _snack('测帧：$stats');
+        },
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Text(
+            '测帧',
+            style: TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1459,8 +1532,22 @@ class _WeldPageState extends State<WeldPage> {
           ),
           _BoardButton(
             icon: Icons.screen_rotation_rounded,
-            tooltip: _landscape ? '竖屏显示' : '横屏显示',
-            onTap: _toggleLandscape,
+            tooltip: switch (_orient) {
+              _Orient.auto => '横屏显示',
+              _Orient.landscape => '竖屏显示',
+              _Orient.portrait => '自动旋转',
+            },
+            onTap: _cycleOrient,
+          ),
+          _BoardButton(
+            icon: Icons.flip_to_front_rounded,
+            tooltip: '顶面',
+            onTap: () => _setBoardView('顶面'),
+          ),
+          _BoardButton(
+            icon: Icons.flip_to_back_rounded,
+            tooltip: '底面',
+            onTap: () => _setBoardView('底面'),
           ),
           _BoardButton(
             icon: Icons.refresh_rounded,
@@ -1626,8 +1713,6 @@ class _RecommendCard extends StatelessWidget {
   Widget _body(BuildContext context, ApplePalette palette, WeldRowMatch item) {
     final row = item.row;
     final slots = item.slots;
-    final voltage =
-        activeSlot?.voltage ?? (slots.isEmpty ? '' : slots.first.voltage);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -1681,20 +1766,7 @@ class _RecommendCard extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  weldSpecLine(row, voltage: voltage),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: palette.textSecondary),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  weldRefsLine(row),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: palette.textSecondary),
-                ),
+                // 规格（封装/耐压/精度）和位号都在表格/二级页里，一级卡片不重复
                 const SizedBox(height: 8),
                 // 表格永远在：没有匹配库位时也要有「需求」行 + 未匹配说明
                 _WeldTable(
@@ -2073,33 +2145,20 @@ class _WeldDetailPane extends StatelessWidget {
             ],
           ),
         ),
+        // 规格行去掉（表格里都有）；位号保留，整组全列出来、允许换行
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
           child: Text(
-            weldSpecLine(row, voltage: activeSlot?.voltage ?? ''),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: palette.textSecondary),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
-          child: Text(
             row.refs.isEmpty ? '（无位号）' : row.refs.join(' '),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: palette.textSecondary),
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.5,
+              color: palette.textSecondary,
+            ),
           ),
         ),
         const SizedBox(height: 8),
-        if (item.slots.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-            child: Text(
-              '无匹配库位（完成只做标记，不扣库存）',
-              style: TextStyle(fontSize: 12, color: palette.warning),
-            ),
-          ),
+
         Expanded(
           child: SingleChildScrollView(
             padding: const EdgeInsets.only(bottom: 8),
@@ -2604,3 +2663,6 @@ class _BoxMapPainter extends CustomPainter {
       old.fill != fill ||
       old.accent != accent;
 }
+
+/// 屏幕方向三态（只有焊接页有按钮，其它页面一律跟随系统）。
+enum _Orient { auto, landscape, portrait }

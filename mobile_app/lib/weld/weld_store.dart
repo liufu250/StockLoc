@@ -292,9 +292,19 @@ class WeldDesk extends ChangeNotifier {
     }
     final length = await file.length();
     if (length == 0) {
-      throw WeldParseException(
-        '文件是空的。请确认导出的是「焊接辅助工具 → 导出 → 离线 Html」。',
-      );
+      throw WeldParseException('文件是空的。请确认导出的是「焊接辅助工具 → 导出 → 离线 Html」。');
+    }
+    final stat = await file.stat();
+    final cached = _openBoard;
+    final cachedPath = _openHtmlPath;
+    if (cached != null &&
+        cachedPath != null &&
+        _openSourcePath == sourcePath &&
+        _openLength == length &&
+        _openModified == stat.modified) {
+      await _adopt(cached, cachedPath);
+      await _remember(cached, cachedPath);
+      return;
     }
 
     final WeldBoard parsed;
@@ -331,9 +341,22 @@ class WeldDesk extends ChangeNotifier {
       );
     }
 
+    _openSourcePath = sourcePath;
+    _openLength = length;
+    _openModified = stat.modified;
+    _openBoard = parsed;
+    _openHtmlPath = target.path;
     await _adopt(parsed, target.path);
     await _remember(parsed, target.path);
   }
+
+  // 上次解析过的板子：同一文件（路径 + 大小 + mtime 都没变）再打开时
+  // 直接复用，不再读 19MB、不再解析（这是「第二次打开慢」的大头）。
+  String? _openSourcePath;
+  int _openLength = -1;
+  DateTime? _openModified;
+  WeldBoard? _openBoard;
+  String? _openHtmlPath;
 
   /// 打开最近记录里的板子（文件还在才能打开）。
   Future<bool> openRecent(WeldRecentBoard item) async {

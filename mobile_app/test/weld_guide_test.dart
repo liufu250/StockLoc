@@ -185,7 +185,7 @@ void main() {
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   });
 
-  testWidgets('推荐卡：标题=值、规格、位号、库位列表、两个按钮', (tester) async {
+  testWidgets('推荐卡：只留「值 + 颗数 + 进度」，规格/位号摘要行都删了', (tester) async {
     await _pump(tester, db, html.path);
 
     expect(find.byKey(const ValueKey('weld-mode-segment')), findsOneWidget);
@@ -194,12 +194,18 @@ void main() {
     expect(find.text('10K'), findsWidgets);
     expect(find.text('2 颗'), findsOneWidget);
     expect(find.text('1/3'), findsWidgets);
-    expect(find.text('R1 R2'), findsOneWidget);
-    expect(find.textContaining('R0603'), findsWidgets);
-    expect(find.textContaining('A-1-1'), findsWidgets);
-    // 卡片里也有完整表格
+
+    // 头部两行小字删掉了：规格行（封装 · 型号）和位号摘要行
+    expect(find.text('R0603 · WAF1002'), findsNothing, reason: '规格行删掉');
+    expect(find.text('R1 R2'), findsNothing, reason: '位号摘要行删掉');
+    // 位号只出现在二级页；一级卡片不出现「等 N 个」这种截断
+    expect(find.textContaining('等 '), findsNothing);
+
+    // 卡片里也有完整表格（封装/耐压/精度都在表里）
     expect(find.text('需求'), findsOneWidget);
     expect(find.text('库位'), findsOneWidget);
+    expect(find.textContaining('R0603'), findsWidgets);
+    expect(find.textContaining('A-1-1'), findsWidgets);
     expect(find.text('完成，下一个'), findsOneWidget);
     expect(find.text('跳过'), findsOneWidget);
     expect(find.text('查看详情 ›'), findsOneWidget);

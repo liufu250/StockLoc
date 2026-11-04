@@ -59,14 +59,11 @@ class _OrientationLog {
   List<String>? get last => calls.isEmpty ? null : calls.last;
 }
 
-const List<String> _landscape = [
-  'DeviceOrientation.landscapeLeft',
-  'DeviceOrientation.landscapeRight',
-];
-const List<String> _portrait = [
-  'DeviceOrientation.portraitUp',
-  'DeviceOrientation.portraitDown',
-];
+// 三态：自动 = 空数组（交还系统）；锁定横屏只给 landscapeLeft（系统方向锁也能强转）；
+// 锁定竖屏只给 portraitUp。
+const List<String> _auto = [];
+const List<String> _landscape = ['DeviceOrientation.landscapeLeft'];
+const List<String> _portrait = ['DeviceOrientation.portraitUp'];
 
 Future<void> _insertBox(LocalDatabase db) async {
   await db.db.insert('boxes', {
@@ -225,10 +222,10 @@ void main() {
     expect(board.width, greaterThan(content.width));
   });
 
-  testWidgets('横屏按钮：切横屏 → 切回竖屏，参数成对', (tester) async {
+  testWidgets('方向按钮三态：自动 → 横屏 → 竖屏 → 自动', (tester) async {
     final log = _OrientationLog()..install();
     await _pump(tester, db, html.path, size: const Size(420, 900));
-    expect(log.calls, isEmpty, reason: '默认不锁方向');
+    expect(log.calls, isEmpty, reason: '默认「自动」：不写死方向');
 
     await tester.tap(find.byTooltip('横屏显示'));
     await tester.pump();
@@ -238,11 +235,15 @@ void main() {
     await tester.tap(find.byTooltip('竖屏显示'));
     await tester.pump();
     expect(log.last, _portrait);
+    expect(find.byTooltip('自动旋转'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('自动旋转'));
+    await tester.pump();
+    expect(log.last, _auto, reason: '空数组 = 交还给系统自动旋转');
     expect(find.byTooltip('横屏显示'), findsOneWidget);
-    // 不记忆方向：下次进页面仍按系统方向（见「进页面不自动转屏」那条）
   });
 
-  testWidgets('离开焊接页无条件恢复竖屏', (tester) async {
+  testWidgets('离开焊接页交还系统方向（空数组，不是锁竖屏）', (tester) async {
     final log = _OrientationLog()..install();
     await _pump(tester, db, html.path);
     await tester.tap(find.byTooltip('横屏显示'));
@@ -250,7 +251,13 @@ void main() {
     expect(log.last, _landscape);
 
     await tester.pumpWidget(const SizedBox());
-    expect(log.last, _portrait);
+    expect(log.last, _auto);
+  });
+
+  testWidgets('板图胶囊：顶面 / 底面 两个按钮都在', (tester) async {
+    await _pump(tester, db, html.path);
+    expect(find.byTooltip('顶面'), findsOneWidget);
+    expect(find.byTooltip('底面'), findsOneWidget);
   });
 
   testWidgets('横屏 + 全屏：板图铺满整个宽度，内容区收起', (tester) async {

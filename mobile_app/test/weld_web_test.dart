@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -140,6 +141,115 @@ void main() {
         await server.stop();
       }
       dir.deleteSync(recursive: true);
+    });
+  });
+
+
+  group('渲染脚本 / gzip', () {
+    test('画质：把 devicePixelRatio 封顶到画质档，0 = 不改', () {
+      expect(weldPerfJs(dprCap: 1.5), contains('var CAP = 1.5'));
+      expect(weldPerfJs(dprCap: 2.0), contains('var CAP = 2.0'));
+      expect(weldPerfJs(dprCap: 3.0), contains('var CAP = 3.0'));
+      // 0 = 探针基线：不碰 devicePixelRatio
+      expect(weldPerfJs(dprCap: 0), contains('var CAP = 0'));
+      expect(weldPerfJs(dprCap: 1.5), contains('devicePixelRatio'));
+      // 空闲暂停 + 帧率统计都在
+      expect(weldPerfJs(dprCap: 1.5), contains('__weldPause'));
+      expect(weldPerfJs(dprCap: 1.5), contains('setTimeout(pauseNow, 1500)'));
+      expect(weldPerfJs(dprCap: 1.5), contains('__weldFramesStart'));
+      expect(
+        weldPerfJs(dprCap: 1.5, pause: false),
+        contains('allowPause = false'),
+      );
+    });
+
+    test('桥：锁定自由旋转 + 顶面/底面视角（不改 DOM 结构）', () {
+      expect(weldBridgeJs, contains('lockRotate'));
+      expect(weldBridgeJs, contains('__weldView'));
+      // 兜底翻转在 Flutter 侧做（Transform.flip），桥里不许出现 style.
+      expect(weldBridgeJs.contains('style.'), isFalse);
+      expect(weldBridgeJs, contains('type: "locked"'));
+      // 只停掉超过 8px 的拖动，点击（<8px）要留给元件定位
+      expect(weldBridgeJs, contains('<= 64'));
+    });
+
+    test('桥：3D 首帧回传时间戳，并允许启动空闲暂停', () {
+      expect(weldBridgeJs, contains('__weldTiming'));
+      expect(weldBridgeJs, contains("type: \"timing\""));
+      expect(weldBridgeJs, contains('__weldAllowPause'));
+    });
+
+    test('gzip：支持时压缩发送，Content-Length 是压缩后的长度', () async {
+      final dir = await Directory.systemTemp.createTemp('weld_gz');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      final payload = 'x' * 20000;
+      final file = File('${dir.path}/board.html')
+        ..writeAsStringSync(
+          '<html><head><title>t</title></head><body>$payload</body></html>',
+        );
+      final before = _sha(await file.readAsBytes());
+      final originalLength = await file.length();
+
+      final server = WeldHtmlServer();
+      final url = await server.start(file.path, quality: 1.5);
+      try {
+        final client = HttpClient()..autoUncompress = false;
+        final request = await client.getUrl(Uri.parse(url));
+        request.headers.set('accept-encoding', 'gzip');
+        final response = await request.close();
+        expect(response.headers.value('content-encoding'), 'gzip');
+        final raw = await response.fold<List<int>>(
+          <int>[],
+          (all, chunk) => all..addAll(chunk),
+        );
+        expect(response.contentLength, raw.length);
+        final body = utf8.decode(gzip.decoder.convert(Uint8List.fromList(raw)));
+        client.close();
+
+        // 压缩后的字节确实比原文件小，内容还是注入了样式的页面
+        expect(raw.length, lessThan(originalLength ~/ 2));
+        expect(body, contains('<style id="stockloc-hide">'));
+        expect(body, contains('id="stockloc-perf"'));
+        expect(body, contains(payload));
+      } finally {
+        await server.stop();
+      }
+
+      // 原文件一个字节都没改；压缩结果落在旁边做缓存
+      expect(_sha(await file.readAsBytes()), before);
+      expect(
+        File('${file.path}.q1_5.stockloc.gz').existsSync(),
+        isTrue,
+        reason: '按画质缓存压缩结果，只压一次',
+      );
+    });
+
+    test('不接受 gzip 的客户端回退原文件（不压缩）', () async {
+      final dir = await Directory.systemTemp.createTemp('weld_nogz');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      final file = File('${dir.path}/board.html')
+        ..writeAsStringSync(
+          '<html><head><title>t</title></head><body>${'y' * 5000}</body></html>',
+        );
+
+      final server = WeldHtmlServer();
+      final url = await server.start(file.path, quality: 1.5);
+      try {
+        final client = HttpClient();
+        final request = await client.getUrl(Uri.parse(url));
+        request.headers.set('accept-encoding', 'identity');
+        final response = await request.close();
+        expect(response.headers.value('content-encoding'), isNull);
+        final body = await response.transform(utf8.decoder).join();
+        client.close();
+        expect(body, contains('<style id="stockloc-hide">'));
+      } finally {
+        await server.stop();
+      }
     });
   });
 
