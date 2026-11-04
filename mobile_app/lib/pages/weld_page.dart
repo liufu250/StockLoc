@@ -20,6 +20,13 @@ import '../weld/weld_web.dart';
 import '../widgets.dart';
 import 'search_page.dart';
 
+/// 测试用：页面发起「清除 3D 高亮」的次数。
+///
+/// 真机上这一步是 `WeldBoardView.clearFocus()` → 页面 JS，测试里板图是假 widget，
+/// 观察不到副作用，所以在这里记账。推荐模式下点空白应该一次都不加。
+@visibleForTesting
+int weldClearFocusCount = 0;
+
 /// 测试里替换板图（WebView 在 `flutter test` 里跑不起来）。
 typedef WeldBoardBuilder = Widget Function(
   BuildContext context,
@@ -679,10 +686,14 @@ class _WeldPageState extends State<WeldPage> {
     await _focusBoard(item);
   }
 
-  /// 点 3D 空白：清选中 + clearFocus（推荐模式不响应）。
+  /// 点 3D 空白：清选中 + clearFocus。
+  ///
+  /// **推荐模式不响应**：推荐组的高亮是常亮的，只有推进（完成/跳过）才
+  /// `clear → focus(新组)`（见 `_followRecommendation`）。
   void _clearSelection() {
     if (_mode == WeldMode.recommend) return;
     if (_selectedToken == null) return;
+    weldClearFocusCount++;
     setState(() => _selectedToken = null);
     _boardKey.currentState?.clearFocus();
   }
@@ -733,6 +744,7 @@ class _WeldPageState extends State<WeldPage> {
   Future<void> _followRecommendation() async {
     setState(() => _focusedToken = null);
     final board = _boardKey.currentState;
+    weldClearFocusCount++;
     if (board != null) await board.clearFocus();
     if (!mounted) return;
     await _syncRecommendFocus();

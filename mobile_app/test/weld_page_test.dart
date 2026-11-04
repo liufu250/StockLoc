@@ -390,6 +390,24 @@ void main() {
     );
   });
 
+  testWidgets('搜索模式点 3D 空白：清选中与高亮，且只清一次', (tester) async {
+    await _pumpPage(tester, db, html.path);
+    await _toSearch(tester);
+
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await tester.pump();
+    weldClearFocusCount = 0;
+
+    boardTap(const []);
+    await tester.pump();
+    expect(weldClearFocusCount, 1);
+
+    // 没有选中了，再点空白不该重复清
+    boardTap(const []);
+    await tester.pump();
+    expect(weldClearFocusCount, 1);
+  });
+
   testWidgets('焊完的组落进「已焊接 N 组」：默认折叠，点开展开', (tester) async {
     await _pumpPage(tester, db, html.path);
     await tester.tap(find.text('完成，下一个'));

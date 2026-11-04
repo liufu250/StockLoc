@@ -362,14 +362,30 @@ void main() {
     expect(find.text('重新开始'), findsOneWidget);
   });
 
-  testWidgets('推荐模式点 3D 空白不清高亮', (tester) async {
+  testWidgets('推荐模式点 3D 空白 3 次：一次都不清高亮，推荐组还在', (tester) async {
     await _pump(tester, db, html.path);
-    boardTap(const []);
-    await tester.pump();
+    weldClearFocusCount = 0;
+    for (var i = 0; i < 3; i++) {
+      boardTap(const []);
+      await tester.pump();
+    }
     await _settleIo(tester, rounds: 2);
 
+    expect(weldClearFocusCount, 0, reason: '推荐组常亮：空白不清高亮');
+    expect(find.byKey(const ValueKey('weld-recommend-box')), findsOneWidget);
     expect(find.text('10K'), findsWidgets);
     expect(find.text('完成，下一个'), findsOneWidget);
+  });
+
+  testWidgets('推荐推进（完成）才 clear → focus 下一组', (tester) async {
+    await _pump(tester, db, html.path);
+    weldClearFocusCount = 0;
+
+    await tester.tap(find.text('完成，下一个'));
+    await _settleIo(tester, rounds: 10);
+
+    expect(weldClearFocusCount, 1, reason: '推进时才清一次');
+    expect(find.text('100nF'), findsWidgets, reason: '已经推到下一组');
   });
 
   testWidgets('查看详情 ›：进二级详情（返回箭头 + 值 + 6 列表格 + 底部按钮）', (tester) async {
