@@ -271,11 +271,17 @@ class SuggestionTest(unittest.TestCase):
         self.assertIn("封装不同", cands[0][2])
         self.assertLess(cands[0][1], 0.8)
 
-    def test_at_most_three_candidates(self):
+    def test_candidates_are_not_capped(self):
         index = InventoryIndex(
-            [mk_slot(f"LM358{chr(65 + i)}", "SOIC-8", row=i, col=0) for i in range(5)]
+            [mk_slot(f"LM358{chr(65 + i)}", "SOIC-8", row=i, col=0) for i in range(12)]
         )
-        self.assertLessEqual(len(index.suggest(WeldRow(model="LM358X", footprint="SOIC-8"))), 3)
+        self.assertEqual(
+            len(index.suggest(WeldRow(model="LM358X", footprint="SOIC-8"))), 12
+        )
+        # 需要截断时才传 limit
+        self.assertEqual(
+            len(index.suggest(WeldRow(model="LM358X", footprint="SOIC-8"), 3)), 3
+        )
 
 
 if __name__ == "__main__":

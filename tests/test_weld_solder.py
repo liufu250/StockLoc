@@ -84,7 +84,7 @@ class WeldSolderTest(unittest.TestCase):
             item = table.item(index, 0)
             if item is None or item.data(Qt.ItemDataRole.UserRole) != token:
                 continue
-            cell = table.cellWidget(index, 1)
+            cell = table.cellWidget(index, 4)
             return [] if cell is None else cell.findChildren(QCheckBox)
         return []
 
@@ -93,7 +93,7 @@ class WeldSolderTest(unittest.TestCase):
         for index in range(table.rowCount()):
             item = table.item(index, 0)
             if item is not None and item.data(Qt.ItemDataRole.UserRole) == token:
-                return table.item(index, 3).text()
+                return table.item(index, 5).text()
         return ""
 
     def test_row_matches_all_slots_and_need(self):

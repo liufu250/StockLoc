@@ -44,11 +44,15 @@ class SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = ApplePalette.of(context);
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.card,
+        color: palette.card,
         borderRadius: BorderRadius.circular(kRadius),
-        border: Border.all(color: AppColors.line),
+        border: Border.all(
+          color: palette.separator,
+          width: ApplePalette.hairline(context),
+        ),
       ),
       padding: padding,
       child: Column(
@@ -60,10 +64,10 @@ class SectionCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     title!,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
-                      color: AppColors.text,
+                      color: palette.text,
                     ),
                   ),
                 ),

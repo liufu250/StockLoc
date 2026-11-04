@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../data/sync_engine.dart';
 import '../theme.dart';
@@ -32,74 +33,195 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final sync = app.sync;
+    final size = MediaQuery.sizeOf(context);
+    final landscape = size.width > size.height;
+    // 焊接页不要大标题：内容直接贴着状态栏
+    final showTitle = _index != 3;
+    final content = IndexedStack(
+      key: const ValueKey('home-content'),
+      index: _index,
+      children: const [
+        SearchPage(),
+        BoxesPage(),
+        PendingPage(),
+        WeldPage(),
+        SettingsPage(),
+      ],
+    );
+
+    // 横屏：页签收进左侧栏，底部不再有页签
+    if (landscape) {
+      return Scaffold(
+        body: SafeArea(
+          child: Row(
+            children: [
+              _rail(context),
+              Expanded(child: content),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Scaffold(
       body: SafeArea(
         bottom: false,
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Text(
-                        '库位管家',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.text,
-                        ),
+            if (showTitle)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Row(
+                  children: [
+                    const Text(
+                      '库位管家',
+                      style: TextStyle(
+                        fontSize: 34,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.text,
+                        letterSpacing: 0.37,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: SyncBadge(
-                            phase: sync?.phase ?? SyncPhase.idle,
-                            conn: app.conn,
-                            mode: app.mode,
-                            lastSyncAt: sync?.lastSyncAt,
-                            pending: sync?.pendingCount ?? 0,
-                            conflicts: sync?.conflictCount ?? 0,
-                            onTap: () => app.syncNow(),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (var i = 0; i < _tabs.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 6),
-                          _TabButton(
-                            label: _tabs[i].label,
-                            icon: _tabs[i].icon,
-                            selected: _index == i,
-                            onTap: () => setState(() => _index = i),
-                          ),
-                        ],
-                      ],
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: SyncBadge(
+                          phase: sync?.phase ?? SyncPhase.idle,
+                          conn: app.conn,
+                          mode: app.mode,
+                          lastSyncAt: sync?.lastSyncAt,
+                          pending: sync?.pendingCount ?? 0,
+                          conflicts: sync?.conflictCount ?? 0,
+                          onTap: () => app.syncNow(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+            Expanded(child: content),
+            _tabBar(context),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 底部页签（竖屏唯一导航）。
+  Widget _tabBar(BuildContext context) {
+    final palette = ApplePalette.of(context);
+    return Container(
+      key: const ValueKey('home-tabbar'),
+      decoration: BoxDecoration(
+        color: palette.isDark ? palette.card : const Color(0xF2F9F9F9),
+        border: Border(
+          top: BorderSide(
+            color: palette.separator,
+            width: ApplePalette.hairline(context),
+          ),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 50,
+          child: Row(
+            children: [
+              for (var i = 0; i < _tabs.length; i++)
+                Expanded(
+                  child: _TabButton(
+                    label: _tabs[i].label,
+                    icon: _tabs[i].icon,
+                    selected: _index == i,
+                    onTap: () => _select(i),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 横屏左侧栏：宽 88，垂直居中。
+  Widget _rail(BuildContext context) {
+    final palette = ApplePalette.of(context);
+    return Container(
+      key: const ValueKey('home-rail'),
+      width: 88,
+      height: double.infinity,
+      color: palette.isDark ? palette.card : palette.background,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < _tabs.length; i++) ...[
+              if (i > 0) const SizedBox(height: 4),
+              _RailButton(
+                label: _tabs[i].label,
+                icon: _tabs[i].icon,
+                selected: _index == i,
+                onTap: () => _select(i),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _select(int i) {
+    HapticFeedback.selectionClick();
+    setState(() => _index = i);
+  }
+}
+
+/// 横屏左侧栏的一格：图标 22 + 文字 11，选中浅蓝底 + 蓝字。
+class _RailButton extends StatelessWidget {
+  const _RailButton({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ApplePalette.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        width: 76,
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: BoxDecoration(
+          color: selected
+              ? palette.accent.withValues(alpha: 0.14)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 22,
+              color: selected ? palette.accent : palette.textSecondary,
             ),
-            const SizedBox(height: 10),
-            Expanded(
-              child: IndexedStack(
-                index: _index,
-                children: const [
-                  SearchPage(),
-                  BoxesPage(),
-                  PendingPage(),
-                  WeldPage(),
-                  SettingsPage(),
-                ],
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                color: selected ? palette.accent : palette.textSecondary,
               ),
             ),
           ],
@@ -124,34 +246,30 @@ class _TabButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // iOS 页签观感：图标 24 + 文字 10，选中蓝
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(kRadiusSmall),
+      borderRadius: BorderRadius.circular(10),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected ? AppColors.card : Colors.transparent,
-          borderRadius: BorderRadius.circular(kRadiusSmall),
-          border: Border.all(
-            color: selected ? AppColors.line : Colors.transparent,
-          ),
-        ),
-        child: Row(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        decoration: const BoxDecoration(color: Colors.transparent),
+        child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               icon,
-              size: 16,
+              size: 22,
               color: selected ? AppColors.accent : AppColors.muted,
             ),
-            const SizedBox(width: 6),
+            const SizedBox(height: 2),
             Text(
               label,
               style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: selected ? AppColors.text : AppColors.muted,
+                fontSize: 10,
+                height: 1.1,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                color: selected ? AppColors.accent : AppColors.muted,
               ),
             ),
           ],

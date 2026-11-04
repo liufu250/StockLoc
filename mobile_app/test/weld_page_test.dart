@@ -112,15 +112,27 @@ Future<void> _settleIo(WidgetTester tester, {int rounds = 8}) async {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 40)),
     );
-    await tester.pump();
+    // 带时长的 pump：假时钟要往前走，220ms 的二级进出场动画才会结束
+    await tester.pump(const Duration(milliseconds: 40));
   }
+  await tester.pump(const Duration(milliseconds: 260));
 }
+
+/// 3D 回传通道：测试里直接用它模拟「点了 3D 某个元件 / 空白」。
+late void Function(List<String> refs) boardTap;
 
 Future<void> _pumpPage(
   WidgetTester tester,
   LocalDatabase db,
   String path,
 ) async {
+  // 焊接页是竖屏用的：默认的 800x600 是横屏，会走另一套布局
+  tester.view.physicalSize = const Size(420, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(() {
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+  });
   final app = AppState()..booting = false;
   app.database = db;
   await tester.pumpWidget(
@@ -131,17 +143,33 @@ Future<void> _pumpPage(
         home: Scaffold(
           body: WeldPage(
             initialBoardPath: path,
-            boardBuilder: (context, htmlPath, onRowTapped) =>
-                const SizedBox.expand(
-                  key: ValueKey('fake-board'),
-                  child: ColoredBox(color: Color(0xFF10151F)),
-                ),
+            boardBuilder: (context, htmlPath, onRowTapped) {
+              boardTap = onRowTapped;
+              return const SizedBox.expand(
+                key: ValueKey('fake-board'),
+                child: ColoredBox(color: Color(0xFF10151F)),
+              );
+            },
           ),
         ),
       ),
     ),
   );
   await _settleIo(tester, rounds: 12);
+}
+
+Future<void> _toSearch(WidgetTester tester) async {
+  await tester.tap(find.text('搜索'));
+  await tester.pump();
+  // 内容区是「右进右出」的 220ms 滑动，等它走完再点行
+  await tester.pump(const Duration(milliseconds: 300));
+  await _settleIo(tester, rounds: 2);
+}
+
+Future<void> _type(WidgetTester tester, String text) async {
+  await tester.enterText(find.byKey(const ValueKey('weld-search-field')), text);
+  await tester.pump(const Duration(milliseconds: 200));
+  await tester.pump();
 }
 
 void main() {
@@ -183,72 +211,98 @@ void main() {
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   });
 
-  testWidgets('加载板子：进度、板图占位、两条 BOM 行', (tester) async {
+  testWidgets('加载板子：3D + 常驻分段控件 + 推荐卡', (tester) async {
     await _pumpPage(tester, db, html.path);
+
     expect(find.byKey(const ValueKey('fake-board')), findsOneWidget);
-    expect(find.text('已焊 0 / 总 2'), findsOneWidget);
-    expect(find.text('R1 R2 R3'), findsOneWidget);
-    expect(find.text('U1'), findsOneWidget);
-    expect(find.byType(Checkbox), findsNWidgets(2));
+    expect(find.byKey(const ValueKey('weld-mode-segment')), findsOneWidget);
+    expect(find.byKey(const ValueKey('weld-recommend-box')), findsOneWidget);
+    // 推荐卡：标题=值、用量、队列位置
+    expect(find.text('10K'), findsOneWidget);
+    expect(find.text('3 颗'), findsOneWidget);
+    expect(find.text('0/2'), findsOneWidget);
   });
 
-  testWidgets('搜索位号/参数/型号；筛选未焊/已匹配', (tester) async {
+  testWidgets('搜索：空查询列全部未焊组，输入过滤，清空恢复', (tester) async {
     await _pumpPage(tester, db, html.path);
+    await _toSearch(tester);
 
-    await tester.enterText(find.byType(TextField), 'nomatch');
-    await tester.pump();
-    expect(find.text('R1 R2 R3'), findsNothing);
-    expect(find.text('U1'), findsOneWidget);
+    expect(find.text('共 2 组'), findsOneWidget);
+    expect(find.byKey(const ValueKey('weld-row-R1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('weld-row-U1')), findsOneWidget);
 
-    await tester.enterText(find.byType(TextField), '');
-    await tester.pump();
-    expect(find.text('R1 R2 R3'), findsOneWidget);
+    await _type(tester, 'nomatch');
+    expect(find.text('共 1 组'), findsOneWidget);
+    expect(find.byKey(const ValueKey('weld-row-R1')), findsNothing);
+    expect(find.byKey(const ValueKey('weld-row-U1')), findsOneWidget);
 
-    await tester.tap(find.text('未匹配'));
-    await tester.pump();
-    expect(find.text('U1'), findsOneWidget);
-    expect(find.text('R1 R2 R3'), findsNothing);
-
-    await tester.tap(find.text('已匹配'));
-    await tester.pump();
-    expect(find.text('R1 R2 R3'), findsOneWidget);
-    expect(find.text('U1'), findsNothing);
+    await _type(tester, '');
+    expect(find.text('共 2 组'), findsOneWidget);
+    expect(find.byKey(const ValueKey('weld-row-R1')), findsOneWidget);
   });
 
-  testWidgets('推荐顺序：分组头 + 组内排序，未匹配行也在自己的秩里', (tester) async {
-    // 再加一行 0402，验证小件排在最前
-    final withSmall = File('${dir.path}/board2.html')
-      ..writeAsStringSync(
-        jlcHtml(
-          designators: [
-            {'des': 'R1', 'lc_code': 'C1', 'ft_name': 'R0603', 'cm': '10K'},
-            {'des': 'U1', 'lc_code': 'C2', 'ft_name': 'SOP-8', 'cm': 'NOMATCH'},
-            {'des': 'C9', 'lc_code': 'C3', 'ft_name': 'C0402', 'cm': '1uF'},
-          ],
-          comps: {
-            'C1': {'value': '10K', 'Manufacturer Part': 'WAF1002'},
-            'C2': {'value': 'NOMATCH', 'Manufacturer Part': 'NOMATCH'},
-            'C3': {'value': '1uF', 'Manufacturer Part': 'SOME'},
-          },
-        ),
-      );
-    await _pumpPage(tester, db, withSmall.path);
-    await tester.tap(find.text('推荐顺序'));
-    await tester.pump();
+  testWidgets('四通道：位号 / 型号 / 封装 / 值都能搜到', (tester) async {
+    await _pumpPage(tester, db, html.path);
+    await _toSearch(tester);
 
-    expect(find.textContaining('小封装优先'), findsOneWidget);
-    expect(find.text('0402 · 1 颗'), findsOneWidget);
-    expect(find.text('0603 · 1 颗'), findsOneWidget);
-    // 第三组在折叠区外，滚一下才建出来
-    await tester.drag(
-      find.byWidgetPredicate(
-        (widget) =>
-            widget is ListView && widget.scrollDirection == Axis.vertical,
-      ),
-      const Offset(0, -260),
-    );
+    for (final query in ['R1', 'waf1002', 'sop', '10k']) {
+      await _type(tester, query);
+      expect(find.text('共 1 组'), findsOneWidget, reason: query);
+    }
+  });
+
+  testWidgets('单击选中，再点同一行进二级；点别的行只切选中', (tester) async {
+    await _pumpPage(tester, db, html.path);
+    await _toSearch(tester);
+
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
     await tester.pump();
-    expect(find.text('中等 IC · 1 颗'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('weld-detail-pane')),
+      findsNothing,
+      reason: '第一次点只选中',
+    );
+
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('weld-detail-pane')), findsOneWidget);
+    expect(find.text('扣 3 个并标记这组已焊'), findsOneWidget);
+
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('weld-detail-pane')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('weld-row-U1')));
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('weld-detail-pane')),
+      findsNothing,
+      reason: '换一行只切选中',
+    );
+  });
+
+  testWidgets('点 3D 元件：选中该组（不进二级）；点空白清选中', (tester) async {
+    await _pumpPage(tester, db, html.path);
+    await _toSearch(tester);
+
+    boardTap(const ['R3']);
+    await tester.pump();
+    // 已经被 3D 选中：点一下就直接进二级
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('weld-detail-pane')), findsOneWidget);
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+
+    boardTap(const []);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('weld-detail-pane')),
+      findsNothing,
+      reason: '空白已清选中',
+    );
   });
 
   testWidgets('从电脑取导出文件：下载时页面上有进度条、已收/总字节和阶段名', (tester) async {

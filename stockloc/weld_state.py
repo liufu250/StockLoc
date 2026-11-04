@@ -64,6 +64,16 @@ def _clean_record(record) -> dict:
     if picked:
         clean["picked"] = picked
 
+    active: dict[str, list[int]] = {}
+    raw_active = record.get("active_slot")
+    if isinstance(raw_active, dict):
+        for token, slot in raw_active.items():
+            pos = _position(slot)
+            if isinstance(token, str) and token and pos:
+                active[token] = pos
+    if active:
+        clean["active_slot"] = active
+
     solder: list[dict] = []
     seen: set[str] = set()
     raw_solder = record.get("solder")
@@ -107,7 +117,12 @@ def _clean_record(record) -> dict:
 
 
 def _is_empty(record: dict) -> bool:
-    return not (record.get("picked") or record.get("solder") or record.get("welded"))
+    return not (
+        record.get("picked")
+        or record.get("solder")
+        or record.get("welded")
+        or record.get("active_slot")
+    )
 
 
 class WeldState:

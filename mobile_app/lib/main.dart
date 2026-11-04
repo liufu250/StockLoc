@@ -61,6 +61,8 @@ class _StockLocAppState extends State<StockLocApp> with WidgetsBindingObserver {
         title: '库位管家',
         debugShowCheckedModeBanner: false,
         theme: buildAppTheme(),
+        darkTheme: buildAppTheme(brightness: Brightness.dark),
+        themeMode: ThemeMode.system,
         navigatorKey: _state.navigatorKey,
         home: const _RootSwitch(),
       ),

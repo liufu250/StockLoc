@@ -118,6 +118,7 @@ class WeldBoardRecord {
     required this.htmlPath,
     this.picked = const {},
     this.welded = const {},
+    this.skipped = const {},
     this.savedAt = '',
   });
 
@@ -126,6 +127,9 @@ class WeldBoardRecord {
   final String htmlPath;
   final Map<String, WeldPicked> picked;
   final Set<String> welded;
+
+  /// 手动「跳过此元件」的行（按行 token 存），不扣库存。
+  final Set<String> skipped;
   final String savedAt;
 
   Map<String, Object?> toJson() => {
@@ -136,6 +140,7 @@ class WeldBoardRecord {
     'saved_at': savedAt,
     'solder': [for (final item in picked.values) item.toJson()],
     'welded': welded.toList()..sort(),
+    'skipped': skipped.toList()..sort(),
   };
 
   static WeldBoardRecord? fromJson(Object? raw, {String fallbackKey = ''}) {
@@ -160,12 +165,21 @@ class WeldBoardRecord {
         if (token.isNotEmpty) welded.add(token);
       }
     }
+    final skipped = <String>{};
+    final skippedRaw = raw['skipped'];
+    if (skippedRaw is List) {
+      for (final item in skippedRaw) {
+        final token = cleanText(item);
+        if (token.isNotEmpty) skipped.add(token);
+      }
+    }
     return WeldBoardRecord(
       key: key,
       title: cleanText(raw['title']),
       htmlPath: cleanText(raw['html']),
       picked: picked,
       welded: welded,
+      skipped: skipped,
       savedAt: cleanText(raw['saved_at']),
     );
   }
@@ -192,10 +206,16 @@ class WeldDesk extends ChangeNotifier {
   final Map<String, WeldSlot> _manual = {};
   final Map<String, WeldPicked> _picked = {};
   final Set<String> _welded = {};
+  final Set<String> _skipped = {};
   List<WeldSlot> _inventory = const [];
 
   Map<String, WeldPicked> get picked => Map.unmodifiable(_picked);
   Set<String> get welded => Set.unmodifiable(_welded);
+
+  /// 已跳过 = 用户点了「跳过此元件」的行（不扣库存，也不参与推荐）。
+  Set<String> get skipped => Set.unmodifiable(_skipped);
+
+  bool isSkipped(WeldRowMatch item) => _skipped.contains(item.row.token);
 
   /// 已焊 = 勾了库位的行 + 只有标记的行。
   int get done => rows.where(isDone).length;
@@ -208,6 +228,9 @@ class WeldDesk extends ChangeNotifier {
   WeldPicked? pickedFor(String token) => _picked[token];
 
   bool isManual(String token) => _manual.containsKey(token);
+
+  /// 用户手动挑的库位（"活动库位"），没挑过就是 null。
+  WeldSlot? manualSlotFor(String token) => _manual[token];
 
   Future<Directory> _dir() async =>
       storageDir ??
@@ -309,6 +332,7 @@ class WeldDesk extends ChangeNotifier {
     _manual.clear();
     _picked.clear();
     _welded.clear();
+    _skipped.clear();
     rows = const [];
     _inventory = await inventorySlots();
     final record = await _readRecord(parsed.key);
@@ -387,6 +411,7 @@ class WeldDesk extends ChangeNotifier {
   }) async {
     final token = item.row.token;
     final target = slot ?? (item.slots.isNotEmpty ? item.slots.first : null);
+    if (checked) _skipped.remove(token);
     if (target == null) {
       if (checked) {
         _welded.add(token);
@@ -451,18 +476,31 @@ class WeldDesk extends ChangeNotifier {
     return '已恢复 ${target.locationText} 库存 ${formatQtyNumber(amount)}';
   }
 
+  /// 跳过这一颗：不扣库存、不标记已焊，只是不参与推荐（可随时点回来焊）。
+  Future<void> skip(WeldRowMatch item) async {
+    final token = item.row.token;
+    if (_welded.contains(token) || _picked.containsKey(token)) return;
+    _skipped.add(token);
+    await _save();
+    notifyListeners();
+  }
+
+  /// 取消跳过（点「完成」时也会走到）。
+  Future<void> unskip(WeldRowMatch item) async {
+    if (!_skipped.remove(item.row.token)) return;
+    await _save();
+    notifyListeners();
+  }
+
   /// 候选库位：只改这一行去哪拿料，不动库存。
+  ///
+  /// 只是换「活动库位」，候选列表原样留着（推荐卡要把所有库位都列出来）。
   Future<void> chooseSlot(WeldRowMatch item, WeldSlot slot) async {
     _manual[item.row.token] = slot;
     rows = [
       for (final current in rows)
         if (current.row.token == item.row.token)
-          current.copyWith(
-            slots: [slot],
-            note: '手动确认的库位',
-            suggestions: const [],
-            manual: true,
-          )
+          current.copyWith(manual: true)
         else
           current,
     ];
@@ -494,6 +532,7 @@ class WeldDesk extends ChangeNotifier {
     final key = board?.key;
     _picked.clear();
     _welded.clear();
+    _skipped.clear();
     if (key != null) {
       await db.db.delete('meta', where: 'k = ?', whereArgs: [metaKey(key)]);
     }
@@ -507,7 +546,7 @@ class WeldDesk extends ChangeNotifier {
   Future<void> _save() async {
     final current = board;
     if (current == null) return;
-    if (_picked.isEmpty && _welded.isEmpty) {
+    if (_picked.isEmpty && _welded.isEmpty && _skipped.isEmpty) {
       await db.db.delete(
         'meta',
         where: 'k = ?',
@@ -521,6 +560,7 @@ class WeldDesk extends ChangeNotifier {
       htmlPath: htmlPath ?? '',
       picked: Map.of(_picked),
       welded: Set.of(_welded),
+      skipped: Set.of(_skipped),
       savedAt: DateTime.now().toUtc().toIso8601String(),
     );
     await db.setMetaValue(metaKey(current.key), jsonEncode(record.toJson()));
@@ -571,6 +611,11 @@ class WeldDesk extends ChangeNotifier {
     }
     for (final token in record.welded) {
       if (byToken.containsKey(token)) _welded.add(token);
+    }
+    for (final token in record.skipped) {
+      if (byToken.containsKey(token) && !_welded.contains(token)) {
+        _skipped.add(token);
+      }
     }
     return skipped;
   }

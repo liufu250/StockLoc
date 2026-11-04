@@ -574,22 +574,25 @@ class InventoryIndex:
         note = "；".join(item for item in (base, reason) if item)
         return [slot for entry in best for slot in entry.slots], note
 
-    def suggest(self, row: WeldRow, limit: int = 3) -> list[tuple[Slot, float, str]]:
-        """没匹配上的行：在库存里找最像的几个库位，只给用户点，不自动用。
+    def suggest(
+        self, row: WeldRow, limit: int | None = None
+    ) -> list[tuple[Slot, float, str]]:
+        """没匹配上的行：在库存里找最像的库位，只给用户点，不自动用。
 
         阻容按「同值」找（封装不同会写明）；芯片按型号相似度找，
         但数字骨架不一致的一律不出现，免得把 SS14 推成 SS34。
+        默认不设上限：悬停浮层要把备选全部列出来做对比（limit 传数字才截断）。
         """
         key = (plain(row.value), plain(row.model), plain(row.footprint))
         cached = self._suggest_cache.get(key)
         if cached is not None:
-            return cached[:limit]
+            return cached if limit is None else cached[:limit]
         if self._row_passive(row) is not None:
             found = self._suggest_passive(row)
         else:
             found = self._suggest_model(row)
         self._suggest_cache[key] = found
-        return found[:limit]
+        return found if limit is None else found[:limit]
 
     def _suggest_passive(self, row: WeldRow) -> list[tuple[Slot, float, str]]:
         passive = self._row_passive(row)
@@ -864,4 +867,206 @@ def rows_from_scraped(tables: list[dict]) -> list[WeldRow]:
             best = rows
     best.sort(key=lambda row: natural_key(row.refs[0] if row.refs else row.value))
     return best
+
+
+# ---------------- 电脑端：推荐顺序 / 卡片文案 / 搜索 ----------------
+# 与手机端 weld_order.dart、weld_search.dart 同一套语义；页面只负责画。
+
+VOLTAGE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*V(?![A-Za-z])", re.IGNORECASE
+)
+
+_SIZE_ORDER = ("0201", "0402", "0603", "0805", "1206", "1210", "1812", "2010", "2512")
+_METRIC_TO_IMPERIAL = {
+    "1005": "0402",
+    "1608": "0603",
+    "2012": "0805",
+    "3216": "1206",
+    "3225": "1210",
+    "4532": "1812",
+    "5025": "2010",
+    "6432": "2512",
+}
+# 最后焊：BGA / 屏蔽罩 / 大连接器 / 模组
+_RANK_13 = (
+    "BGA", "WLCSP", "CSP", "LGA", "SHIELD", "屏蔽", "MODULE", "WIRELM",
+    "PWRM", "WROOM", "模组", "TFT", "LCD", "OLED", "HDMI", "RJ45", "SIM",
+    "USBC", "TYPEC", "DCJACK", "SDCARD",
+)
+# 插件 / 通孔 / 端子
+_RANK_12 = (
+    "DIP", "TO220", "TO247", "CONNTH", "CONN", "HDR", "HEADER", "PWRMTH",
+    "CAPTH", "RESTH", "CAPSMD", "TERMINAL", "SCREW", "端子", "排针", "直插",
+    "THT", "RELAY", "BUZZER", "SW", "FPC", "BAT",
+)
+_RANK_11 = ("LQFP", "TQFP", "PQFP", "MQFP", "QFP", "TO252", "TO263", "DPAK", "D2PAK")
+_RANK_10 = (
+    "MSOP", "TSSOP", "VSSOP", "ESSOP", "HSOP", "QSOP", "LFCSP",
+    "SOT89", "SOT223", "SOT227", "SIP",
+)
+_RANK_9 = (
+    "SOT23", "SOT323", "SOT523", "SOT363", "SOT416", "SOT563", "SOD123",
+    "SOD323", "SOD523", "SOD923", "SMA", "SMB", "SMC", "DO214", "LL34",
+    "MELF", "SC70", "SC88", "SC75", "MINIMELF",
+)
+
+
+def _compact(text: object) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "", str(text or "")).upper()
+
+
+def _pin_count(compact: str) -> int | None:
+    found = re.findall(r"\d{1,3}", compact)
+    if not found:
+        return None
+    try:
+        return int(found[-1])
+    except ValueError:
+        return None
+
+
+def _has_any(text: str, needles: tuple[str, ...]) -> bool:
+    return any(needle in text for needle in needles)
+
+
+def package_rank(footprint: object) -> int:
+    """封装 → 推荐焊接顺序（0 最小，13 最后焊）。认不出当大 IC。"""
+    raw = re.sub(r"[（(][^）)]*[）)]", " ", str(footprint or "")).strip()
+    if not raw:
+        return 11
+    full = _compact(raw)
+    match = PKG_RE.search(raw)
+    if match:
+        code = _METRIC_TO_IMPERIAL.get(match.group(1), match.group(1))
+        if code in _SIZE_ORDER:
+            return _SIZE_ORDER.index(code)
+    # 结构化封装串只看第一段
+    head = re.sub(r"[^A-Za-z0-9]+", "", re.split(r"[_/,\s]+", raw)[0]).upper()
+    head = _METRIC_TO_IMPERIAL.get(head, head)
+    if head in _SIZE_ORDER:
+        return _SIZE_ORDER.index(head)
+    if _has_any(full, _RANK_13):
+        return 13
+    if _has_any(full, _RANK_12):
+        return 12
+    if _has_any(full, _RANK_11):
+        return 11
+    if _has_any(full, _RANK_10):
+        return 10
+    if _has_any(full, ("SOIC", "SOP", "SSOP")):
+        pins = _pin_count(full)
+        return 11 if pins is not None and pins >= 14 else 10
+    if _has_any(full, ("QFN", "DFN", "VQFN", "WQFN", "TDFN")):
+        pins = _pin_count(full)
+        return 11 if pins is not None and pins > 32 else 10
+    if _has_any(full, _RANK_9):
+        return 9
+    return 11
+
+
+def compare_recommended(left: WeldRow, right: WeldRow) -> int:
+    """小封装先，同封装用量多的先，再按位号自然序。"""
+    rank_left = package_rank(left.footprint)
+    rank_right = package_rank(right.footprint)
+    if rank_left != rank_right:
+        return -1 if rank_left < rank_right else 1
+    if left.usage != right.usage:
+        return -1 if left.usage > right.usage else 1
+    key_left = left.refs[0] if left.refs else left.value
+    key_right = right.refs[0] if right.refs else right.value
+    a = natural_key(key_left)
+    b = natural_key(key_right)
+    return (a > b) - (a < b)
+
+
+def recommend_sorted(rows) -> list[WeldRow]:
+    return sorted(rows, key=_RecommendKey())
+
+
+class _RecommendKey:
+    """给 sorted(key=...) 用：把比较函数转成可比较的排序键。"""
+
+    def __call__(self, row: WeldRow):
+        return (
+            package_rank(row.footprint),
+            -row.usage,
+            natural_key(row.refs[0] if row.refs else row.value),
+        )
+
+
+def tolerance_text(*texts: object) -> str:
+    blob = " ".join(str(text or "") for text in texts)
+    match = TOLERANCE_RE.search(blob)
+    return match.group(0).replace(" ", "") if match else ""
+
+
+def voltage_text(*texts: object) -> str:
+    for text in texts:
+        match = VOLTAGE_RE.search(str(text or ""))
+        if match:
+            return match.group(1) + "V"
+    return ""
+
+
+def value_column(row: WeldRow) -> str:
+    """卡片/表头第二列：电容容值、电阻阻值、电感感值，其它型号。"""
+    parsed = parse_passive_text(row.value) or parse_passive_text(row.model)
+    if parsed:
+        return {"C": "容值", "R": "阻值", "L": "感值"}.get(parsed[0], "型号")
+    prefix = re.sub(r"\d.*$", "", (row.refs[0] if row.refs else "")).upper()
+    return {"C": "容值", "R": "阻值", "L": "感值"}.get(prefix, "型号")
+
+
+def spec_line(row: WeldRow) -> str:
+    """卡片次行：封装 · 精度 · 耐压 · 型号（没有的项不占位）。"""
+    parts: list[str] = []
+    if row.footprint.strip():
+        parts.append(row.footprint.strip())
+    tolerance = tolerance_text(row.value, row.model)
+    if tolerance:
+        parts.append(tolerance)
+    voltage = voltage_text(row.value, row.model)
+    if voltage:
+        parts.append(voltage)
+    model = row.model.strip()
+    if model and model != row.value.strip() and model not in row.value:
+        parts.append(model)
+    return " · ".join(parts)
+
+
+def refs_summary(row: WeldRow, keep: int = 8) -> str:
+    refs = row.refs
+    if not refs:
+        return "（无位号）"
+    if len(refs) <= keep:
+        return " ".join(refs)
+    return " ".join(refs[:keep]) + f" … 等 {len(refs)} 个"
+
+
+def search_hit(row: WeldRow, query: str) -> list[str]:
+    """搜索命中原因；空列表 = 不命中。空查询不调用（页面直接全收）。"""
+    text = query.strip()
+    if not text:
+        return []
+    upper = text.upper()
+    compact = _compact(upper)
+    reasons: list[str] = []
+    for ref in row.refs:
+        if upper in ref.upper():
+            reasons.append(f"位号 {ref}")
+            break
+    if row.model and upper in row.model.upper():
+        reasons.append(f"型号 {row.model.strip()}")
+    if compact and compact in _compact(row.footprint):
+        reasons.append(f"封装 {row.footprint.strip()}")
+    blob = (row.value + " " + row.model).strip()
+    if blob:
+        parsed = parse_passive_text(text) or passive_from_pn(text)
+        ours = parse_passive_text(row.value) or passive_from_pn(row.model or row.value)
+        if parsed and ours and parsed[0] == ours[0]:
+            if abs(parsed[1] - ours[1]) <= max(abs(ours[1]) * 5e-4, 1e-15):
+                reasons.append(f"值 {row.value.strip() or row.model.strip()}")
+        elif upper in blob.upper():
+            reasons.append(f"值 {row.value.strip() or row.model.strip()}")
+    return reasons
 
