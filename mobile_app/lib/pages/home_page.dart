@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../data/sync_engine.dart';
+import '../haptics.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'boxes_page.dart';
@@ -173,7 +173,9 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _select(int i) {
-    HapticFeedback.selectionClick();
+    tapHaptic();
+    // 切页签先收键盘：否则搜索框的光标和键盘会跟着到别的页签上
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _index = i);
   }
 }

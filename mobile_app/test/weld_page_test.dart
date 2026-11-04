@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:stockloc_mobile/api.dart';
 import 'package:stockloc_mobile/data/local_database.dart';
+import 'package:stockloc_mobile/haptics.dart';
 import 'package:stockloc_mobile/pages/weld_page.dart';
 import 'package:stockloc_mobile/session.dart';
 import 'package:stockloc_mobile/theme.dart';
@@ -156,6 +158,17 @@ Future<void> _pumpPage(
     ),
   );
   await _settleIo(tester, rounds: 12);
+  // 板子要复制到应用目录 + 解析（真实 IO）：并行跑测试时别靠固定轮数，
+  // 等 3D 区真的出现再交回测试，否则偶发“板图没出来”。
+  for (var i = 0; i < 60; i++) {
+    if (find.byKey(const ValueKey('weld-board-area')).evaluate().isNotEmpty) {
+      break;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+    await tester.pump(const Duration(milliseconds: 25));
+  }
 }
 
 Future<void> _toSearch(WidgetTester tester) async {
@@ -170,6 +183,29 @@ Future<void> _type(WidgetTester tester, String text) async {
   await tester.enterText(find.byKey(const ValueKey('weld-search-field')), text);
   await tester.pump(const Duration(milliseconds: 200));
   await tester.pump();
+}
+
+
+/// 拦住平台通道里的触感调用：返回的列表就是「震了几下」。
+List<String> _mockHaptics(WidgetTester tester) {
+  final calls = <String>[];
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    SystemChannels.platform,
+    (call) async {
+      if (call.method == 'HapticFeedback.vibrate') {
+        calls.add('${call.arguments}');
+      }
+      return null;
+    },
+  );
+  addTearDown(
+    () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    ),
+  );
+  resetHapticThrottle();
+  return calls;
 }
 
 void main() {
@@ -218,7 +254,7 @@ void main() {
     expect(find.byKey(const ValueKey('weld-mode-segment')), findsOneWidget);
     expect(find.byKey(const ValueKey('weld-recommend-box')), findsOneWidget);
     // 推荐卡：标题=值、用量、队列位置
-    expect(find.text('10K'), findsOneWidget);
+    expect(find.text('10K'), findsWidgets);
     expect(find.text('3 颗'), findsOneWidget);
     expect(find.text('0/2'), findsOneWidget);
   });
@@ -281,6 +317,55 @@ void main() {
     );
   });
 
+
+  testWidgets('连点 10 次：每点一次只震一次，界面不卡（真机连震的回归）', (tester) async {
+    final haptics = _mockHaptics(tester);
+    await _pumpPage(tester, db, html.path);
+    await _toSearch(tester);
+    final base = haptics.length; // 切分段本身会震一下，不算在点击里
+
+    for (var i = 0; i < 10; i++) {
+      await tester.tap(
+        find.byKey(ValueKey('weld-row-${i.isEven ? 'R1' : 'U1'}')),
+      );
+      // 节流按墙钟算：pump 只走假时钟，这里要真等
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 170)),
+      );
+      await tester.pump();
+    }
+
+    expect(
+      haptics.length - base,
+      10,
+      reason: '震动次数 = 点击次数，不跟重建帧数走',
+    );
+    await tester.pumpAndSettle(
+      const Duration(milliseconds: 16),
+      EnginePhase.sendSemanticsUpdate,
+      const Duration(seconds: 2),
+    );
+  });
+
+  testWidgets('页面回传刚推过去的行：不再弹回去（防死循环 + 连震）', (tester) async {
+    final haptics = _mockHaptics(tester);
+    await _pumpPage(tester, db, html.path);
+    await _toSearch(tester);
+
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await tester.pump(const Duration(milliseconds: 200));
+    final before = haptics.length;
+
+    // 页面收到我们这一次点击后 60ms 会把这一行回传过来
+    boardTap(const ['R1']);
+    await tester.pump(const Duration(milliseconds: 200));
+    boardTap(const ['R1']);
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(haptics.length, before, reason: '驱动窗口内的回传直接忽略');
+    expect(find.byKey(const ValueKey('weld-detail-pane')), findsNothing);
+  });
+
   testWidgets('点 3D 元件：选中该组（不进二级）；点空白清选中', (tester) async {
     await _pumpPage(tester, db, html.path);
     await _toSearch(tester);
@@ -303,6 +388,43 @@ void main() {
       findsNothing,
       reason: '空白已清选中',
     );
+  });
+
+  testWidgets('焊完的组落进「已焊接 N 组」：默认折叠，点开展开', (tester) async {
+    await _pumpPage(tester, db, html.path);
+    await tester.tap(find.text('完成，下一个'));
+    await _settleIo(tester, rounds: 8);
+    await _toSearch(tester);
+
+    // 未焊列表里不再有 10K，末尾出现「已焊接 1 组」
+    expect(find.byKey(const ValueKey('weld-row-R1')), findsNothing);
+    final header = find.byKey(const ValueKey('weld-welded-header'));
+    expect(header, findsOneWidget);
+    expect(find.text('已焊接 1 组'), findsOneWidget);
+    // 默认折叠
+    expect(find.byKey(const ValueKey('weld-row-R1')), findsNothing);
+
+    await tester.tap(header);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(find.byKey(const ValueKey('weld-row-R1')), findsOneWidget);
+    expect(find.text('已焊'), findsOneWidget);
+    // 展开状态记 meta
+    final saved = await tester.runAsync(
+      () => db.metaValue('weld.welded.open'),
+    );
+    expect(saved, '1');
+  });
+
+  testWidgets('搜索命中已焊组：分组自动展开并提示', (tester) async {
+    await _pumpPage(tester, db, html.path);
+    await tester.tap(find.text('完成，下一个'));
+    await _settleIo(tester, rounds: 8);
+    await _toSearch(tester);
+
+    await _type(tester, '10K');
+    expect(find.text('命中已焊组'), findsOneWidget);
+    expect(find.byKey(const ValueKey('weld-row-R1')), findsOneWidget);
   });
 
   testWidgets('从电脑取导出文件：下载时页面上有进度条、已收/总字节和阶段名', (tester) async {

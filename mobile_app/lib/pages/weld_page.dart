@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/cupertino.dart' show CupertinoSlidingSegmentedControl;
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../haptics.dart';
 import '../models.dart';
 import '../session.dart';
 import '../theme.dart';
@@ -17,6 +18,7 @@ import '../weld/weld_source.dart';
 import '../weld/weld_store.dart';
 import '../weld/weld_web.dart';
 import '../widgets.dart';
+import 'search_page.dart';
 
 /// 测试里替换板图（WebView 在 `flutter test` 里跑不起来）。
 typedef WeldBoardBuilder = Widget Function(
@@ -45,7 +47,8 @@ class WeldPage extends StatefulWidget {
 enum WeldMode { recommend, search }
 
 class _WeldPageState extends State<WeldPage> {
-  static const String _landscapeKey = 'weld_landscape';
+  /// 「已焊接」分组展开状态（默认折叠，记在 meta 里）。
+  static const String _weldedOpenKey = 'weld.welded.open';
 
   /// 手机布局：3D 在上，竖屏固定占可用高度的 45%。
   static const double _boardFraction = 0.45;
@@ -86,7 +89,13 @@ class _WeldPageState extends State<WeldPage> {
   /// 推荐模式最近一次高亮的组：同一个组不重复下发 focus。
   String? _focusedToken;
 
-  /// 用户选的横屏（存 `weld_landscape`）；布局仍以实际宽高为准。
+  /// 列表末尾「已焊接 N 组」是否展开。
+  bool _weldedOpen = false;
+
+  /// 是否由页面主动锁了横屏。
+  ///
+  /// 只跟右上角那个按钮走，**不记忆、进页面不自动转**：进页就转屏会让
+  /// 用户按原来的坐标点哪里都没反应（看起来像整个界面点不动）。
   bool _landscape = false;
   bool _visible = true;
 
@@ -122,7 +131,7 @@ class _WeldPageState extends State<WeldPage> {
   Future<void> _boot() async {
     final db = _app?.database;
     if (db == null) return;
-    final landscape = (await db.metaValue(_landscapeKey) ?? '') == '1';
+    final weldedOpen = (await db.metaValue(_weldedOpenKey) ?? '') == '1';
     final desk = WeldDesk(
       db: db,
       onStockChanged: () => _app?.notifyLocalChange(),
@@ -132,9 +141,8 @@ class _WeldPageState extends State<WeldPage> {
     if (!mounted) return;
     setState(() {
       _desk = desk;
-      _landscape = landscape;
+      _weldedOpen = weldedOpen;
     });
-    if (landscape && _visible) await _lockLandscape();
     final initial = widget.initialBoardPath;
     if (initial != null) await _open(initial);
   }
@@ -193,7 +201,6 @@ class _WeldPageState extends State<WeldPage> {
     } else {
       _restorePortrait();
     }
-    await _app?.database?.setMetaValue(_landscapeKey, next ? '1' : '0');
   }
 
   // ---------------- 导入 / 换板 ----------------
@@ -449,20 +456,22 @@ class _WeldPageState extends State<WeldPage> {
       _snack('还没有勾选任何一行。');
       return;
     }
-    final answer = await showDialog<bool>(
+    final answer = await showCupertinoDialog<bool>(
       context: context,
-      builder: (dialog) => AlertDialog(
+      builder: (dialog) => CupertinoAlertDialog(
         title: const Text('开始下一块板'),
         content: const Text(
           '将清空本板所有勾选记录；已扣减的库存保留（视为已用掉）。\n'
           '要退回库存，请先取消勾选，或在「变动记录」里撤销。',
         ),
         actions: [
-          TextButton(
+          CupertinoDialogAction(
             onPressed: () => Navigator.of(dialog).pop(false),
             child: const Text('取消'),
           ),
-          FilledButton(
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            isDestructiveAction: true,
             onPressed: () => Navigator.of(dialog).pop(true),
             child: const Text('清空勾选'),
           ),
@@ -514,7 +523,7 @@ class _WeldPageState extends State<WeldPage> {
   }
 
   void _openDetail(WeldRowMatch item) {
-    HapticFeedback.lightImpact();
+    tapHaptic(HapticKind.light);
     // 进二级先收键盘：不然搜索框的光标一直闪，也挡住表格
     FocusScope.of(context).unfocus();
     setState(() {
@@ -554,7 +563,10 @@ class _WeldPageState extends State<WeldPage> {
   }
 
   void _onBoardRowTapped(List<String> refs) {
-    // 空 refs = 点了 3D 空白（拖动由页面里的 8px 门槛挡掉，不会走到这里）
+    // 空 refs 也要处理（清选中），所以先判空再判「已经是它」
+    // 页面点击后会把这一行回传；如果它就是当前选中的那组，说明这次回传
+    // 是我们自己推过去的（清单 → 点页面单元格 → 页面回传），直接吞掉：
+    // 不吞就会 清单 → 页面 → 清单 → … 无限循环（真机：卡死 + 马达连震）。
     if (refs.isEmpty) {
       _clearSelection();
       return;
@@ -569,6 +581,7 @@ class _WeldPageState extends State<WeldPage> {
       }
     }
     if (hit == null) return;
+    if (hit.row.token == _selectedToken) return; // 已经选中：不再推回去
     _selectGroup(hit, scroll: true);
   }
 
@@ -636,7 +649,7 @@ class _WeldPageState extends State<WeldPage> {
 
   void _setMode(WeldMode mode) {
     if (mode == _mode) return;
-    HapticFeedback.selectionClick();
+    tapHaptic();
     // 换模式时收键盘（搜索框的光标会一直闪）
     FocusScope.of(context).unfocus();
     setState(() => _mode = mode);
@@ -658,7 +671,9 @@ class _WeldPageState extends State<WeldPage> {
 
   /// 选中一组并让 3D 点亮它（搜索模式；不进二级）。
   Future<void> _selectGroup(WeldRowMatch item, {bool scroll = false}) async {
-    HapticFeedback.selectionClick();
+    // 已经是它：不重复推（页面会再回传一次，白白多一轮）
+    if (_selectedToken == item.row.token && !scroll) return;
+    tapHaptic();
     setState(() => _selectedToken = item.row.token);
     if (scroll) _scrollToToken(item.row.token);
     await _focusBoard(item);
@@ -824,10 +839,7 @@ class _WeldPageState extends State<WeldPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(height: height, child: _boardArea(desk)),
-            if (!_boardFull) ...[
-              _segment(),
-              Expanded(child: _content(desk)),
-            ],
+            if (!_boardFull) ...[_segment(), Expanded(child: _content(desk))],
           ],
         );
       },
@@ -890,6 +902,7 @@ class _WeldPageState extends State<WeldPage> {
             activeSlot: _slotFor(detail),
             done: desk.isDone(detail),
             skipped: desk.isSkipped(detail),
+            qtyText: (slot) => _qtyLine(detail, slot),
             onBack: _closeDetail,
             onChoose: (slot) => _useSlot(detail, slot),
             onPrimary: () => _detailPrimary(detail),
@@ -901,10 +914,8 @@ class _WeldPageState extends State<WeldPage> {
         duration: const Duration(milliseconds: 220),
         switchInCurve: Curves.easeOutCubic,
         switchOutCurve: Curves.easeInCubic,
-        layoutBuilder: (current, previous) => Stack(
-          fit: StackFit.expand,
-          children: [...previous, ?current],
-        ),
+        layoutBuilder: (current, previous) =>
+            Stack(fit: StackFit.expand, children: [...previous, ?current]),
         // 二级「右进右出」：进场从右侧滑入，退场滑回右侧
         transitionBuilder: (child, animation) => SlideTransition(
           position: Tween<Offset>(
@@ -919,36 +930,59 @@ class _WeldPageState extends State<WeldPage> {
   }
 
   /// 推荐：只显示当前这一组的卡片（不在列表里挑）。
+  ///
+  /// 卡片高度有界：表格高了就在卡片内部滚动，「完成 / 跳过」永远钉在卡底。
   Widget _recommendPane(WeldDesk desk) {
     final item = _nextPick;
-    return ListView(
+    return Column(
       key: const ValueKey('weld-recommend-pane'),
-      physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_importing && _fetchStage != null) ...[
-          _fetchBanner(),
-          const SizedBox(height: 10),
-        ],
-        _RecommendCard(
-          item: item,
-          rank: _queueRank,
-          total: _queueTotal,
-          done: desk.done,
-          activeSlot: item == null ? null : _slotFor(item),
-          onChoose: (slot) => _useSlot(item!, slot),
-          onComplete: _completeNext,
-          onSkip: _skipNext,
-          onDetail: item == null ? null : () => _openDetail(item),
-          onRestart: _restartBoard,
+        if (_importing && _fetchStage != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            child: _fetchBanner(),
+          ),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: _RecommendCard(
+              item: item,
+              rank: _queueRank,
+              total: _queueTotal,
+              done: desk.done,
+              activeSlot: item == null ? null : _slotFor(item),
+              qtyText: item == null
+                  ? (slot) => (text: '', sub: null)
+                  : (slot) => _qtyLine(item, slot),
+              stockHint: item == null ? null : _stockHint(item),
+              onChoose: (slot) => _useSlot(item!, slot),
+              onComplete: _completeNext,
+              onSkip: _skipNext,
+              onDetail: item == null ? null : () => _openDetail(item),
+              onRestart: _restartBoard,
+              onFindInStock: item == null
+                  ? () {}
+                  : () => _openStockSearch(item),
+            ),
+          ),
         ),
       ],
     );
   }
 
   /// 搜索：空查询列全部未焊组，输入即按四通道过滤。
+  ///
+  /// 已焊的组统一收进列表末尾的「已焊接 N 组」；命中已焊组时自动展开。
   Widget _searchPane(WeldDesk desk) {
-    final hits = _visibleHits(desk);
+    final query = _query.trim();
+    final sections = splitWeldSearch(
+      searchWeldRows(desk.rows, query),
+      isWelded: desk.isDone,
+      weldedAt: desk.weldedAt,
+    );
+    final autoOpen = query.isNotEmpty && sections.welded.isNotEmpty;
+    final open = _weldedOpen || autoOpen;
     final palette = ApplePalette.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -963,11 +997,8 @@ class _WeldPageState extends State<WeldPage> {
             children: [
               Expanded(
                 child: Text(
-                  '共 ${hits.length} 组',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: palette.textSecondary,
-                  ),
+                  '共 ${sections.total} 组',
+                  style: TextStyle(fontSize: 12, color: palette.textSecondary),
                 ),
               ),
               TextButton(
@@ -988,54 +1019,188 @@ class _WeldPageState extends State<WeldPage> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: _fetchBanner(),
           ),
-        Expanded(child: _hitList(desk, hits)),
+        Expanded(
+          child: _hitList(desk, sections, open: open, hint: autoOpen),
+        ),
       ],
     );
   }
 
-  Widget _hitList(WeldDesk desk, List<WeldSearchHit> hits) {
-    if (hits.isEmpty) {
-      return const EmptyHint(
-        text: '没有符合条件的组。',
-        icon: Icons.search_off_rounded,
-      );
+  Widget _hitList(
+    WeldDesk desk,
+    WeldSearchSections sections, {
+    required bool open,
+    required bool hint,
+  }) {
+    if (sections.isEmpty) {
+      return const EmptyHint(text: '没有符合条件的组。', icon: Icons.search_off_rounded);
     }
-    return ListView.builder(
+    return ListView(
       key: const ValueKey('weld-list'),
       controller: _scroll,
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
-      itemCount: hits.length,
-      itemBuilder: (context, index) {
-        final hit = hits[index];
-        return _SearchRow(
-          key: ValueKey('weld-row-${hit.item.row.refs.first}'),
-          hit: hit,
-          slot: _slotFor(hit.item),
-          welded: desk.isDone(hit.item),
-          selected: _selectedToken == hit.item.row.token,
-          onTap: () => _tapHit(hit),
-        );
-      },
+      children: [
+        for (final hit in sections.active) _row(desk, hit),
+        if (sections.welded.isNotEmpty) ...[
+          _weldedHeader(sections.welded.length, open: open, hint: hint),
+          // 展开 / 收起 200ms；行本身淡入并从上往下「落进」这一组
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOut,
+            alignment: Alignment.topCenter,
+            child: open
+                ? Column(
+                    children: [
+                      for (final hit in sections.welded)
+                        TweenAnimationBuilder<double>(
+                          key: ValueKey(
+                            'weld-welded-${hit.item.row.refs.first}',
+                          ),
+                          tween: Tween<double>(begin: 0, end: 1),
+                          duration: const Duration(milliseconds: 200),
+                          curve: Curves.easeOut,
+                          builder: (context, value, child) => Opacity(
+                            opacity: value,
+                            child: Transform.translate(
+                              offset: Offset(0, -10 * (1 - value)),
+                              child: child,
+                            ),
+                          ),
+                          child: _row(desk, hit),
+                        ),
+                    ],
+                  )
+                : const SizedBox(width: double.infinity),
+          ),
+        ],
+      ],
     );
+  }
+
+  Widget _row(WeldDesk desk, WeldSearchHit hit) => _SearchRow(
+    key: ValueKey('weld-row-${hit.item.row.refs.first}'),
+    hit: hit,
+    slot: _slotFor(hit.item),
+    welded: desk.isDone(hit.item),
+    selected: _selectedToken == hit.item.row.token,
+    onTap: () => _tapHit(hit),
+  );
+
+  Widget _weldedHeader(int count, {required bool open, required bool hint}) {
+    final palette = ApplePalette.of(context);
+    return InkWell(
+      key: const ValueKey('weld-welded-header'),
+      onTap: () {
+        tapHaptic();
+        setState(() => _weldedOpen = !open);
+        _app?.database?.setMetaValue(_weldedOpenKey, open ? '0' : '1');
+      },
+      child: SizedBox(
+        height: 44,
+        child: Row(
+          children: [
+            Icon(Icons.check_circle_rounded, size: 15, color: palette.success),
+            const SizedBox(width: 6),
+            Text(
+              '已焊接 $count 组',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: palette.textSecondary,
+              ),
+            ),
+            if (hint) ...[
+              const SizedBox(width: 8),
+              Text(
+                '命中已焊组',
+                style: TextStyle(fontSize: 11, color: palette.accent),
+              ),
+            ],
+            const Spacer(),
+            Icon(
+              open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+              size: 16,
+              color: palette.textTertiary,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 库存列：扣过这一组的库位写 `原 → 现`，扣成负数再加一行灰字「已欠 N」。
+  WeldQtyLine _qtyLine(WeldRowMatch item, WeldSlot slot) {
+    final picked = _desk?.pickedFor(item.row.token);
+    if (picked != null &&
+        picked.boxUid == slot.boxUid &&
+        picked.row == slot.row &&
+        picked.col == slot.col) {
+      final before = picked.before;
+      if (before != null) {
+        final after = before - picked.used;
+        return (
+          text: '${formatQtyNumber(before)} → ${formatQtyNumber(after)}',
+          sub: after < 0 ? '已欠 ${formatQtyNumber(-after)}' : null,
+        );
+      }
+    }
+    final qty = slot.qty;
+    return (
+      text: formatQty(qty),
+      sub: qty != null && qty < 0 ? '已欠 ${formatQtyNumber(-qty)}' : null,
+    );
+  }
+
+  /// 库存不够时的提示（不阻塞：照扣，扣成负数）。
+  String? _stockHint(WeldRowMatch item) {
+    final desk = _desk;
+    if (desk == null || desk.isDone(item)) return null;
+    if (desk.pickedFor(item.row.token) != null) return null;
+    final slot = _slotFor(item);
+    final qty = slot?.qty;
+    final need = item.row.need;
+    if (qty == null || need <= 0 || qty >= need) return null;
+    return '库存不足，本次扣 ${formatQtyNumber(need.toDouble())}，'
+        '该库位扣后 ${formatQtyNumber(qty - need)}';
   }
 
   Future<void> _useSlot(WeldRowMatch item, WeldSlot slot) async {
     await _desk?.chooseSlot(item, slot);
   }
 
+  /// 「去库存里找 ›」：带着这一行的值/型号跳到库存查询。
+  ///
+  /// 库存查询平时是页签内容（不带 Scaffold）；这里单独 push 一页，
+  /// 所以给它套一个 Scaffold + 返回按钮，不然 TextField 没有 Material 祖先。
+  Future<void> _openStockSearch(WeldRowMatch item) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(
+            title: const Text('库存查询'),
+            leading: const BackButton(),
+          ),
+          body: SearchPage(initialQuery: weldStockQuery(item.row)),
+        ),
+      ),
+    );
+  }
+
   Future<void> _restartBoard() async {
-    final answer = await showDialog<bool>(
+    final answer = await showCupertinoDialog<bool>(
       context: context,
-      builder: (dialog) => AlertDialog(
+      builder: (dialog) => CupertinoAlertDialog(
         title: const Text('重新开始这块板'),
         content: const Text('清空本板所有勾选与跳过记录（已扣的库存不会退回）。'),
         actions: [
-          TextButton(
+          CupertinoDialogAction(
             onPressed: () => Navigator.of(dialog).pop(false),
             child: const Text('取消'),
           ),
-          FilledButton(
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            isDestructiveAction: true,
             onPressed: () => Navigator.of(dialog).pop(true),
             child: const Text('重新开始'),
           ),
@@ -1251,10 +1416,7 @@ class _WeldPageState extends State<WeldPage> {
         Positioned(
           left: 8,
           bottom: 8,
-          child: _BoardProgress(
-            done: desk.done,
-            total: desk.board?.total ?? 0,
-          ),
+          child: _BoardProgress(done: desk.done, total: desk.board?.total ?? 0),
         ),
         Positioned(top: 6, right: 6, child: _boardBar()),
       ],
@@ -1369,11 +1531,14 @@ class _RecommendCard extends StatelessWidget {
     required this.total,
     required this.done,
     required this.activeSlot,
+    required this.qtyText,
+    required this.stockHint,
     required this.onChoose,
     required this.onComplete,
     required this.onSkip,
     required this.onDetail,
     required this.onRestart,
+    required this.onFindInStock,
   });
 
   /// null = 全都焊完了。
@@ -1382,11 +1547,19 @@ class _RecommendCard extends StatelessWidget {
   final int total;
   final int done;
   final WeldSlot? activeSlot;
+  final WeldQtyLine Function(WeldSlot slot) qtyText;
+
+  /// 库存不够时卡片底部那行提示（照扣，不拦）。
+  final String? stockHint;
+
   final void Function(WeldSlot slot) onChoose;
   final VoidCallback onComplete;
   final VoidCallback onSkip;
   final VoidCallback? onDetail;
   final VoidCallback onRestart;
+
+  /// 没有匹配库位时的「去库存里找 ›」。
+  final VoidCallback onFindInStock;
 
   @override
   Widget build(BuildContext context) {
@@ -1442,86 +1615,115 @@ class _RecommendCard extends StatelessWidget {
     final row = item.row;
     final slots = item.slots;
     final voltage =
-        activeSlot?.voltage ??
-        (slots.isEmpty ? '' : slots.first.voltage);
+        activeSlot?.voltage ?? (slots.isEmpty ? '' : slots.first.voltage);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Flexible(
-              child: Text(
-                weldCardTitle(row),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: palette.text,
+        // 卡片高度有界：标题 + 表格在卡内滚动，「完成 / 跳过」钉在卡底
+        Flexible(
+          child: SingleChildScrollView(
+            key: const ValueKey('weld-recommend-scroll'),
+            physics: const BouncingScrollPhysics(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        weldCardTitle(row),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          color: palette.text,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: Text(
+                        '${row.need} 颗',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text(
+                        '$rank/$total',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: palette.textTertiary,
+                          fontFeatures: AppleText.tabular,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: Text(
-                '${row.need} 颗',
-                style: TextStyle(fontSize: 12, color: palette.textSecondary),
-              ),
-            ),
-            const Spacer(),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 3),
-              child: Text(
-                '$rank/$total',
-                style: TextStyle(
-                  fontSize: 11,
-                  color: palette.textTertiary,
-                  fontFeatures: AppleText.tabular,
+                const SizedBox(height: 4),
+                Text(
+                  weldSpecLine(row, voltage: voltage),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: palette.textSecondary),
                 ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(
-          weldSpecLine(row, voltage: voltage),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 12, color: palette.textSecondary),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          weldRefsLine(row),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 12, color: palette.textSecondary),
-        ),
-        const SizedBox(height: 8),
-        if (slots.isEmpty)
-          Text(
-            '无匹配库位（完成只做标记，不扣库存）',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: palette.warning),
-          )
-        else
-          for (final slot in slots.take(4))
-            _SlotLine(
-              slot: slot,
-              active: _isActive(slot),
-              onTap: () => onChoose(slot),
-            ),
-        if (slots.length > 4)
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              '还有 ${slots.length - 4} 个库位',
-              style: TextStyle(fontSize: 11, color: palette.textTertiary),
+                const SizedBox(height: 2),
+                Text(
+                  weldRefsLine(row),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: palette.textSecondary),
+                ),
+                const SizedBox(height: 8),
+                // 表格永远在：没有匹配库位时也要有「需求」行 + 未匹配说明
+                _WeldTable(
+                  item: item,
+                  activeSlot: activeSlot,
+                  qtyText: qtyText,
+                  onSelect: onChoose,
+                ),
+                if (stockHint != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      stockHint!,
+                      key: const ValueKey('weld-stock-hint'),
+                      style: TextStyle(fontSize: 12, color: palette.warning),
+                    ),
+                  ),
+                if (slots.isEmpty)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: InkWell(
+                      key: const ValueKey('weld-find-in-stock'),
+                      onTap: onFindInStock,
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.only(
+                          top: 6,
+                          left: 8,
+                          bottom: 2,
+                        ),
+                        child: Text(
+                          '去库存里找 ›',
+                          style: TextStyle(fontSize: 13, color: palette.accent),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
+        ),
         const SizedBox(height: 10),
         Row(
           children: [
@@ -1581,63 +1783,6 @@ class _RecommendCard extends StatelessWidget {
       ],
     );
   }
-
-  bool _isActive(WeldSlot slot) {
-    final active = activeSlot;
-    if (active == null) return false;
-    return slot.boxUid == active.boxUid &&
-        slot.row == active.row &&
-        slot.col == active.col;
-  }
-}
-
-/// 推荐卡片里的一行库位：`1-1 · 电阻盒 · 12`，点一下换成这个活动库位。
-class _SlotLine extends StatelessWidget {
-  const _SlotLine({
-    required this.slot,
-    required this.active,
-    required this.onTap,
-  });
-
-  final WeldSlot slot;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = ApplePalette.of(context);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: SizedBox(
-        height: 30,
-        child: Row(
-          children: [
-            Icon(
-              active
-                  ? Icons.check_circle_rounded
-                  : Icons.radio_button_unchecked_rounded,
-              size: 14,
-              color: active ? palette.accent : palette.textTertiary,
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                '${slot.locationText} · ${formatQty(slot.qty)}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                  color: active ? palette.accent : palette.text,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 /// 搜索结果的一行：`值 · N 颗` / 命中原因 · 封装 · 主库位 · 库存。
@@ -1679,7 +1824,9 @@ class _SearchRow extends StatelessWidget {
         color: selected ? palette.accent.withValues(alpha: 0.10) : palette.card,
         borderRadius: BorderRadius.circular(kRadius),
         border: Border.all(
-          color: selected ? palette.accent.withValues(alpha: 0.35) : palette.separator,
+          color: selected
+              ? palette.accent.withValues(alpha: 0.35)
+              : palette.separator,
           width: ApplePalette.hairline(context),
         ),
       ),
@@ -1754,6 +1901,8 @@ class _SearchRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
+              if (welded)
+                Icon(Icons.check_rounded, size: 15, color: palette.success),
               Icon(
                 Icons.chevron_right_rounded,
                 size: 16,
@@ -1818,6 +1967,7 @@ class _WeldDetailPane extends StatelessWidget {
     required this.activeSlot,
     required this.done,
     required this.skipped,
+    required this.qtyText,
     required this.onBack,
     required this.onChoose,
     required this.onPrimary,
@@ -1828,6 +1978,7 @@ class _WeldDetailPane extends StatelessWidget {
   final WeldSlot? activeSlot;
   final bool done;
   final bool skipped;
+  final WeldQtyLine Function(WeldSlot slot) qtyText;
   final VoidCallback onBack;
   final void Function(WeldSlot slot) onChoose;
   final VoidCallback onPrimary;
@@ -1943,9 +2094,10 @@ class _WeldDetailPane extends StatelessWidget {
             physics: const BouncingScrollPhysics(),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: _DetailTable(
+              child: _WeldTable(
                 item: item,
                 activeSlot: activeSlot,
+                qtyText: qtyText,
                 onSelect: (slot) {
                   onChoose(slot);
                   onOpenMap(slot);
@@ -2021,22 +2173,35 @@ class _WeldDetailPane extends StatelessWidget {
   }
 }
 
-/// 详情表：`库位 | 值 | 耐压 | 封装 | 精度 | 库存`，第一行是「需求」。
+/// 库存列的一行文案：主文案 + 可选灰字（库存为负时「已欠 N」）。
+typedef WeldQtyLine = ({String text, String? sub});
+
+/// 6 列表格：`库位 | 值 | 耐压 | 封装 | 精度 | 库存`（第二列按分类换名）。
+///
+/// 推荐卡和二级详情用的是同一张表：
+/// - 第一行永远是「需求」，库存列写这一组的颗数；
+/// - 没有匹配库位时，紧跟一行灰字「未匹配 · 库里没有这颗」；
+/// - 窄屏靠横向滚动，列一个都不会消失。
 ///
 /// 和「需求」对不上的单元格标橙：值（归一化比较）、封装（别名比较）、
 /// 精度（两边都写了才比）、库存（不够这一组用量）。
-class _DetailTable extends StatelessWidget {
-  const _DetailTable({
+class _WeldTable extends StatelessWidget {
+  const _WeldTable({
     required this.item,
     required this.activeSlot,
     required this.onSelect,
+    required this.qtyText,
   });
 
   final WeldRowMatch item;
   final WeldSlot? activeSlot;
   final void Function(WeldSlot slot) onSelect;
 
-  static const List<double> _widths = [96, 76, 52, 68, 52, 48];
+  /// 库存列文案：`12` / `12 → -3`（扣过的库位），可带一行灰字「已欠 3」。
+  final WeldQtyLine Function(WeldSlot slot) qtyText;
+
+  // 6 列摊在 412dp 屏上（卡片内宽约 352）：349 刚好不横向滚，窄屏照样能滚
+  static const List<double> _widths = [84, 60, 44, 58, 42, 58];
 
   static double get width {
     // 6 列 + 左侧 3px 选中蓝条
@@ -2066,23 +2231,58 @@ class _DetailTable extends StatelessWidget {
         width: width,
         child: Column(
           children: [
-            _row(context, headers, const [false, false, false, false, false, false], header: true),
+            _row(
+              context,
+              headers,
+              const [false, false, false, false, false, false],
+              rowKey: '表头',
+              header: true,
+            ),
             _row(
               context,
               demand,
               const [false, false, false, false, false, false],
+              rowKey: '需求',
               demand: true,
             ),
-            for (final slot in item.slots)
-              _row(
-                context,
-                _texts(slot, demandTolerance),
-                _warns(slot, demandTolerance),
-                selected: _isActive(slot),
-                onTap: () => onSelect(slot),
-              ),
+            if (item.slots.isEmpty)
+              _emptyRow(context)
+            else
+              for (final slot in item.slots)
+                _row(
+                  context,
+                  _texts(slot, demandTolerance),
+                  _warns(slot, demandTolerance),
+                  rowKey: slot.label,
+                  sub: qtyText(slot).sub,
+                  selected: _isActive(slot),
+                  onTap: () => onSelect(slot),
+                ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// 没有匹配库位：一行灰字，不占库存列。
+  Widget _emptyRow(BuildContext context) {
+    final palette = ApplePalette.of(context);
+    return Container(
+      key: const ValueKey('weld-table-empty'),
+      height: 36,
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: palette.separator,
+            width: ApplePalette.hairline(context),
+          ),
+        ),
+      ),
+      padding: const EdgeInsets.only(left: 9),
+      alignment: Alignment.centerLeft,
+      child: Text(
+        '未匹配 · 库里没有这颗',
+        style: TextStyle(fontSize: 11.5, color: palette.textSecondary),
       ),
     );
   }
@@ -2095,7 +2295,7 @@ class _DetailTable extends StatelessWidget {
       slot.voltage.isEmpty ? '—' : slot.voltage,
       slot.spec.isEmpty ? '—' : slot.spec,
       tolerance.isEmpty ? '—' : tolerance,
-      formatQty(slot.qty),
+      qtyText(slot).text,
     ];
   }
 
@@ -2126,40 +2326,77 @@ class _DetailTable extends StatelessWidget {
     BuildContext context,
     List<String> texts,
     List<bool> warns, {
+    String? rowKey,
+    String? sub,
     bool header = false,
     bool demand = false,
     bool selected = false,
     VoidCallback? onTap,
   }) {
     final palette = ApplePalette.of(context);
+    // 库存列要写「12 → -3」两行（+灰字「已欠 3」），行高跟着抬一点
+    final height = sub == null ? 40.0 : 46.0;
     final cells = Row(
       children: [
         for (var i = 0; i < texts.length; i++)
           SizedBox(
             width: _widths[i],
+            height: height,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-              child: Text(
-                texts[i],
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: header ? 10.5 : 11.5,
-                  fontWeight: header || demand || selected
-                      ? FontWeight.w600
-                      : FontWeight.w400,
-                  color: warns[i]
-                      ? palette.warning
-                      : header
-                      ? palette.textSecondary
-                      : palette.text,
-                ),
+              padding: EdgeInsets.symmetric(
+                horizontal: 6,
+                vertical: sub == null ? 10 : 5,
               ),
+              child: i == texts.length - 1 && sub != null
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          texts[i],
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: palette.warning,
+                          ),
+                        ),
+                        Text(
+                          sub,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 8.5,
+                            height: 1.2,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                      ],
+                    )
+                  : Text(
+                      texts[i],
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: header ? 10.5 : 11.5,
+                        fontWeight: header || demand || selected
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                        color: warns[i]
+                            ? palette.warning
+                            : header
+                            ? palette.textSecondary
+                            : palette.text,
+                      ),
+                    ),
             ),
           ),
       ],
     );
     final body = Container(
+      key: rowKey == null ? null : ValueKey('weld-table-row-$rowKey'),
       decoration: BoxDecoration(
         color: header
             ? palette.fill
@@ -2179,8 +2416,9 @@ class _DetailTable extends StatelessWidget {
         children: [
           // 选中行：左侧蓝条
           Container(
+            key: selected ? const ValueKey('weld-table-bar') : null,
             width: 3,
-            height: 36,
+            height: height,
             color: selected ? palette.accent : Colors.transparent,
           ),
           cells,
@@ -2259,7 +2497,9 @@ class _SlotMapDialogState extends State<_SlotMapDialog> {
                     row: slot.row,
                     col: slot.col,
                     label: slot.label,
-                    fill: palette.isDark ? palette.cardElevated : palette.background,
+                    fill: palette.isDark
+                        ? palette.cardElevated
+                        : palette.background,
                     line: palette.separator,
                     accent: palette.accent,
                   ),
@@ -2309,7 +2549,9 @@ class _BoxMapPainter extends CustomPainter {
     final w = (size.width - gap * (safeCols - 1)) / safeCols;
     final h = (size.height - gap * (safeRows - 1)) / safeRows;
     final fillPaint = Paint()..style = PaintingStyle.fill;
-    final stroke = Paint()..style = PaintingStyle.stroke..strokeWidth = 1;
+    final stroke = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
     for (var r = 0; r < safeRows; r++) {
       for (var c = 0; c < safeCols; c++) {
         final rect = Rect.fromLTWH(c * (w + gap), r * (h + gap), w, h);

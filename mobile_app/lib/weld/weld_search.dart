@@ -200,6 +200,13 @@ String weldRefsLine(WeldBomRow row, {int keep = 6}) {
   return '${refs.take(keep).join(' ')} … 等 ${refs.length} 个';
 }
 
+/// 「去库存里找」用的查询串：优先参数值，其次型号。
+String weldStockQuery(WeldBomRow row) {
+  if (row.value.trim().isNotEmpty) return row.value.trim();
+  if (row.model.trim().isNotEmpty) return row.model.trim();
+  return row.refs.isEmpty ? '' : row.refs.first;
+}
+
 /// 详情表里「需求 vs 库位」的值是否算同一颗料（封装号不参与值比较）。
 bool weldValuesEqual(String want, String got) {
   final left = want.trim();

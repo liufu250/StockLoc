@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:stockloc_mobile/data/local_database.dart';
+import 'package:stockloc_mobile/pages/search_page.dart';
 import 'package:stockloc_mobile/pages/weld_page.dart';
 import 'package:stockloc_mobile/session.dart';
 import 'package:stockloc_mobile/theme.dart';
@@ -104,6 +105,16 @@ Future<void> _pump(WidgetTester tester, LocalDatabase db, String path) async {
     ),
   );
   await _settleIo(tester);
+  // 等板子真的打开（真实 IO），别靠固定轮数
+  for (var i = 0; i < 60; i++) {
+    if (find.byKey(const ValueKey('weld-board-area')).evaluate().isNotEmpty) {
+      break;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+    await tester.pump(const Duration(milliseconds: 25));
+  }
 }
 
 /// 分段控件切到搜索（150ms 防抖之后才过滤，这里顺手等掉）。
@@ -179,15 +190,109 @@ void main() {
 
     expect(find.byKey(const ValueKey('weld-mode-segment')), findsOneWidget);
     expect(find.byKey(const ValueKey('weld-recommend-box')), findsOneWidget);
-    expect(find.text('10K'), findsOneWidget);
+    // 值在「标题 / 需求行 / 每个库位的值列」里都会出现
+    expect(find.text('10K'), findsWidgets);
     expect(find.text('2 颗'), findsOneWidget);
-    expect(find.text('1/3'), findsOneWidget);
+    expect(find.text('1/3'), findsWidgets);
     expect(find.text('R1 R2'), findsOneWidget);
-    expect(find.textContaining('R0603'), findsOneWidget);
-    expect(find.textContaining('A-1-1'), findsOneWidget);
+    expect(find.textContaining('R0603'), findsWidgets);
+    expect(find.textContaining('A-1-1'), findsWidgets);
+    // 卡片里也有完整表格
+    expect(find.text('需求'), findsOneWidget);
+    expect(find.text('库位'), findsOneWidget);
     expect(find.text('完成，下一个'), findsOneWidget);
     expect(find.text('跳过'), findsOneWidget);
     expect(find.text('查看详情 ›'), findsOneWidget);
+  });
+
+  testWidgets('库存不够照扣：卡片先提示，扣完表格显示 1 → -1（已欠 1）', (tester) async {
+    await tester.runAsync(() async {
+      await db.db.delete('slots');
+      await _insert(db, label: 'A-1-1', row: 0, col: 0, pn: '10K', qty: 1);
+    });
+    await _pump(tester, db, html.path);
+
+    // 需求 2、库里 1：不拦，但把账算清楚
+    expect(
+      find.text('库存不足，本次扣 2，该库位扣后 -1'),
+      findsOneWidget,
+      reason: '卡片底部提示',
+    );
+
+    await tester.tap(find.text('完成，下一个'));
+    await _settleIo(tester, rounds: 10);
+    // 允许扣成负数
+    expect(await tester.runAsync(() => _qtyAt(db, 0, 0)), -1);
+
+    // 进「已焊接」那一组的二级页：表格写 `1 → -1` + 灰字「已欠 1」
+    await tester.tap(find.text('搜索'));
+    await tester.pump(const Duration(milliseconds: 300));
+    // 有查询时「已焊接」自动展开，行才会出现在列表里
+    await tester.enterText(
+      find.byKey(const ValueKey('weld-search-field')),
+      '10K',
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await _settleIo(tester, rounds: 4);
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await _settleIo(tester, rounds: 4);
+
+    expect(find.text('1 → -1'), findsOneWidget);
+    expect(find.text('已欠 1'), findsOneWidget);
+  });
+
+  testWidgets('推荐卡：没有库位也有表头和需求行（空库存）', (tester) async {
+    await tester.runAsync(() => db.db.delete('slots'));
+    await _pump(tester, db, html.path);
+
+    expect(find.byKey(const ValueKey('weld-recommend-box')), findsOneWidget);
+    for (final header in ['库位', '阻值', '耐压', '封装', '精度', '库存']) {
+      expect(find.text(header), findsOneWidget, reason: header);
+    }
+    expect(find.text('需求'), findsOneWidget);
+    expect(find.text('10K'), findsWidgets, reason: '需求行的值');
+    expect(find.text('未匹配 · 库里没有这颗'), findsOneWidget);
+    expect(find.text('去库存里找 ›'), findsOneWidget);
+  });
+
+  testWidgets('推荐卡表格：每个库位一行，活动库位有蓝条', (tester) async {
+    await tester.runAsync(() async {
+      await db.db.delete('slots');
+      await _insert(db, label: 'A-9-1', row: 0, col: 0, pn: '10K', qty: 5);
+      await _insert(db, label: 'A-9-2', row: 0, col: 1, pn: '10K', qty: 9);
+    });
+    await _pump(tester, db, html.path);
+
+    expect(find.byKey(const ValueKey('weld-table-row-A-9-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('weld-table-row-A-9-2')), findsOneWidget);
+    expect(find.byKey(const ValueKey('weld-table-empty')), findsNothing);
+    expect(find.text('去库存里找 ›'), findsNothing);
+    // 活动库位是第一个候选：蓝条只该出现在它那一行
+    expect(find.byKey(const ValueKey('weld-table-bar')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('weld-table-row-A-9-1')),
+        matching: find.byKey(const ValueKey('weld-table-bar')),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('去库存里找：带着值跳到库存查询', (tester) async {
+    await tester.runAsync(() => db.db.delete('slots'));
+    await _pump(tester, db, html.path);
+    final link = find.text('去库存里找 ›');
+    await tester.ensureVisible(link);
+    await tester.pump();
+    await tester.tap(link);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(SearchPage), findsOneWidget);
+    final field = tester.widget<TextField>(find.byType(TextField).first);
+    expect(field.controller?.text, '10K');
   });
 
   testWidgets('完成，下一个：扣活动库位（整组 N 个）并推进到下一组', (tester) async {
@@ -206,7 +311,7 @@ void main() {
     );
     expect((qty!.first['qty'] as num).toDouble(), 10);
     // 推荐推进到 100nF，进度胶囊跟着走
-    expect(find.text('100nF'), findsOneWidget);
+    expect(find.text('100nF'), findsWidgets);
     expect(find.text('1/3'), findsOneWidget);
     expect(find.text('2/3'), findsOneWidget);
   });
@@ -216,7 +321,7 @@ void main() {
     await tester.tap(find.text('跳过'));
     await _settleIo(tester, rounds: 8);
 
-    expect(find.text('100nF'), findsOneWidget);
+    expect(find.text('100nF'), findsWidgets);
     final rows = await tester.runAsync(
       () => db.db.query(
         'slots',
@@ -263,7 +368,7 @@ void main() {
     await tester.pump();
     await _settleIo(tester, rounds: 2);
 
-    expect(find.text('10K'), findsOneWidget);
+    expect(find.text('10K'), findsWidgets);
     expect(find.text('完成，下一个'), findsOneWidget);
   });
 
@@ -344,20 +449,21 @@ void main() {
     expect(paint.painter.toString(), isNotEmpty);
   });
 
-  testWidgets('与需求不一致的单元格标橙（封装 0805 vs 0603）', (tester) async {
+  testWidgets('与需求不一致的单元格标橙（库存 1 < 需求 2）', (tester) async {
     // 本地库写入必须走 runAsync，fake async 里直接 await 会永远不返回
     await tester.runAsync(
-      () => _insert(db, label: 'A-2-4', row: 1, col: 0, pn: '10K', qty: 5, spec: '0805'),
+      () => _insert(db, label: 'A-2-4', row: 1, col: 0, pn: '10K', qty: 1),
     );
     await _pump(tester, db, html.path);
     await tester.tap(find.text('查看详情 ›'));
     await tester.pumpAndSettle();
 
-    final cell = tester.widget<Text>(find.text('0805'));
-    expect(cell.style?.color, ApplePalette.light.warning);
-    // 对得上的封装不是橙色
-    final ok = tester.widget<Text>(find.text('0603'));
-    expect(ok.style?.color, isNot(ApplePalette.light.warning));
+    // 需求 2 颗，这个库位只有 1 颗 → 橙
+    final short = tester.widget<Text>(find.text('1'));
+    expect(short.style?.color, ApplePalette.light.warning);
+    // 库存够的库位不是橙色
+    final enough = tester.widget<Text>(find.text('40'));
+    expect(enough.style?.color, isNot(ApplePalette.light.warning));
   });
 
   testWidgets('已焊的组：详情底部变「取消已焊并恢复库存」，点了把库存还回去', (tester) async {

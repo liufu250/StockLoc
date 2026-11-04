@@ -118,6 +118,7 @@ class WeldBoardRecord {
     required this.htmlPath,
     this.picked = const {},
     this.welded = const {},
+    this.weldedAt = const {},
     this.skipped = const {},
     this.savedAt = '',
   });
@@ -127,6 +128,9 @@ class WeldBoardRecord {
   final String htmlPath;
   final Map<String, WeldPicked> picked;
   final Set<String> welded;
+
+  /// 焊完时间（token → ISO8601），「已焊接」分组按它倒序。
+  final Map<String, String> weldedAt;
 
   /// 手动「跳过此元件」的行（按行 token 存），不扣库存。
   final Set<String> skipped;
@@ -140,6 +144,7 @@ class WeldBoardRecord {
     'saved_at': savedAt,
     'solder': [for (final item in picked.values) item.toJson()],
     'welded': welded.toList()..sort(),
+    'welded_at': weldedAt,
     'skipped': skipped.toList()..sort(),
   };
 
@@ -165,6 +170,15 @@ class WeldBoardRecord {
         if (token.isNotEmpty) welded.add(token);
       }
     }
+    final weldedAt = <String, String>{};
+    final weldedAtRaw = raw['welded_at'];
+    if (weldedAtRaw is Map) {
+      for (final entry in weldedAtRaw.entries) {
+        final token = cleanText(entry.key);
+        final at = cleanText(entry.value);
+        if (token.isNotEmpty && at.isNotEmpty) weldedAt[token] = at;
+      }
+    }
     final skipped = <String>{};
     final skippedRaw = raw['skipped'];
     if (skippedRaw is List) {
@@ -179,6 +193,7 @@ class WeldBoardRecord {
       htmlPath: cleanText(raw['html']),
       picked: picked,
       welded: welded,
+      weldedAt: weldedAt,
       skipped: skipped,
       savedAt: cleanText(raw['saved_at']),
     );
@@ -206,11 +221,15 @@ class WeldDesk extends ChangeNotifier {
   final Map<String, WeldSlot> _manual = {};
   final Map<String, WeldPicked> _picked = {};
   final Set<String> _welded = {};
+  final Map<String, String> _weldedAt = {};
   final Set<String> _skipped = {};
   List<WeldSlot> _inventory = const [];
 
   Map<String, WeldPicked> get picked => Map.unmodifiable(_picked);
   Set<String> get welded => Set.unmodifiable(_welded);
+
+  /// 焊完时间（token → ISO8601）；没记录的组排在「已焊接」分组最后。
+  Map<String, String> get weldedAt => Map.unmodifiable(_weldedAt);
 
   /// 已跳过 = 用户点了「跳过此元件」的行（不扣库存，也不参与推荐）。
   Set<String> get skipped => Set.unmodifiable(_skipped);
@@ -332,6 +351,7 @@ class WeldDesk extends ChangeNotifier {
     _manual.clear();
     _picked.clear();
     _welded.clear();
+    _weldedAt.clear();
     _skipped.clear();
     rows = const [];
     _inventory = await inventorySlots();
@@ -415,8 +435,10 @@ class WeldDesk extends ChangeNotifier {
     if (target == null) {
       if (checked) {
         _welded.add(token);
+        _weldedAt[token] = DateTime.now().toUtc().toIso8601String();
       } else {
         _welded.remove(token);
+        _weldedAt.remove(token);
       }
       await _save();
       notifyListeners();
@@ -454,6 +476,7 @@ class WeldDesk extends ChangeNotifier {
         used: need.toDouble(),
       );
       _syncWelded();
+      _weldedAt[token] = DateTime.now().toUtc().toIso8601String();
       await _save();
       notifyListeners();
       onStockChanged?.call();
@@ -464,11 +487,13 @@ class WeldDesk extends ChangeNotifier {
     final saved = _picked.remove(token);
     if (saved == null) {
       _welded.remove(token);
+      _weldedAt.remove(token);
       await _save();
       notifyListeners();
       return '';
     }
     final amount = await _restorePick(saved);
+    _weldedAt.remove(token);
     _syncWelded();
     await _save();
     notifyListeners();
@@ -532,6 +557,7 @@ class WeldDesk extends ChangeNotifier {
     final key = board?.key;
     _picked.clear();
     _welded.clear();
+    _weldedAt.clear();
     _skipped.clear();
     if (key != null) {
       await db.db.delete('meta', where: 'k = ?', whereArgs: [metaKey(key)]);
@@ -560,6 +586,7 @@ class WeldDesk extends ChangeNotifier {
       htmlPath: htmlPath ?? '',
       picked: Map.of(_picked),
       welded: Set.of(_welded),
+      weldedAt: Map.of(_weldedAt),
       skipped: Set.of(_skipped),
       savedAt: DateTime.now().toUtc().toIso8601String(),
     );
@@ -610,7 +637,10 @@ class WeldDesk extends ChangeNotifier {
       _manual[entry.token] = slot;
     }
     for (final token in record.welded) {
-      if (byToken.containsKey(token)) _welded.add(token);
+      if (!byToken.containsKey(token)) continue;
+      _welded.add(token);
+      final at = record.weldedAt[token];
+      if (at != null && at.isNotEmpty) _weldedAt[token] = at;
     }
     for (final token in record.skipped) {
       if (byToken.containsKey(token) && !_welded.contains(token)) {
@@ -628,6 +658,7 @@ class WeldDesk extends ChangeNotifier {
     };
     _welded.removeAll(matched);
     _welded.addAll(_picked.keys);
+    _weldedAt.removeWhere((token, _) => !_welded.contains(token));
   }
 
   // ---------------- 最近打开的板子 ----------------

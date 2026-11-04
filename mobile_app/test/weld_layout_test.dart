@@ -135,6 +135,16 @@ Future<void> _pump(
     ),
   );
   await _settleIo(tester);
+  // 等板子真的打开（真实 IO），别靠固定轮数
+  for (var i = 0; i < 60; i++) {
+    if (find.byKey(const ValueKey('weld-board-area')).evaluate().isNotEmpty) {
+      break;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+    await tester.pump(const Duration(milliseconds: 25));
+  }
 }
 
 void main() {
@@ -229,9 +239,7 @@ void main() {
     await tester.pump();
     expect(log.last, _portrait);
     expect(find.byTooltip('横屏显示'), findsOneWidget);
-    // 记住这次的选择
-    final saved = await tester.runAsync(() => db.metaValue('weld_landscape'));
-    expect(saved, '0');
+    // 不记忆方向：下次进页面仍按系统方向（见「进页面不自动转屏」那条）
   });
 
   testWidgets('离开焊接页无条件恢复竖屏', (tester) async {
@@ -255,12 +263,12 @@ void main() {
     expect(find.byKey(const ValueKey('weld-content')), findsNothing);
   });
 
-  testWidgets('上次选了横屏：进页面自动横屏', (tester) async {
+  testWidgets('进页面不自动转屏：旧版本存的 weld_landscape 也忽略', (tester) async {
+    // 旧版本会记住横屏、进页面就转，用户按原坐标点哪里都没反应；现在一律按系统方向
     await tester.runAsync(() => db.setMetaValue('weld_landscape', '1'));
     final log = _OrientationLog()..install();
     await _pump(tester, db, html.path);
-    expect(log.calls, isNotEmpty);
-    expect(log.calls.first, _landscape);
+    expect(log.calls, isEmpty, reason: '进页面不该锁方向');
   });
 
   testWidgets('上次是竖屏：进页面不锁方向', (tester) async {

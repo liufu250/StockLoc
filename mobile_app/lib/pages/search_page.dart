@@ -12,7 +12,10 @@ import 'slot_page.dart';
 /// 首页搜索：只查本地库（契约 §3.3 的 q 语义在 `LocalDatabase.search` 里复刻）。
 /// 下拉刷新才去电脑拉增量。
 class SearchPage extends StatefulWidget {
-  const SearchPage({super.key});
+  const SearchPage({super.key, this.initialQuery = ''});
+
+  /// 从焊接页「去库存里找」带过来的查询串（值 / 型号）。
+  final String initialQuery;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -40,6 +43,10 @@ class _SearchPageState extends State<SearchPage> {
     _started = true;
     _app = AppScope.read(context);
     _app!.addListener(_onAppChanged);
+    // 从焊接页带过来的查询串：先填进输入框，再按它查一次
+    if (widget.initialQuery.trim().isNotEmpty) {
+      _ctrl.text = widget.initialQuery.trim();
+    }
     _load();
   }
 
