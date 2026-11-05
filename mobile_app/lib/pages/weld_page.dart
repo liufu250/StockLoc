@@ -160,9 +160,9 @@ class _WeldPageState extends State<WeldPage> with WidgetsBindingObserver {
   DateTime? _tapT0;
   DateTime? _focusT2;
 
-  /// 3D 画质 = `devicePixelRatio` 上限，设置页里改（默认流畅 1.5）。
+  /// 3D 画质 = `devicePixelRatio` 上限，设置页里改（默认 3.0 = 设备原生）。
   /// 探针基线包用 0 = 不封顶。
-  double _quality = kWeldBaseline ? 0 : 2.0;
+  double _quality = kWeldBaseline ? 0 : 3.0;
   static const String _qualityKey = 'weld.quality';
 
   // 「从电脑取导出文件」的进度：阶段名 + 已收 / 总字节（见 _fetchBanner）

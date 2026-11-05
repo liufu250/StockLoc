@@ -44,7 +44,7 @@ const List<String> _hiddenSelectors = [
 
 void main() {
   group('板图不碰页面结构', () {
-    test('桥接脚本里没有插入/删除/改样式/改属性的调用', () {
+    test('桥接脚本里没有插入/删除/改页面结构的调用', () {
       const forbidden = [
         'appendChild',
         'insertBefore',
@@ -57,7 +57,6 @@ void main() {
         'removeAttribute',
         'classList.add',
         'classList.remove',
-        'style.',
         'colgroup',
         'createElement',
       ];
@@ -67,6 +66,17 @@ void main() {
           isFalse,
           reason: '桥接脚本不应该出现 $needle（电脑端就是注入列被判重做的）',
         );
+      }
+      // 唯一允许的样式写入：拖动时画布自己的 translate（只挪画面，不动页面结构）
+      for (final needle in [
+        'style.display',
+        'style.cssText',
+        'style.setProperty',
+        'style.background',
+        'style.width',
+        'style.height',
+      ]) {
+        expect(weldBridgeJs.contains(needle), isFalse, reason: '不该出现 $needle');
       }
       // 只允许这些交互：滚到行、点行、点原生 checkbox、点模式按钮、数 canvas
       expect(weldBridgeJs.contains('scrollIntoView'), isTrue);
@@ -195,14 +205,16 @@ void main() {
       expect(weldBridgeJs, contains('ts: Date.now()'));
     });
 
-    test('桥：拖动 = 平移（不再转视角），双指仍交给页面缩放', () {
+    test('桥：拖动 = 平移（不转视角、不走相机通道），双指仍交给页面缩放', () {
       expect(weldBridgeJs, contains('dragPan'));
       expect(weldBridgeJs, contains('__weldView'));
-      // 兜底翻转在 Flutter 侧做（Transform.flip），桥里不许出现 style.
-      expect(weldBridgeJs.contains('style.'), isFalse);
-      // 平移走页面引擎的相机通道：/engine/camera/move，跟手且清晰
-      expect(weldBridgeJs, contains('/engine/camera/move'));
-      expect(weldBridgeJs, contains('_MSG_BUS_'));
+      // 兜底翻转在 Flutter 侧做（Transform.flip）
+      // 平移只改画布自己的 transform：合成器直接挪那张画好的图，跟手；
+      // 相机通道经消息总线进引擎，3.0 画质下一帧太长，拖起来追不上手指。
+      expect(weldBridgeJs, contains('translate3d'));
+      expect(weldBridgeJs, contains('style.transform'));
+      expect(weldBridgeJs.contains('/engine/camera/move'), isFalse);
+      expect(weldBridgeJs.contains('_MSG_BUS_'), isFalse);
       // 单指移动必须被拦掉（否则页面会转），双指放行（缩放/平移）
       for (final name in ['pointermove', 'touchmove', 'touchstart', 'touchend']) {
         expect(weldBridgeJs, contains('"$name"'), reason: '缺 $name');

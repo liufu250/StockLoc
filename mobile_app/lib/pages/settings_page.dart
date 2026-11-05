@@ -37,8 +37,8 @@ class _SettingsPageState extends State<SettingsPage>
   AppState? _app;
   int _seenVersion = -1;
 
-  /// 3D 画质（`devicePixelRatio` 上限）：1.5 流畅 / 2.0 标准 / 3.0 高清。
-  double _quality = 2.0;
+  /// 3D 画质（`devicePixelRatio` 上限）：1.5 流畅 / 2.0 标准 / 3.0 高清=设备原生。
+  double _quality = 3.0;
   static const String _qualityKey = 'weld.quality';
 
   /// OTA：检查/下载/安装的临时状态都留在这个页面上，离开再回来也不丢。
@@ -932,14 +932,15 @@ class _SettingsPageState extends State<SettingsPage>
           child: Column(
             children: [
               const Text(
-                '画质越低越流畅：按 CSS 尺寸 × 画质上限渲染 3D 画布。',
+                '越高越清晰、越耗电：按 CSS 尺寸 × 画质上限渲染 3D 画布。'
+                '拖动发涩就降到「标准」。',
                 style: TextStyle(fontSize: 12, color: AppColors.muted),
               ),
               const SizedBox(height: 6),
               for (final option in const [
-                (1.5, '流畅', '默认，最省电'),
-                (2.0, '标准', '清晰一些'),
-                (3.0, '高清', '最清晰，发热也最大'),
+                (1.5, '流畅', '最省电，老机器用'),
+                (2.0, '标准', '省电与清晰折中'),
+                (3.0, '高清', '默认，按设备原生分辨率渲染'),
               ])
                 // SectionCard 自带背景色：ListTile 必须有自己的 Material，
                 // 否则 Flutter 会断言「背景/水波纹会被挡住」

@@ -431,13 +431,19 @@ const String weldBridgeJs = r'''
 
   // 3D 画布手势：**单指拖 = 平移，不转视角**；双指缩放/平移交给页面自己。
   //
-  // 1.1.7 只拦了 pointermove，真机走的是 touchmove，所以照样转。现在：
+  // 1.1.12：平移不再走页面引擎的相机 RPC 通道。那条通道要经页面的消息总线
+  // 排进引擎（渲染在 worker 里），一次拖动 = 每条 touchmove 一次往返 + 一帧重绘；
+  // 3.0 画质下这一帧本来就长，看起来就是「板子追不上手指」。
+  // 现在拖动只改画布的 CSS `translate3d`：合成器直接挪那张已经画好的图，
+  // 不排队、不重绘、不吃 GPU，手指到哪板子到哪。正交相机的平移本来就是纯二维
+  // 位移，所以视觉上和相机平移一模一样；画面还是拖动前那一帧，不缩小也不模糊。
+  //
   // - 单指 touchmove / 鼠标 pointermove 在 document 捕获阶段拦掉（preventDefault +
   //   stopPropagation），页面自己的轨道控制收不到，就不会转；
-  // - 平移直接调页面引擎的相机通道 `/engine/camera/move`（`camera/addOffset`），
-  //   画面清晰、跟手，和页面自己的平移是同一套相机数学；
+  // - 平移量夹在视口 ±45% 内，板子不会被拖丢；页面重载（改画质）时归零；
   // - 双指不拦：页面自己处理捏合缩放和双指平移（它的双指路径只缩放/平移，不转）。
-  // - down/up 不拦：点击选元件、点击空白照旧由页面自己处理。
+  // - down/up 不拦：点击选元件、点击空白照旧由页面自己处理。画布被平移后
+  //   `getBoundingClientRect()` 会带上这个位移，页面自己的坐标换算依然正确。
   function canvasEl(doc) {
     try {
       return doc.getElementById("smt-engine-canvas")
@@ -458,32 +464,41 @@ const String weldBridgeJs = r'''
     if (window.__weldDragPan) return;
     window.__weldDragPan = true;
     var down = null;
-    function onCanvas(ev) {
-      var t = ev.target;
+    // 画布可能被页面重建，坐标每次现取；平移量按 CSS 像素累积。
+    var panX = 0, panY = 0;
+    // 画布平移走了以后，它原来占的地方就只剩页面背景；在 3D 区域内起手也要能拖，
+    // 否则把板子拖到一边后，空白那半边就拖不动了。
+    function inPane(t) {
       if (!t) return false;
-      return t === canvasEl(t.ownerDocument || document);
+      var doc = t.ownerDocument || document;
+      if (t === canvasEl(doc)) return true;
+      try {
+        var te = doc.getElementById("te");
+        return !!(te && te.contains(t));
+      } catch (e) {}
+      return false;
+    }
+    function applyPan() {
+      var c = canvasEl(document);
+      if (!c) return;
+      var mx = (c.clientWidth || 0) * 0.45;
+      var my = (c.clientHeight || 0) * 0.45;
+      if (panX > mx) panX = mx; else if (panX < -mx) panX = -mx;
+      if (panY > my) panY = my; else if (panY < -my) panY = -my;
+      try {
+        c.style.transform = "translate3d(" + panX.toFixed(1) + "px," +
+          panY.toFixed(1) + "px,0)";
+      } catch (e) {}
     }
     function block(ev) {
       try { ev.stopPropagation(); } catch (e) {}
       try { ev.stopImmediatePropagation(); } catch (e) {}
       try { ev.preventDefault(); } catch (e) {}
     }
-    function bus() {
-      try {
-        if (window._MSG_BUS_ && window._MSG_BUS_.rpcCall) return window._MSG_BUS_;
-        if (window._MSG_BUS_WIN_ && window._MSG_BUS_WIN_.bus) return window._MSG_BUS_WIN_.bus;
-      } catch (e) {}
-      return null;
-    }
-    // [0] = 单相机（引擎 getCamere(0) 就是 singleCamera）；dx/dy 是 CSS 像素增量，
-    // 引擎内部按 dpr/scale 换算，和它自己的鼠标平移一致。
     function pan(dx, dy) {
-      var b = bus();
-      if (!b) return false;
-      try {
-        b.rpcCall("/engine/camera/move", [0, dx, dy]);
-        return true;
-      } catch (e) { return false; }
+      panX += dx;
+      panY += dy;
+      applyPan();
     }
     function start(ev) {
       if (ev.pointerType === "touch") return; // 触摸走 touchstart，避免两套事件重复计数
@@ -501,6 +516,9 @@ const String weldBridgeJs = r'''
       if (!down.moved) {
         if (totalX * totalX + totalY * totalY <= 64) return;
         down.moved = true;
+        // 越过 8px 死区时把这几像素一起补上，板子从手指起点开始跟
+        pan(totalX, totalY);
+        return;
       }
       pan(dx, dy);
     }
@@ -518,21 +536,21 @@ const String weldBridgeJs = r'''
     // 鼠标 / 触控笔
     ["pointerdown"].forEach(function (name) {
       document.addEventListener(name, function (ev) {
-        if (!onCanvas(ev)) return;
+        if (!inPane(ev.target)) return;
         start(ev);
       }, { capture: true, passive: true });
     });
     document.addEventListener("pointermove", function (ev) {
-      if (!onCanvas(ev) || ev.pointerType === "touch") return;
+      if (!inPane(ev.target) || ev.pointerType === "touch") return;
       move(ev);
     }, { capture: true, passive: false });
     document.addEventListener("pointerup", function (ev) {
-      if (!onCanvas(ev) || ev.pointerType === "touch") return;
+      if (!inPane(ev.target) || ev.pointerType === "touch") return;
       end(ev);
     }, { capture: true, passive: true });
     // 触摸：单指平移，双指放行
     document.addEventListener("touchstart", function (ev) {
-      if (!onCanvas(ev)) return;
+      if (!inPane(ev.target)) return;
       if (ev.touches && ev.touches.length === 1) {
         var p = pointOf(ev);
         down = { x: p.x, y: p.y, lastX: p.x, lastY: p.y, moved: false };
@@ -541,7 +559,7 @@ const String weldBridgeJs = r'''
       }
     }, { capture: true, passive: true });
     document.addEventListener("touchmove", function (ev) {
-      if (!onCanvas(ev)) return;
+      if (!inPane(ev.target)) return;
       if (ev.touches && ev.touches.length >= 2) {
         down = null;
         return; // 双指缩放/平移：不拦
@@ -550,7 +568,7 @@ const String weldBridgeJs = r'''
     }, { capture: true, passive: false });
     ["touchend", "touchcancel"].forEach(function (name) {
       document.addEventListener(name, function (ev) {
-        if (!onCanvas(ev)) return;
+        if (!inPane(ev.target)) return;
         end(ev);
       }, { capture: true, passive: true });
     });
