@@ -66,8 +66,17 @@ class _WeldPageState extends State<WeldPage> {
   /// 手机布局：3D 在上，竖屏固定占可用高度的 45%。
   static const double _boardFraction = 0.45;
 
-  /// 横屏：3D 占 60% 宽，内容区在右。
-  static const double _boardFractionSide = 0.6;
+  /// 横屏信息区最小宽度（dp）。
+  static const double _minInfoWidth = 360;
+
+  /// 横屏信息区外/内的统一横向留白（竖屏仍用 16）。
+  double get _pad => _side ? 8 : 16;
+
+  /// 当前是横屏侧栏布局（3D 左、信息区右）。
+  bool get _side {
+    final size = MediaQuery.sizeOf(context);
+    return size.width > size.height;
+  }
 
   /// 搜索防抖（输入停下来再过滤）。
   static const Duration _debounceDelay = Duration(milliseconds: 150);
@@ -923,15 +932,16 @@ class _WeldPageState extends State<WeldPage> {
         // 手机：3D 在上、分段 + 内容区在下；横屏改成 3D 在左、内容区在右。
         final side = constraints.maxWidth > constraints.maxHeight;
         if (side) {
-          final width = _boardFull
-              ? constraints.maxWidth
-              : constraints.maxWidth * _boardFractionSide;
+          if (_boardFull) return _boardArea(desk);
+          // 3D : 信息区 = 6 : 4；信息区给一个 360dp 下限，太窄时再让 3D 让一点。
           return Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SizedBox(width: width, child: _boardArea(desk)),
-              if (!_boardFull)
-                Expanded(
+              Expanded(flex: 6, child: _boardArea(desk)),
+              Expanded(
+                flex: 4,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: _minInfoWidth),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -940,6 +950,7 @@ class _WeldPageState extends State<WeldPage> {
                     ],
                   ),
                 ),
+              ),
             ],
           );
         }
@@ -961,7 +972,7 @@ class _WeldPageState extends State<WeldPage> {
   Widget _segment() {
     final palette = ApplePalette.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: EdgeInsets.fromLTRB(_pad, _side ? 4 : 8, _pad, _side ? 2 : 4),
       child: SizedBox(
         height: 32,
         child: CupertinoSlidingSegmentedControl<int>(
@@ -1018,6 +1029,7 @@ class _WeldPageState extends State<WeldPage> {
             onChoose: (slot) => _useSlot(detail, slot),
             onPrimary: () => _detailPrimary(detail),
             onOpenMap: _openSlotMap,
+            dense: _side,
           );
     return KeyedSubtree(
       key: const ValueKey('weld-content'),
@@ -1056,12 +1068,13 @@ class _WeldPageState extends State<WeldPage> {
           ),
         Expanded(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            padding: EdgeInsets.fromLTRB(_pad, _side ? 2 : 4, _pad, _side ? 8 : 16),
             child: _RecommendCard(
               item: item,
               rank: _queueRank,
               total: _queueTotal,
               done: desk.done,
+              dense: _side,
               activeSlot: item == null ? null : _slotFor(item),
               qtyText: item == null
                   ? (slot) => (text: '', sub: null)
@@ -1099,11 +1112,11 @@ class _WeldPageState extends State<WeldPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+          padding: EdgeInsets.fromLTRB(_side ? 8 : 12, 2, _side ? 8 : 12, 4),
           child: _searchField(),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 6, 2),
+          padding: EdgeInsets.fromLTRB(_pad, 0, _side ? 4 : 6, 2),
           child: Row(
             children: [
               Expanded(
@@ -1150,7 +1163,7 @@ class _WeldPageState extends State<WeldPage> {
       key: const ValueKey('weld-list'),
       controller: _scroll,
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
+      padding: EdgeInsets.fromLTRB(_side ? 8 : 12, 0, _side ? 8 : 12, 20),
       children: [
         for (final hit in sections.active) _row(desk, hit),
         if (sections.welded.isNotEmpty) ...[
@@ -1195,6 +1208,7 @@ class _WeldPageState extends State<WeldPage> {
     slot: _slotFor(hit.item),
     welded: desk.isDone(hit.item),
     selected: _selectedToken == hit.item.row.token,
+    dense: _side,
     onTap: () => _tapHit(hit),
   );
 
@@ -1687,6 +1701,7 @@ class _RecommendCard extends StatelessWidget {
     required this.rank,
     required this.total,
     required this.done,
+    required this.dense,
     required this.activeSlot,
     required this.qtyText,
     required this.stockHint,
@@ -1703,6 +1718,9 @@ class _RecommendCard extends StatelessWidget {
   final int rank;
   final int total;
   final int done;
+
+  /// 横屏：内边距 10、字号/表格行更紧凑，第一屏尽量放下 4–5 行。
+  final bool dense;
   final WeldSlot? activeSlot;
   final WeldQtyLine Function(WeldSlot slot) qtyText;
 
@@ -1724,7 +1742,12 @@ class _RecommendCard extends StatelessWidget {
     final target = item;
     return Container(
       key: const ValueKey('weld-recommend-box'),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      padding: EdgeInsets.fromLTRB(
+        dense ? 10 : 14,
+        dense ? 10 : 12,
+        dense ? 10 : 14,
+        dense ? 10 : 10,
+      ),
       decoration: BoxDecoration(
         color: palette.card,
         borderRadius: BorderRadius.circular(kRadius),
@@ -1793,7 +1816,7 @@ class _RecommendCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 20,
+                          fontSize: dense ? 18 : 20,
                           fontWeight: FontWeight.w700,
                           color: palette.text,
                         ),
@@ -1825,12 +1848,13 @@ class _RecommendCard extends StatelessWidget {
                   ],
                 ),
                 // 规格（封装/耐压/精度）和位号都在表格/二级页里，一级卡片不重复
-                const SizedBox(height: 8),
+                SizedBox(height: dense ? 6 : 8),
                 // 表格永远在：没有匹配库位时也要有「需求」行 + 未匹配说明
                 _WeldTable(
                   item: item,
                   activeSlot: activeSlot,
                   qtyText: qtyText,
+                  dense: dense,
                   onSelect: onChoose,
                 ),
                 if (stockHint != null)
@@ -1866,20 +1890,20 @@ class _RecommendCard extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 10),
+        SizedBox(height: dense ? 8 : 10),
         Row(
           children: [
             Expanded(
               child: SizedBox(
-                height: 44,
+                height: dense ? 40 : 44,
                 child: FilledButton(
                   onPressed: onComplete,
                   style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 44),
+                    minimumSize: Size(0, dense ? 40 : 44),
                     padding: EdgeInsets.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: const TextStyle(
-                      fontSize: 15,
+                    textStyle: TextStyle(
+                      fontSize: dense ? 14 : 15,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -1887,18 +1911,18 @@ class _RecommendCard extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(width: 10),
+            SizedBox(width: dense ? 8 : 10),
             SizedBox(
-              width: 88,
-              height: 44,
+              width: dense ? 76 : 88,
+              height: dense ? 40 : 44,
               child: OutlinedButton(
                 onPressed: onSkip,
                 style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 44),
+                  minimumSize: Size(0, dense ? 40 : 44),
                   padding: EdgeInsets.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: const TextStyle(
-                    fontSize: 15,
+                  textStyle: TextStyle(
+                    fontSize: dense ? 14 : 15,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -1935,16 +1959,20 @@ class _SearchRow extends StatelessWidget {
     required this.slot,
     required this.welded,
     required this.selected,
+    required this.dense,
     required this.onTap,
   });
 
-  /// 一行占的高度（含 6px 间距），滚动定位按它算。
+  /// 一行占的高度（含 6/8px 间距），滚动定位按它算。
   static const double extent = 62;
 
   final WeldSearchHit hit;
   final WeldSlot? slot;
   final bool welded;
   final bool selected;
+
+  /// 横屏：行更矮、卡片间距 8dp（与竖屏同高，滚动定位不用另算）。
+  final bool dense;
   final VoidCallback onTap;
 
   @override
@@ -1960,8 +1988,8 @@ class _SearchRow extends StatelessWidget {
       where,
     ].join(' · ');
     return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      height: extent - 6,
+      margin: EdgeInsets.only(bottom: dense ? 8 : 6),
+      height: dense ? 54 : extent - 6,
       decoration: BoxDecoration(
         color: selected ? palette.accent.withValues(alpha: 0.10) : palette.card,
         borderRadius: BorderRadius.circular(kRadius),
@@ -2114,6 +2142,7 @@ class _WeldDetailPane extends StatelessWidget {
     required this.onChoose,
     required this.onPrimary,
     required this.onOpenMap,
+    this.dense = false,
   });
 
   final WeldRowMatch item;
@@ -2125,6 +2154,9 @@ class _WeldDetailPane extends StatelessWidget {
   final void Function(WeldSlot slot) onChoose;
   final VoidCallback onPrimary;
   final void Function(WeldSlot slot) onOpenMap;
+
+  /// 横屏：横向留白 8、表格行更矮。
+  final bool dense;
 
   @override
   Widget build(BuildContext context) {
@@ -2163,7 +2195,7 @@ class _WeldDetailPane extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+          padding: EdgeInsets.symmetric(horizontal: dense ? 8 : 16),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -2173,7 +2205,7 @@ class _WeldDetailPane extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 20,
+                    fontSize: dense ? 18 : 20,
                     fontWeight: FontWeight.w700,
                     color: palette.text,
                   ),
@@ -2205,7 +2237,7 @@ class _WeldDetailPane extends StatelessWidget {
         ),
         // 规格行去掉（表格里都有）；位号保留，整组全列出来、允许换行
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          padding: EdgeInsets.fromLTRB(dense ? 8 : 16, 4, dense ? 8 : 16, 0),
           child: Text(
             row.refs.isEmpty ? '（无位号）' : row.refs.join(' '),
             style: TextStyle(
@@ -2222,11 +2254,12 @@ class _WeldDetailPane extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: 8),
             physics: const BouncingScrollPhysics(),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
+              padding: EdgeInsets.symmetric(horizontal: dense ? 8 : 12),
               child: _WeldTable(
                 item: item,
                 activeSlot: activeSlot,
                 qtyText: qtyText,
+                dense: dense,
                 onSelect: (slot) {
                   onChoose(slot);
                   onOpenMap(slot);
@@ -2320,11 +2353,15 @@ class _WeldTable extends StatelessWidget {
     required this.activeSlot,
     required this.onSelect,
     required this.qtyText,
+    this.dense = false,
   });
 
   final WeldRowMatch item;
   final WeldSlot? activeSlot;
   final void Function(WeldSlot slot) onSelect;
+
+  /// 横屏卡片：行更矮（34/40 → 竖屏 40/46），字号小 0.5。
+  final bool dense;
 
   /// 库存列文案：`12` / `12 → -3`（扣过的库位），可带一行灰字「已欠 3」。
   final WeldQtyLine Function(WeldSlot slot) qtyText;
@@ -2398,7 +2435,7 @@ class _WeldTable extends StatelessWidget {
     final palette = ApplePalette.of(context);
     return Container(
       key: const ValueKey('weld-table-empty'),
-      height: 36,
+      height: dense ? 30 : 36,
       decoration: BoxDecoration(
         border: Border(
           bottom: BorderSide(
@@ -2464,7 +2501,9 @@ class _WeldTable extends StatelessWidget {
   }) {
     final palette = ApplePalette.of(context);
     // 库存列要写「12 → -3」两行（+灰字「已欠 3」），行高跟着抬一点
-    final height = sub == null ? 40.0 : 46.0;
+    final height = sub == null
+        ? (dense ? 34.0 : 40.0)
+        : (dense ? 40.0 : 46.0);
     final cells = Row(
       children: [
         for (var i = 0; i < texts.length; i++)
@@ -2474,7 +2513,7 @@ class _WeldTable extends StatelessWidget {
             child: Padding(
               padding: EdgeInsets.symmetric(
                 horizontal: 6,
-                vertical: sub == null ? 10 : 5,
+                vertical: sub == null ? (dense ? 6 : 10) : (dense ? 3 : 5),
               ),
               child: i == texts.length - 1 && sub != null
                   ? Column(
@@ -2509,7 +2548,9 @@ class _WeldTable extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: header ? 10.5 : 11.5,
+                        fontSize: header
+                            ? (dense ? 10.0 : 10.5)
+                            : (dense ? 11.0 : 11.5),
                         fontWeight: header || demand || selected
                             ? FontWeight.w600
                             : FontWeight.w400,

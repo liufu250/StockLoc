@@ -139,21 +139,21 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  /// 横屏左侧栏：宽 88，垂直居中。
+  /// 横屏左侧栏：宽 72，5 个页签垂直居中，不留多余上下留白。
   Widget _rail(BuildContext context) {
     final palette = ApplePalette.of(context);
     return Container(
       key: const ValueKey('home-rail'),
-      width: 88,
+      width: 72,
       height: double.infinity,
       color: palette.isDark ? palette.card : palette.background,
-      padding: const EdgeInsets.symmetric(horizontal: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 2),
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             for (var i = 0; i < _tabs.length; i++) ...[
-              if (i > 0) const SizedBox(height: 4),
+              if (i > 0) const SizedBox(height: 2),
               _RailButton(
                 label: _tabs[i].label,
                 icon: _tabs[i].icon,
@@ -175,7 +175,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 }
 
-/// 横屏左侧栏的一格：图标 22 + 文字 11，选中浅蓝底 + 蓝字。
+/// 横屏左侧栏的一格：图标 22 + 文字 10.5，选中浅蓝底 + 蓝字。
 class _RailButton extends StatelessWidget {
   const _RailButton({
     required this.label,
@@ -196,8 +196,8 @@ class _RailButton extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        width: 76,
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        width: 64,
+        padding: const EdgeInsets.symmetric(vertical: 6),
         decoration: BoxDecoration(
           color: selected
               ? palette.accent.withValues(alpha: 0.14)
@@ -212,11 +212,12 @@ class _RailButton extends StatelessWidget {
               size: 22,
               color: selected ? palette.accent : palette.textSecondary,
             ),
-            const SizedBox(height: 3),
+            const SizedBox(height: 2),
             Text(
               label,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 10.5,
+                height: 1.1,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                 color: selected ? palette.accent : palette.textSecondary,
               ),

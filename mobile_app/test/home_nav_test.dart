@@ -80,7 +80,7 @@ void main() {
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   });
 
-  testWidgets('竖屏只有底部页签，横屏只有左侧栏（宽 88）', (tester) async {
+  testWidgets('竖屏只有底部页签，横屏只有左侧栏（宽 72）', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(412, 915);
     addTearDown(() {
@@ -112,11 +112,11 @@ void main() {
     expect(find.byKey(const ValueKey('home-tabbar')), findsNothing);
     expect(
       tester.getSize(find.byKey(const ValueKey('home-rail'))).width,
-      closeTo(88, 4),
+      closeTo(72, 4),
     );
     expect(
       tester.getRect(find.byKey(const ValueKey('home-content'))).left,
-      closeTo(88, 2),
+      closeTo(72, 2),
     );
 
     // 左栏切页签

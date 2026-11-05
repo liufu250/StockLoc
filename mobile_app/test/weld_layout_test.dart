@@ -214,12 +214,17 @@ void main() {
   testWidgets('横屏 1600x720：3D 在左、内容区在右，不重叠', (tester) async {
     await _pump(tester, db, html.path, size: const Size(1600, 720));
 
+    final page = tester.getSize(find.byType(WeldPage));
     final board = tester.getRect(find.byKey(const ValueKey('weld-board-area')));
     final content = tester.getRect(find.byKey(const ValueKey('weld-content')));
     expect(board.right, lessThanOrEqualTo(content.left));
     expect(board.top, 0);
     expect(board.width, greaterThanOrEqualTo(480));
     expect(board.width, greaterThan(content.width));
+    // 6:4，且 3D 垂直拉满（上下不留黑边）
+    expect(board.width / page.width, closeTo(0.6, 0.01));
+    expect(content.width / page.width, closeTo(0.4, 0.01));
+    expect(board.height, page.height);
   });
 
   testWidgets('方向按钮三态：自动 → 横屏 → 竖屏 → 自动', (tester) async {
