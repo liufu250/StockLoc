@@ -703,6 +703,29 @@ class Store(OplogMixin):
         self._record_part_diff("编辑料号档案", pn, before, self.part(pn))
         self._commit()
 
+    def set_part_lcsc(self, pn: str, lcsc: str) -> None:
+        """只改立创编号，保留名称/单位/封装等其它档案字段。
+
+        ``upsert_part`` 会把 name/unit 一起覆盖成空，采购单补编号时不能用它。
+        """
+        pn = pn.strip()
+        if not pn:
+            return
+        lcsc = lcsc.strip().upper()
+        before = self.part(pn)
+        if before is None and not lcsc:
+            return
+        if before is None:
+            self.conn.execute(
+                "INSERT INTO parts(pn, lcsc) VALUES(?,?)", (pn, lcsc)
+            )
+        else:
+            self.conn.execute(
+                "UPDATE parts SET lcsc=? WHERE pn=?", (lcsc, pn)
+            )
+        self._record_part_diff("补全料号", pn, before, self.part(pn))
+        self._commit()
+
     def part(self, pn: str) -> dict | None:
         r = self.conn.execute("SELECT * FROM parts WHERE pn=?", (pn.strip(),)).fetchone()
         return dict(r) if r else None

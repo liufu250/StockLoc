@@ -235,10 +235,14 @@ class InventoryPage(QWidget):
         self.summary = QLabel("")
         self.summary.setObjectName("hint")
 
+        self.lcsc_btn = QPushButton("批量补 LCSC")
+        self.lcsc_btn.clicked.connect(self._open_lcsc_backfill)
+
         top = QHBoxLayout()
         top.setSpacing(10)
         top.addWidget(self.search, 1)
         top.addWidget(self.summary)
+        top.addWidget(self.lcsc_btn)
 
         self.table = QTableWidget(0, 11)
         self.table.setHorizontalHeader(FilterHeader(self.table))
@@ -300,6 +304,13 @@ class InventoryPage(QWidget):
 
     def _debounce(self) -> None:
         self._timer.start()
+
+    def _open_lcsc_backfill(self) -> None:
+        from .lcsc_backfill_dialog import LcscBackfillDialog
+
+        dialog = LcscBackfillDialog(self.store, self, on_written=self.refresh)
+        dialog.exec()
+        self.refresh()
 
     def _open_filter(self, col: int) -> None:
         if self._popup is not None:
