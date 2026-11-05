@@ -37,6 +37,7 @@ from ..bom import (
 from ..categories import category_text
 from ..dialogs import BomImportDialog
 from ..store import Store, fmt_qty
+from .purchase_dialog import PurchaseDialog
 
 C_BAD = QColor("#c62828")
 C_OK = QColor("#197a45")
@@ -128,12 +129,20 @@ class BomPage(QWidget):
         self.warn.setWordWrap(True)
         self.warn.hide()
 
+        self.purchase_btn = QPushButton("采购单…")
+        self.purchase_btn.setToolTip(
+            "按需求 − 库存列出所有缺口（含部分缺料），生成 CSV 和立创 C 编号清单"
+        )
+        self.purchase_btn.setEnabled(False)
+        self.purchase_btn.clicked.connect(self.open_purchase)
+
         self.export_btn = QPushButton("导出 CSV")
         self.export_btn.setEnabled(False)
         self.export_btn.clicked.connect(self.export_csv)
 
         head = QHBoxLayout()
         head.addWidget(self.summary, 1)
+        head.addWidget(self.purchase_btn, 0, Qt.AlignTop)
         head.addWidget(self.export_btn, 0, Qt.AlignTop)
 
         self.matched_tree = self._tree(with_pending=False)
@@ -149,7 +158,7 @@ class BomPage(QWidget):
         )
         buy_box = self._section(
             "需要采购（无位置或库存为 0）",
-            "打勾标记待入库；双击组名展开/收起",
+            "打勾标记待入库；双击组名展开/收起；右上「采购单…」按缺口生成完整采购单",
             self.buy_tree,
         )
 
@@ -292,6 +301,7 @@ class BomPage(QWidget):
         self.summary.setText("导入 BOM 后运行分析")
         self.warn.hide()
         self.export_btn.setEnabled(False)
+        self.purchase_btn.setEnabled(False)
         self.refresh()
 
     # ---------------- 分析 ----------------
@@ -322,6 +332,18 @@ class BomPage(QWidget):
         self.analysis = analysis
         self._fill(analysis)
         self.export_btn.setEnabled(True)
+        self.purchase_btn.setEnabled(True)
+
+    def open_purchase(self) -> None:
+        """打开采购单弹窗；数据来自当前分析结果。"""
+        if self.analysis is None:
+            self.run()
+            if self.analysis is None:
+                return
+        dlg = PurchaseDialog(self.store, self.analysis, self)
+        dlg.pendingChanged.connect(self.pendingChanged.emit)
+        dlg.exec()
+        self.refresh_pending()
 
     def _fill(self, analysis: Analysis) -> None:
         self._matched, self._buy = split_needs(analysis.needs)

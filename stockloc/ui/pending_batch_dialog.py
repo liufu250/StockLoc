@@ -21,6 +21,7 @@ class PendingBatchNameDialog(QDialog):
         store: Store,
         parent=None,
         source: str = "",
+        default_name: str = "",
     ) -> None:
         super().__init__(parent)
         self.store = store
@@ -28,8 +29,9 @@ class PendingBatchNameDialog(QDialog):
         self.setWindowTitle("给这批起个名字")
         self.setModal(True)
         self.setMinimumWidth(420)
-        self.default_name = store.default_pending_batch_name()
-        unique_default = store.unique_pending_batch_name(self.default_name)
+        base_name = (default_name or "").strip() or store.default_pending_batch_name()
+        self.default_name = store.unique_pending_batch_name(base_name)
+        unique_default = self.default_name
 
         title = QLabel("给这批起个名字")
         title.setObjectName("section")
