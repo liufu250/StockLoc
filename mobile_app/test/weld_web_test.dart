@@ -163,6 +163,32 @@ void main() {
       );
     });
 
+    test('桥：聚焦前先唤醒渲染循环（空闲暂停时改状态也要出帧）', () {
+      // 高亮「点了不亮」的根因：rAF 被空闲暂停，JS 改完选中没有下一帧
+      expect(weldBridgeJs, contains('function wake()'));
+      expect(weldBridgeJs, contains('window.__weldResume'));
+      expect(weldBridgeJs, contains('repaint()'));
+      // 程序化动作都要先 wake
+      for (final fn in ['__weldFocus', '__weldSet', '__weldClear', '__weldMode']) {
+        final at = weldBridgeJs.indexOf('window.$fn = function');
+        expect(at, greaterThan(0), reason: fn);
+        final body = weldBridgeJs.substring(at, at + 120);
+        expect(body, contains('wake()'), reason: '$fn 没唤醒渲染循环');
+      }
+    });
+
+    test('桥：位号索引只建一次，文本用 textContent（innerText 会强制 reflow）', () {
+      expect(weldBridgeJs, contains('var rowIndex = null;'));
+      expect(weldBridgeJs, contains('window.__weldReindex'));
+      expect(weldBridgeJs, contains('el.textContent || el.innerText'));
+      expect(weldBridgeJs.contains('el.innerText || el.textContent'), isFalse);
+    });
+
+    test('桥：高亮上屏后回传 timing（两帧后）', () {
+      expect(weldBridgeJs, contains('type: "focused"'));
+      expect(weldBridgeJs, contains('ts: Date.now()'));
+    });
+
     test('桥：锁定自由旋转 + 顶面/底面视角（不改 DOM 结构）', () {
       expect(weldBridgeJs, contains('lockRotate'));
       expect(weldBridgeJs, contains('__weldView'));

@@ -368,6 +368,55 @@ void main() {
     expect(find.text('重新开始'), findsOneWidget);
   });
 
+  testWidgets('搜索点列表行：一次 JS 聚焦整组；连点同一行不重复注入', (tester) async {
+    await _pump(tester, db, html.path);
+    await tester.tap(find.text('搜索'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await _settleIo(tester, rounds: 4);
+
+    weldFocusCount = 0;
+    weldFocusRefs = const [];
+    weldClearFocusCount = 0;
+
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await tester.pump();
+
+    expect(weldFocusCount, 1, reason: '单击只发一次 JS 聚焦');
+    expect(weldFocusRefs, ['R1', 'R2'], reason: '一次传整组位号');
+    expect(weldClearFocusCount, 0, reason: '别顺手清高亮');
+    expect(find.byKey(const ValueKey('weld-detail-pane')), findsNothing);
+
+    // 再点两次：第二次进二级，返回后再点一次——同一组不该重复注入
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('weld-detail-pane')), findsOneWidget);
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await tester.pump();
+    expect(weldFocusCount, 1, reason: '同一组不重复注入，也不清空');
+    expect(weldClearFocusCount, 0);
+  });
+
+  testWidgets('点 3D 选中后，再点列表另一行：高亮切到新组（标志已复位）', (tester) async {
+    await _pump(tester, db, html.path);
+    await tester.tap(find.text('搜索'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await _settleIo(tester, rounds: 4);
+
+    weldFocusCount = 0;
+    weldFocusRefs = const [];
+
+    boardTap(const ['U1']); // 3D 点元件 → 清单定位
+    await tester.pump();
+    expect(weldFocusCount, 0, reason: '反向联动不推 3D 聚焦');
+
+    await tester.tap(find.byKey(const ValueKey('weld-row-R1')));
+    await tester.pump();
+    expect(weldFocusCount, 1, reason: '_syncFromBoard 已复位');
+    expect(weldFocusRefs, ['R1', 'R2']);
+  });
+
   testWidgets('推荐模式点 3D 空白 3 次：一次都不清高亮，推荐组还在', (tester) async {
     await _pump(tester, db, html.path);
     weldClearFocusCount = 0;

@@ -20,6 +20,12 @@ import '../weld/weld_web.dart';
 import '../widgets.dart';
 import 'search_page.dart';
 
+/// 测试用：页面发起「3D 聚焦」的次数和最近一次的位号。
+@visibleForTesting
+int weldFocusCount = 0;
+@visibleForTesting
+List<String> weldFocusRefs = const [];
+
 /// 测试用：页面发起「清除 3D 高亮」的次数。
 ///
 /// 真机上这一步是 `WeldBoardView.clearFocus()` → 页面 JS，测试里板图是假 widget，
@@ -107,6 +113,14 @@ class _WeldPageState extends State<WeldPage> {
 
   /// 屏幕方向：自动（跟随系统）/ 锁定横屏 / 锁定竖屏。
   _Orient _orient = _Orient.auto;
+
+  /// 反向联动（3D → 清单）期间为真：只更新清单，不再把选中推回页面。
+  /// 不复位就是「所有高亮都失效」，所以只在 finally 里复位。
+  bool _syncFromBoard = false;
+
+  /// 点击打点：t0 = 手指抬起进 onTap。
+  DateTime? _tapT0;
+  DateTime? _focusT2;
 
   /// 3D 画质 = `devicePixelRatio` 上限，设置页里改（默认流畅 1.5）。
   /// 探针基线包用 0 = 不封顶。
@@ -554,11 +568,43 @@ class _WeldPageState extends State<WeldPage> {
   // ---------------- 板图联动 ----------------
 
   Future<void> _focusBoard(WeldRowMatch item) async {
+    // 反向联动进来的：页面已经是选中态，再推一次只会多一次 JS 往返 + 闪一下
+    if (_syncFromBoard) return;
+    // 记账在找板图之前：测试里板图是假 widget，没有 State
+    weldFocusCount++;
+    weldFocusRefs = List<String>.from(item.row.refs);
     final board = _boardKey.currentState;
     if (board == null) return;
+    final t1 = DateTime.now();
     final ok = await board.focusRefs(item.row.refs);
+    final t2 = DateTime.now();
+    _focusT2 = t2;
     if (!mounted) return;
-    if (!ok) _snack('板图里还没出现这一行（页面可能还在加载）。');
+    if (!ok) {
+      _snack('板图里还没出现这一行（页面可能还在加载）。');
+      return;
+    }
+    if (kWeldPerfLog) {
+      final t0 = _tapT0;
+      debugPrint(
+        '[weld-focus] t0->t1='
+        '${t0 == null ? '-' : t1.difference(t0).inMilliseconds}ms '
+        't1->t2=${t2.difference(t1).inMilliseconds}ms '
+        'refs=${item.row.refs.length}',
+      );
+    }
+  }
+
+  /// 页面回传「高亮上屏」：t3。
+  void _onBoardFocused(DateTime at) {
+    if (!kWeldPerfLog) return;
+    final t2 = _focusT2;
+    final t0 = _tapT0;
+    if (t2 == null) return;
+    debugPrint(
+      '[weld-focus] t2->t3=${at.difference(t2).inMilliseconds}ms '
+      'total=${t0 == null ? '-' : at.difference(t0).inMilliseconds}ms',
+    );
   }
 
   /// 二级详情：值 + 规格 + 6 列表格 + 库位图浮层 + 底部按钮。
@@ -631,7 +677,17 @@ class _WeldPageState extends State<WeldPage> {
     }
     if (hit == null) return;
     if (hit.row.token == _selectedToken) return; // 已经选中：不再推回去
-    _selectGroup(hit, scroll: true);
+    unawaited(_selectFromBoard(hit));
+  }
+
+  /// 3D 点元件 → 清单定位：期间 `_focusBoard` 短路，避免自己推自己。
+  Future<void> _selectFromBoard(WeldRowMatch hit) async {
+    _syncFromBoard = true;
+    try {
+      await _selectGroup(hit, scroll: true);
+    } finally {
+      _syncFromBoard = false;
+    }
   }
 
   // ---------------- 推荐 / 搜索 ----------------
@@ -741,6 +797,7 @@ class _WeldPageState extends State<WeldPage> {
   }
 
   void _tapHit(WeldSearchHit hit) {
+    _tapT0 = DateTime.now();
     if (_selectedToken == hit.item.row.token) {
       // 再点同一行：进二级详情（分段控件位置不变）
       _openDetail(hit.item);
@@ -1471,6 +1528,7 @@ class _WeldPageState extends State<WeldPage> {
                     if (!mounted) return;
                     _snack('视图已锁定，用顶面/底面切换');
                   },
+                  onFocused: _onBoardFocused,
                 ),
         ),
         Positioned(

@@ -295,8 +295,10 @@ const String weldBridgeJs = r'''
     }
     return list;
   }
+  // 注意：这里必须用 textContent。innerText 会触发同步 reflow，
+  // 82 行的表每点一次都扫一遍时，点击到高亮的延迟大头就在这里。
   function text(el) {
-    return ((el && (el.innerText || el.textContent)) || "")
+    return ((el && (el.textContent || el.innerText)) || "")
       .replace(/\s+/g, " ").trim();
   }
   function rowRefs(tr) {
@@ -311,7 +313,10 @@ const String weldBridgeJs = r'''
     }
     return out;
   }
-  function rows() {
+  // 位号 → 行 的索引只在页面加载后建一次（`__weldReindex` 可强制重建）。
+  // 每点一次都全文档扫一遍是这个路径上最贵的事。
+  var rowIndex = null;
+  function buildRows() {
     var out = [];
     var all = docs();
     for (var d = 0; d < all.length; d++) {
@@ -326,6 +331,11 @@ const String weldBridgeJs = r'''
     }
     return out;
   }
+  function rows(force) {
+    if (!rowIndex || force) rowIndex = buildRows();
+    return rowIndex;
+  }
+  window.__weldReindex = function () { rowIndex = null; return ""; };
   function find(refs) {
     var want = [];
     for (var i = 0; i < (refs || []).length; i++) {
@@ -334,6 +344,7 @@ const String weldBridgeJs = r'''
     }
     if (!want.length) return null;
     var all = rows();
+    if (!all.length) all = rows(true);   // 表还没渲染好时重建一次
     var best = null, bestHit = 0;
     for (var i = 0; i < all.length; i++) {
       var hit = 0;
@@ -418,7 +429,7 @@ const String weldBridgeJs = r'''
           var dy = ev.clientY - start.y;
           if (dx * dx + dy * dy > 64) return; // 8px 门槛：拖动
           setTimeout(function () {
-            post({ type: "row", refs: selectedRefs() });
+            post({ type: "row", refs: selectedRefs(), ts: Date.now() });
           }, 60);
         }, true);
       })(canvas);
@@ -426,24 +437,55 @@ const String weldBridgeJs = r'''
   }
   bindCanvasTap();
 
+  // 空闲暂停时页面不再出帧：程序化改选中之前必须先唤醒渲染循环，
+  // 改完再补一帧，否则页面状态变了、画面没重绘（看起来就是「点清单不高亮」）。
+  function wake() {
+    try { if (window.__weldResume) window.__weldResume(); } catch (e) {}
+  }
+  function repaint() {
+    wake();
+    try {
+      window.requestAnimationFrame(function () {});
+      window.requestAnimationFrame(function () {});
+    } catch (e) {}
+  }
+
   window.__weldFocus = function (refs) {
+    wake();
     var tr = find(refs);
     if (!tr) return false;
-    try { tr.scrollIntoView({ block: "center", inline: "nearest" }); }
-    catch (e) { try { tr.scrollIntoView(); } catch (e2) {} }
+    // 这张 BOM 表被我们的 CSS 隐藏了：对隐藏元素 scrollIntoView 会强制
+    // 整表布局（82 行），是 t1->t2 的大头。手机端滚动由清单自己做。
+    try {
+      if (tr.offsetParent !== null) {
+        tr.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+    } catch (e) {}
     try { rowCell(tr).click(); } catch (e) {}
+    repaint();
+    // 高亮真正上屏：等两帧再回传（Dart 侧据此算 t3）
+    try {
+      window.requestAnimationFrame(function () {
+        window.requestAnimationFrame(function () {
+          post({ type: "focused", ts: Date.now() });
+        });
+      });
+    } catch (e) {}
     return true;
   };
   window.__weldSet = function (refs, checked) {
+    wake();
     var tr = find(refs);
     if (!tr) return false;
     var box = tr.querySelector("input[type=checkbox]");
     if (!box) return false;
     if (!!box.checked !== !!checked) box.click();
+    repaint();
     return true;
   };
   // 清掉页面自己的行选中态（再点一次它的行单元格，交给页面自己取消）
   window.__weldClear = function () {
+    wake();
     var cleared = false;
     var all = docs();
     for (var d = 0; d < all.length; d++) {
@@ -458,10 +500,12 @@ const String weldBridgeJs = r'''
         try { rowCell(trs[i]).click(); cleared = true; } catch (e) {}
       }
     }
+    if (cleared) repaint();
     return cleared;
   };
   // 模式按钮被我们的样式隐藏了（offsetParent 为 null），所以不能拿可见性当条件。
   window.__weldMode = function (label) {
+    wake();
     var nodes = [];
     var all = docs();
     for (var d = 0; d < all.length; d++) {
@@ -472,7 +516,9 @@ const String weldBridgeJs = r'''
     }
     for (var i = 0; i < nodes.length; i++) {
       if (text(nodes[i]) === label) {
-        try { nodes[i].click(); return true; } catch (e) {}
+        try { nodes[i].click(); } catch (e) {}
+        repaint();
+        return true;
       }
     }
     return false;
@@ -556,6 +602,7 @@ const String weldBridgeJs = r'''
   // 预设视角：页面自带同名按钮就点它（电脑版有这排，手机版不渲染）；
   // 没有就返回空串，由 Dart 侧把整个 WebView 翻转（页面一个字节都不动）。
   window.__weldView = function (label) {
+    wake();
     var nodes = [];
     var all = docs();
     for (var d = 0; d < all.length; d++) {
@@ -920,6 +967,7 @@ class WeldBoardView extends StatefulWidget {
     this.onReady,
     this.onDegraded,
     this.onLocked,
+    this.onFocused,
   });
 
   final String htmlPath;
@@ -932,6 +980,9 @@ class WeldBoardView extends StatefulWidget {
 
   /// 用户拖了超过 8px：视角锁着，提示一句。
   final VoidCallback? onLocked;
+
+  /// 页面回传「高亮已经画出来了」（两帧之后），打点用。
+  final void Function(DateTime at)? onFocused;
 
   /// 页面里点了某一行：回传这一行的位号（清单据此高亮）。
   final void Function(List<String> refs)? onRowTapped;
@@ -1085,11 +1136,20 @@ class WeldBoardViewState extends State<WeldBoardView> {
         case 'row':
           final refs = decoded['refs'];
           if (refs is! List) return;
+          if (kWeldPerfLog) {
+            final ts = decoded['ts'];
+            if (ts is num) {
+              final lag = DateTime.now().millisecondsSinceEpoch - ts.toInt();
+              debugPrint('[weld-back] page->dart=${lag}ms refs=${refs.length}');
+            }
+          }
           widget.onRowTapped?.call([for (final item in refs) '$item']);
         case 'timing':
           _logLoad(decoded);
         case 'locked':
           widget.onLocked?.call();
+        case 'focused':
+          widget.onFocused?.call(DateTime.now());
       }
     } catch (_) {}
   }
