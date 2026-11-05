@@ -288,7 +288,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
                 ),
               ),
               const SizedBox(height: 6),
-              const Text(
+              Text(
                 '双指放大看细节；方块边缘就是打印机的点。',
                 style: TextStyle(fontSize: 11.5, color: AppColors.muted),
               ),
@@ -336,7 +336,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
                     Expanded(
                       child: Text(
                         _total == 0 ? '正在连接打印机…' : '第 $_sent / $_total 片',
-                        style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+                        style: TextStyle(fontSize: 12.5, color: AppColors.muted),
                       ),
                     ),
                     TextButton(
@@ -380,7 +380,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
       title: '预览',
       trailing: Text(
         size,
-        style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
+        style: TextStyle(fontSize: 11.5, color: AppColors.muted),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -401,7 +401,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
                         child: Text(
                           _renderError!,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(fontSize: 11.5, color: AppColors.danger),
+                          style: TextStyle(fontSize: 11.5, color: AppColors.danger),
                         ),
                       )
                     : Stack(
@@ -427,7 +427,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
             ),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             '点一下放大。这张预览就是发给打印机的单色位图，不经过二次缩放。',
             style: TextStyle(fontSize: 11.5, color: AppColors.placeholder),
           ),
@@ -460,11 +460,11 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
             const SizedBox(height: 3),
             Text(
               '$address · 蓝牙 BLE · $_dpi dpi',
-              style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
+              style: TextStyle(fontSize: 11.5, color: AppColors.muted),
             ),
           ],
           const SizedBox(height: 6),
-          const Text(
+          Text(
             '汉印 HM-T260L：先把打印机开机，手机蓝牙打开；扫描时不要用「汉码」连着它。',
             style: TextStyle(fontSize: 11.5, color: AppColors.placeholder),
           ),
@@ -481,7 +481,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
         children: [
           Row(
             children: [
-              const Expanded(
+              Expanded(
                 child: Text('份数', style: TextStyle(fontSize: 13, color: AppColors.text)),
               ),
               _StepButton(icon: Icons.remove_rounded, onTap: () => _changeCopies(-1)),
@@ -499,7 +499,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
           const SizedBox(height: 12),
           Row(
             children: [
-              const Expanded(
+              Expanded(
                 child: Text('分辨率', style: TextStyle(fontSize: 13, color: AppColors.text)),
               ),
               for (final dpi in const [203, 300])
@@ -516,7 +516,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
           const SizedBox(height: 12),
           Row(
             children: [
-              const SizedBox(
+              SizedBox(
                 width: 56,
                 child: Text('尺寸', style: TextStyle(fontSize: 13, color: AppColors.text)),
               ),
@@ -527,7 +527,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
                   onSubmitted: (text) => _applySize(text, width: true),
                 ),
               ),
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(horizontal: 6),
                 child: Text('×', style: TextStyle(color: AppColors.muted)),
               ),
@@ -539,7 +539,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
                 ),
               ),
               const SizedBox(width: 8),
-              const Text('mm', style: TextStyle(fontSize: 12, color: AppColors.muted)),
+              Text('mm', style: TextStyle(fontSize: 12, color: AppColors.muted)),
             ],
           ),
         ],
@@ -567,7 +567,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
             onRight: () => _nudgeOffset(y: 0.5),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             '打偏了再调：正数把内容往右 / 往下推，每次 0.5 mm。',
             style: TextStyle(fontSize: 11.5, color: AppColors.placeholder),
           ),
@@ -585,7 +585,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
     return Row(
       children: [
         Expanded(
-          child: Text(label, style: const TextStyle(fontSize: 13, color: AppColors.text)),
+          child: Text(label, style: TextStyle(fontSize: 13, color: AppColors.text)),
         ),
         _StepButton(icon: Icons.chevron_left_rounded, onTap: onLeft),
         SizedBox(
@@ -593,7 +593,7 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
           child: Text(
             '${value > 0 ? '+' : ''}${value.toStringAsFixed(1)} mm',
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+            style: TextStyle(fontSize: 12.5, color: AppColors.muted),
           ),
         ),
         _StepButton(icon: Icons.chevron_right_rounded, onTap: onRight),
@@ -610,10 +610,10 @@ class _LabelPrintPageState extends State<LabelPrintPage> {
       ),
       child: Row(
         children: [
-          const Icon(Icons.check_circle_outline_rounded, size: 16, color: AppColors.ok),
+          Icon(Icons.check_circle_outline_rounded, size: 16, color: AppColors.ok),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(text, style: const TextStyle(fontSize: 12.5, color: AppColors.text)),
+            child: Text(text, style: TextStyle(fontSize: 12.5, color: AppColors.text)),
           ),
         ],
       ),
@@ -758,11 +758,11 @@ class _PrinterPickerState extends State<_PrinterPicker> {
               padding: const EdgeInsets.symmetric(vertical: 18),
               child: Text(
                 _error!,
-                style: const TextStyle(fontSize: 12.5, color: AppColors.danger),
+                style: TextStyle(fontSize: 12.5, color: AppColors.danger),
               ),
             )
           else if (_found.isEmpty)
-            const Padding(
+            Padding(
               padding: EdgeInsets.symmetric(vertical: 18),
               child: Text(
                 '没扫到设备。确认打印机开着、离手机近一点，再点「重新扫描」。',
@@ -782,7 +782,7 @@ class _PrinterPickerState extends State<_PrinterPicker> {
                     title: Text(item.name, style: const TextStyle(fontSize: 14)),
                     subtitle: Text(
                       '${item.id} · 信号 ${item.rssi} dBm',
-                      style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
+                      style: TextStyle(fontSize: 11.5, color: AppColors.muted),
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded, size: 18),
                     onTap: () => Navigator.of(context).pop(item),

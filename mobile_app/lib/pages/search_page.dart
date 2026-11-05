@@ -160,14 +160,14 @@ class _SearchPageState extends State<SearchPage> {
             style: const TextStyle(fontSize: 14),
             decoration: InputDecoration(
               hintText: '料号 / 名称 / 盒子 / 格位（如 1-7）',
-              prefixIcon: const Icon(Icons.search_rounded,
+              prefixIcon: Icon(Icons.search_rounded,
                   size: 20, color: AppColors.muted),
               suffixIcon: ValueListenableBuilder<TextEditingValue>(
                 valueListenable: _ctrl,
                 builder: (context, value, _) {
                   if (value.text.isEmpty) return const SizedBox.shrink();
                   return IconButton(
-                    icon: const Icon(Icons.close_rounded,
+                    icon: Icon(Icons.close_rounded,
                         size: 18, color: AppColors.muted),
                     onPressed: () {
                       _ctrl.clear();
@@ -183,7 +183,7 @@ class _SearchPageState extends State<SearchPage> {
         SizedBox(
           height: 2,
           child: _loading || _loadingMore
-              ? const LinearProgressIndicator(
+              ? LinearProgressIndicator(
                   minHeight: 2,
                   color: AppColors.accent,
                   backgroundColor: Colors.transparent,
@@ -282,7 +282,7 @@ class _SearchTile extends StatelessWidget {
                         item.pn,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.w700,
                           color: AppColors.text,
@@ -294,7 +294,7 @@ class _SearchTile extends StatelessWidget {
                           name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 12, color: AppColors.muted),
                         ),
                       ],
@@ -312,7 +312,7 @@ class _SearchTile extends StatelessWidget {
                               background: AppColors.lineSoft,
                             ),
                           if (item.conflict)
-                            const TagChip(
+                            TagChip(
                               '冲突',
                               color: Colors.white,
                               background: AppColors.warn,
@@ -325,7 +325,7 @@ class _SearchTile extends StatelessWidget {
                             ),
                           Text(
                             '${item.boxName} · ${item.label}',
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 11.5, color: AppColors.muted),
                           ),
                         ],
@@ -339,7 +339,7 @@ class _SearchTile extends StatelessWidget {
                   children: [
                     Text(
                       formatQty(item.qty),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w700,
                         color: AppColors.accent,
@@ -348,7 +348,7 @@ class _SearchTile extends StatelessWidget {
                     if (item.unit.isNotEmpty)
                       Text(
                         item.unit,
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 10.5, color: AppColors.muted),
                       ),
                   ],

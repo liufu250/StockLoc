@@ -5,28 +5,44 @@ import 'theme/apple.dart';
 
 export 'theme/apple.dart';
 
-/// 旧名字保留，值全部指向 iOS 语义色板（浅色）。
+/// 旧名字保留，值**跟着当前主题**（浅色/深色）。
 ///
-/// 新代码请用 `ApplePalette.of(context).xxx`，深色模式才跟着变。
+/// 历史页面里散着 200+ 处 `AppColors.xxx`；它们以前是写死的浅色常量，深色模式
+/// 下就成了「浅色卡片 + 黑字 / 深色底 + 深灰字」。这里改成 getter：`StockLocApp`
+/// 每次构建先 `AppColors.use(当前色板)`，系统深浅色一变整棵树重建，取到的就是新值。
+///
+/// 新代码仍请用 `ApplePalette.of(context).xxx`（不依赖全局状态，能局部覆盖主题）。
 class AppColors {
-  static const bg = Color(0xFFF2F2F7);
-  static const card = Color(0xFFFFFFFF);
-  static const line = Color(0x4A3C3C43);
-  static const lineSoft = Color(0x1F767680);
-  static const text = Color(0xFF000000);
-  static const muted = Color(0x993C3C43);
-  static const placeholder = Color(0x4D3C3C43);
-  static const accent = Color(0xFF007AFF);
-  static const accentSoft = Color(0x1F007AFF);
-  static const accentLine = Color(0x3D007AFF);
-  static const warn = Color(0xFFB25000);
-  static const warnBg = Color(0xFFFFF4E5);
-  static const danger = Color(0xFFFF3B30);
-  static const ok = Color(0xFF34C759);
-  static const block = Color(0xFFC7C7CC);
+  static ApplePalette _p = ApplePalette.light;
+
+  /// 由 `StockLocApp.build` 在构建前调用，不要在其他地方改。
+  static void use(ApplePalette palette) => _p = palette;
+
+  static ApplePalette get palette => _p;
+
+  static Color get bg => _p.background;
+  static Color get card => _p.card;
+  static Color get line => _p.separator;
+  static Color get lineSoft => _p.fill;
+  static Color get text => _p.text;
+  static Color get muted => _p.textSecondary;
+  static Color get placeholder => _p.textTertiary;
+  static Color get accent => _p.accent;
+  static Color get accentSoft => _p.accent.withValues(alpha: 0.12);
+  static Color get accentLine => _p.accent.withValues(alpha: 0.24);
+
+  /// 浅色下用深一点的橙保证白底对比度；深色下用色板里的亮橙。
+  static Color get warn =>
+      _p.isDark ? _p.warning : const Color(0xFFB25000);
+  static Color get warnBg =>
+      _p.isDark ? _p.warning.withValues(alpha: 0.16) : const Color(0xFFFFF4E5);
+  static Color get danger => _p.danger;
+  static Color get ok => _p.success;
+  static Color get block =>
+      _p.isDark ? const Color(0xFF3A3A3C) : const Color(0xFFC7C7CC);
 
   /// 空格位底色
-  static const empty = Color(0xFFF2F2F7);
+  static Color get empty => _p.isDark ? _p.cardElevated : _p.background;
 }
 
 const double kRadius = 10;

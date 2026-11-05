@@ -103,7 +103,7 @@ class LabeledField extends StatelessWidget {
       children: [
         Text(
           label,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 12.5,
             fontWeight: FontWeight.w600,
             color: AppColors.muted,
@@ -115,7 +115,7 @@ class LabeledField extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             hint!,
-            style: const TextStyle(fontSize: 11.5, color: AppColors.placeholder),
+            style: TextStyle(fontSize: 11.5, color: AppColors.placeholder),
           ),
         ],
       ],
@@ -200,13 +200,13 @@ class SyncBadge extends StatelessWidget {
               Container(
                 width: 7,
                 height: 7,
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   color: AppColors.placeholder,
                   shape: BoxShape.circle,
                 ),
               ),
               const SizedBox(width: 6),
-              const Flexible(
+              Flexible(
                 child: Text(
                   '本机模式 · 未开启同步',
                   maxLines: 1,
@@ -255,7 +255,7 @@ class SyncBadge extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (phase == SyncPhase.syncing)
-              const SizedBox(
+              SizedBox(
                 width: 9,
                 height: 9,
                 child: CircularProgressIndicator(
@@ -313,7 +313,7 @@ class KvRow extends StatelessWidget {
             width: 92,
             child: Text(
               label,
-              style: const TextStyle(fontSize: 13, color: AppColors.muted),
+              style: TextStyle(fontSize: 13, color: AppColors.muted),
             ),
           ),
           Expanded(
@@ -354,7 +354,7 @@ class EmptyHint extends StatelessWidget {
             Text(
               text,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13, color: AppColors.muted),
+              style: TextStyle(fontSize: 13, color: AppColors.muted),
             ),
           ],
         ),
@@ -381,12 +381,12 @@ class ErrorBar extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(Icons.wifi_off_rounded, size: 16, color: AppColors.warn),
+          Icon(Icons.wifi_off_rounded, size: 16, color: AppColors.warn),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(fontSize: 12.5, color: AppColors.warn),
+              style: TextStyle(fontSize: 12.5, color: AppColors.warn),
             ),
           ),
           if (onRetry != null)
@@ -458,7 +458,7 @@ class BrandHeader extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 '库位管家 StockLoc',
                 style: TextStyle(
                     fontSize: 18,
@@ -468,7 +468,7 @@ class BrandHeader extends StatelessWidget {
               const SizedBox(height: 2),
               Text(
                 subtitle,
-                style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+                style: TextStyle(fontSize: 12.5, color: AppColors.muted),
               ),
             ],
           ),
@@ -534,7 +534,7 @@ class ServerTile extends StatelessWidget {
                         server.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w600,
                           color: AppColors.text,
@@ -545,7 +545,7 @@ class ServerTile extends StatelessWidget {
                         server.hostLabel,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11.5,
                           color: AppColors.muted,
                           fontFamily: 'monospace',
@@ -555,7 +555,7 @@ class ServerTile extends StatelessWidget {
                         const SizedBox(height: 3),
                         Text(
                           note!,
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 11, color: AppColors.warn),
                         ),
                       ],

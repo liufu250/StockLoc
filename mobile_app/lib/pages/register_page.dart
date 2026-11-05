@@ -223,13 +223,13 @@ class _RegisterPageState extends State<RegisterPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 '库位管家的手机端不租用服务器：库存直接存在你自己的坚果云网盘里。'
                 '手机和电脑填同一个库标识，就同步同一份数据。',
                 style: TextStyle(fontSize: 13, height: 1.65, color: AppColors.text),
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 '坚果云免费版就够用（每月上传/下载各 1 GB），库存文件很小。',
                 style: TextStyle(
                     fontSize: 12, height: 1.55, color: AppColors.muted),
@@ -250,13 +250,13 @@ class _RegisterPageState extends State<RegisterPage> {
               const SizedBox(height: 4),
               SelectableText(
                 kDavSignupUrl,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 11.5,
                     fontFamily: 'monospace',
                     color: AppColors.placeholder),
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 '注册好以后回到这里，下一步去生成应用密码。',
                 style: TextStyle(
                     fontSize: 11.5, height: 1.5, color: AppColors.placeholder),
@@ -277,7 +277,7 @@ class _RegisterPageState extends State<RegisterPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 '点下面的按钮登录坚果云（没登录会先跳到登录页），然后按这个路径操作：',
                 style: TextStyle(fontSize: 12.5, color: AppColors.muted),
               ),
@@ -287,7 +287,7 @@ class _RegisterPageState extends State<RegisterPage> {
               const _PathRow(index: '3', text: '第三方应用管理'),
               const _PathRow(index: '4', text: '添加应用'),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 '应用名随便填（例如「库位管家手机」）。生成后会得到一串'
                 '「应用密码」，把它复制下来 —— 下一步要填的是它，不是坚果云登录密码。',
                 style: TextStyle(fontSize: 12.5, height: 1.6, color: AppColors.text),
@@ -308,7 +308,7 @@ class _RegisterPageState extends State<RegisterPage> {
               const SizedBox(height: 4),
               SelectableText(
                 kDavAccountUrl,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 11.5,
                     fontFamily: 'monospace',
                     color: AppColors.placeholder),
@@ -321,7 +321,7 @@ class _RegisterPageState extends State<RegisterPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 '先复制链接，再粘到手机或电脑的浏览器里打开。',
                 style: TextStyle(fontSize: 12.5, height: 1.6, color: AppColors.muted),
               ),
@@ -334,7 +334,7 @@ class _RegisterPageState extends State<RegisterPage> {
               ),
               SelectableText(
                 kDavLoginUrl,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 11.5,
                     fontFamily: 'monospace',
                     color: AppColors.placeholder),
@@ -348,7 +348,7 @@ class _RegisterPageState extends State<RegisterPage> {
               ),
               SelectableText(
                 kDavTutorialUrl,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 11.5,
                     fontFamily: 'monospace',
                     color: AppColors.placeholder),
@@ -369,7 +369,7 @@ class _RegisterPageState extends State<RegisterPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 '填刚注册的邮箱和刚生成的应用密码。登录成功会自动建好库并进入主界面；'
                 '校验不通过不会保存任何东西。',
                 style: TextStyle(fontSize: 12.5, height: 1.6, color: AppColors.muted),
@@ -445,7 +445,7 @@ class _RegisterPageState extends State<RegisterPage> {
                 const SizedBox(height: 6),
                 Text(
                   _error!,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 12.5, height: 1.5, color: AppColors.danger),
                 ),
               ],
@@ -497,7 +497,7 @@ class _Steps extends StatelessWidget {
         Text(
           '第 ${step + 1} / 3 步',
           key: const Key('register_step'),
-          style: const TextStyle(
+          style: TextStyle(
               fontSize: 11.5, color: AppColors.muted),
         ),
       ],
@@ -527,7 +527,7 @@ class _PathRow extends StatelessWidget {
             ),
             child: Text(
               index,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
                   color: AppColors.accent),
@@ -536,7 +536,7 @@ class _PathRow extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             text,
-            style: const TextStyle(
+            style: TextStyle(
                 fontSize: 13.5, fontWeight: FontWeight.w600, color: AppColors.text),
           ),
         ],

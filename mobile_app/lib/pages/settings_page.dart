@@ -37,8 +37,8 @@ class _SettingsPageState extends State<SettingsPage>
   AppState? _app;
   int _seenVersion = -1;
 
-  /// 3D 画质（`devicePixelRatio` 上限）：1.5 流畅 / 2.0 标准 / 3.0 高清=设备原生。
-  double _quality = 3.0;
+  /// 3D 画质（`devicePixelRatio` 上限）：1.5 流畅 / 2.0 标准 / 3.0 高清（设备原生）。
+  double _quality = 2.0;
   static const String _qualityKey = 'weld.quality';
 
   /// OTA：检查/下载/安装的临时状态都留在这个页面上，离开再回来也不丢。
@@ -250,7 +250,7 @@ class _SettingsPageState extends State<SettingsPage>
             children: [
               Text(
                 '大小 ${release.sizeText} · 发布 ${release.publishedAt}',
-                style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
+                style: TextStyle(fontSize: 12.5, color: AppColors.muted),
               ),
               const SizedBox(height: 8),
               Text(
@@ -260,7 +260,7 @@ class _SettingsPageState extends State<SettingsPage>
                 style: const TextStyle(fontSize: 13, height: 1.5),
               ),
               const SizedBox(height: 10),
-              const Text(
+              Text(
                 '下载完会先校验文件，再自动打开系统安装器。',
                 style: TextStyle(fontSize: 12, color: AppColors.placeholder),
               ),
@@ -594,7 +594,7 @@ class _SettingsPageState extends State<SettingsPage>
               ),
             ),
             const SizedBox(height: 6),
-            const Text(
+            Text(
               '查、改、扫码、蓝牙打印都能用；以后想同步时点下面的按钮登录坚果云，'
               '本机库存会保留。',
               style: TextStyle(
@@ -676,7 +676,7 @@ class _SettingsPageState extends State<SettingsPage>
             const SizedBox(height: 6),
             Text(
               sync.lastError!,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 height: 1.5,
                 color: AppColors.warn,
@@ -719,7 +719,7 @@ class _SettingsPageState extends State<SettingsPage>
             app.mode == SyncMode.cloud
                 ? '坚果云连不上也能查、能改；改动用发件箱存在本机，连上后自动按顺序同步。'
                 : '电脑不在线也能查、能改；改动用发件箱存在本机，连上电脑后自动按顺序同步。',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11.5,
               height: 1.45,
               color: AppColors.placeholder,
@@ -801,7 +801,7 @@ class _SettingsPageState extends State<SettingsPage>
                   const SizedBox(height: 6),
                   Text(
                     app.sync!.lastError!,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12,
                       height: 1.5,
                       color: AppColors.warn,
@@ -834,7 +834,7 @@ class _SettingsPageState extends State<SettingsPage>
                 ),
               ] else if (app.mode == SyncMode.local) ...[
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   '不登录账号、不访问网络。本地库、扫码和蓝牙打印都照常可用；'
                   '想同步时点「登录并同步」。',
                   style: TextStyle(
@@ -852,7 +852,7 @@ class _SettingsPageState extends State<SettingsPage>
               ] else if (session != null) ...[
                 if (app.conn == ConnState.offline && app.connError != null) ...[
                   const SizedBox(height: 6),
-                  const Text(
+                  Text(
                     '请依次确认：手机和电脑连的是同一个 Wi-Fi（不是访客网络）；'
                     '电脑上「设置 → 手机访问…」的开关还开着；电脑没有合盖或睡眠；'
                     '换过 Wi-Fi 的话点「重新检查」——同一台电脑换了 IP，'
@@ -894,7 +894,7 @@ class _SettingsPageState extends State<SettingsPage>
                 ),
               ] else ...[
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   '还没有登录。点下面的按钮用坚果云账号登录，或者只在手机上使用。',
                   style: TextStyle(
                     fontSize: 12,
@@ -931,16 +931,16 @@ class _SettingsPageState extends State<SettingsPage>
           title: '焊接 3D 画质',
           child: Column(
             children: [
-              const Text(
+              Text(
                 '越高越清晰、越耗电：按 CSS 尺寸 × 画质上限渲染 3D 画布。'
-                '拖动发涩就降到「标准」。',
+                '老机器发热或掉电快就降到「流畅」。',
                 style: TextStyle(fontSize: 12, color: AppColors.muted),
               ),
               const SizedBox(height: 6),
               for (final option in const [
                 (1.5, '流畅', '最省电，老机器用'),
-                (2.0, '标准', '省电与清晰折中'),
-                (3.0, '高清', '默认，按设备原生分辨率渲染'),
+                (2.0, '标准', '默认，省电与清晰折中'),
+                (3.0, '高清', '最清晰，发热也最大'),
               ])
                 // SectionCard 自带背景色：ListTile 必须有自己的 Material，
                 // 否则 Flutter 会断言「背景/水波纹会被挡住」
@@ -958,7 +958,7 @@ class _SettingsPageState extends State<SettingsPage>
                       style: const TextStyle(fontSize: 11),
                     ),
                     trailing: (_quality == option.$1)
-                        ? const Icon(
+                        ? Icon(
                             Icons.check_rounded,
                             size: 18,
                             color: AppColors.accent,
@@ -974,14 +974,14 @@ class _SettingsPageState extends State<SettingsPage>
         SectionCard(
           title: '版本与更新',
           trailing: _downloading
-              ? const Text(
+              ? Text(
                   '下载中',
                   style: TextStyle(fontSize: 12, color: AppColors.accent),
                 )
               : _pending != null
               ? Text(
                   '待安装 ${_pending!.record.versionName}',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                     color: AppColors.ok,
@@ -1007,7 +1007,7 @@ class _SettingsPageState extends State<SettingsPage>
                     padding: const EdgeInsets.only(top: 4, bottom: 2),
                     child: Text(
                       _release!.notes.trim(),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         height: 1.5,
                         color: AppColors.text,
@@ -1028,14 +1028,14 @@ class _SettingsPageState extends State<SettingsPage>
                 const SizedBox(height: 6),
                 Text(
                   _progress?.text ?? '准备下载…',
-                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                  style: TextStyle(fontSize: 12, color: AppColors.muted),
                 ),
               ],
               if (_hint != null) ...[
                 const SizedBox(height: 8),
                 Text(
                   _hint!,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
                     height: 1.5,
                     color: AppColors.muted,
@@ -1046,7 +1046,7 @@ class _SettingsPageState extends State<SettingsPage>
                 const SizedBox(height: 8),
                 Text(
                   _error!,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
                     height: 1.5,
                     color: AppColors.danger,
@@ -1075,7 +1075,7 @@ class _SettingsPageState extends State<SettingsPage>
                 KvRow(label: '接口版本', value: 'api ${session.api}'),
               if (app.mode == SyncMode.cloud)
                 const KvRow(label: '同步服务', value: kDavServiceLabel),
-              const Padding(
+              Padding(
                 padding: EdgeInsets.only(top: 6),
                 child: Text(
                   '搜索、盒子、库位图、格位详情、待入库都可以离线查看；'
@@ -1099,7 +1099,7 @@ class _SettingsPageState extends State<SettingsPage>
             onPressed: _unpairing ? null : _confirmUnpair,
             style: OutlinedButton.styleFrom(
               foregroundColor: AppColors.danger,
-              side: const BorderSide(color: AppColors.danger),
+              side: BorderSide(color: AppColors.danger),
             ),
             child: Text(_unpairing ? '正在解除…' : '解除配对'),
           )
@@ -1108,13 +1108,13 @@ class _SettingsPageState extends State<SettingsPage>
             onPressed: _confirmDavLogout,
             style: OutlinedButton.styleFrom(
               foregroundColor: AppColors.danger,
-              side: const BorderSide(color: AppColors.danger),
+              side: BorderSide(color: AppColors.danger),
             ),
             child: const Text('退出登录'),
           ),
         if (app.mode == SyncMode.lan) ...[
           const SizedBox(height: 8),
-          const Text(
+          Text(
             '解除后可在这台电脑的「手机访问」面板上重新配对；'
             '在电脑上吊销的设备也会在下次请求时回到登录页。',
             textAlign: TextAlign.center,
@@ -1122,7 +1122,7 @@ class _SettingsPageState extends State<SettingsPage>
           ),
         ] else if (app.mode == SyncMode.cloud) ...[
           const SizedBox(height: 8),
-          const Text(
+          Text(
             '退出登录只清账号凭据，本机库存和还没同步的改动都保留。',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 11.5, color: AppColors.placeholder),

@@ -431,19 +431,19 @@ const String weldBridgeJs = r'''
 
   // 3D 画布手势：**单指拖 = 平移，不转视角**；双指缩放/平移交给页面自己。
   //
-  // 1.1.12：平移不再走页面引擎的相机 RPC 通道。那条通道要经页面的消息总线
-  // 排进引擎（渲染在 worker 里），一次拖动 = 每条 touchmove 一次往返 + 一帧重绘；
-  // 3.0 画质下这一帧本来就长，看起来就是「板子追不上手指」。
-  // 现在拖动只改画布的 CSS `translate3d`：合成器直接挪那张已经画好的图，
-  // 不排队、不重绘、不吃 GPU，手指到哪板子到哪。正交相机的平移本来就是纯二维
-  // 位移，所以视觉上和相机平移一模一样；画面还是拖动前那一帧，不缩小也不模糊。
+  // 1.1.13：平移回到页面引擎的相机通道（`camera/move`）。1.1.12 试过给画布加
+  // CSS `translate3d`（合成器层、不重绘），拖动确实 1:1，但它挪的是**画布这个窗口**
+  // 而不是相机：一旦放大过板子，画布边缘就会露出来 —— 用户看到的就是「拖动之后
+  // 模型显示不全」。相机平移永远铺满画布，不会有边。
+  // 拖动发涩的两个来源（3.0 画质 + 合并到 rAF 再加一帧）已分别处理：默认画质
+  // 回到 2.0；move 按 12ms 节流（不是等到 rAF），同一帧多出来的几条才攒一下。
   //
   // - 单指 touchmove / 鼠标 pointermove 在 document 捕获阶段拦掉（preventDefault +
   //   stopPropagation），页面自己的轨道控制收不到，就不会转；
-  // - 平移量夹在视口 ±45% 内，板子不会被拖丢；页面重载（改画质）时归零；
-  // - 双指不拦：页面自己处理捏合缩放和双指平移（它的双指路径只缩放/平移，不转）。
-  // - down/up 不拦：点击选元件、点击空白照旧由页面自己处理。画布被平移后
-  //   `getBoundingClientRect()` 会带上这个位移，页面自己的坐标换算依然正确。
+  // - 平移调 `/engine/camera/move`：dx/dy 是 **CSS 像素**增量，引擎内部按 dpr/scale
+  //   换算，和它自己的鼠标平移一致；`getCamere(0)` 就是 singleCamera；
+  // - 双指不拦：页面自己处理捏合缩放和双指平移（它的双指路径只缩放/平移，不转）；
+  // - down/up 不拦：点击选元件、点击空白照旧由页面自己处理。
   function canvasEl(doc) {
     try {
       return doc.getElementById("smt-engine-canvas")
@@ -464,41 +464,50 @@ const String weldBridgeJs = r'''
     if (window.__weldDragPan) return;
     window.__weldDragPan = true;
     var down = null;
-    // 画布可能被页面重建，坐标每次现取；平移量按 CSS 像素累积。
-    var panX = 0, panY = 0;
-    // 画布平移走了以后，它原来占的地方就只剩页面背景；在 3D 区域内起手也要能拖，
-    // 否则把板子拖到一边后，空白那半边就拖不动了。
-    function inPane(t) {
+    function onCanvas(ev) {
+      var t = ev.target;
       if (!t) return false;
-      var doc = t.ownerDocument || document;
-      if (t === canvasEl(doc)) return true;
-      try {
-        var te = doc.getElementById("te");
-        return !!(te && te.contains(t));
-      } catch (e) {}
-      return false;
-    }
-    function applyPan() {
-      var c = canvasEl(document);
-      if (!c) return;
-      var mx = (c.clientWidth || 0) * 0.45;
-      var my = (c.clientHeight || 0) * 0.45;
-      if (panX > mx) panX = mx; else if (panX < -mx) panX = -mx;
-      if (panY > my) panY = my; else if (panY < -my) panY = -my;
-      try {
-        c.style.transform = "translate3d(" + panX.toFixed(1) + "px," +
-          panY.toFixed(1) + "px,0)";
-      } catch (e) {}
+      return t === canvasEl(t.ownerDocument || document);
     }
     function block(ev) {
       try { ev.stopPropagation(); } catch (e) {}
       try { ev.stopImmediatePropagation(); } catch (e) {}
       try { ev.preventDefault(); } catch (e) {}
     }
+    function bus() {
+      try {
+        if (window._MSG_BUS_ && window._MSG_BUS_.rpcCall) return window._MSG_BUS_;
+        if (window._MSG_BUS_WIN_ && window._MSG_BUS_WIN_.bus) return window._MSG_BUS_WIN_.bus;
+      } catch (e) {}
+      return null;
+    }
+    // 不等 rAF：那会平白多一帧。这里按 12ms 节流——来一条就发，只有同一帧里
+    // 多出来的几条才攒起来，16ms 内一定补发。既不会像 1.1.10 那样一条发一条
+    // 把引擎消息队列灌满（低端机上会整页卡住），也不像 1.1.11 那样每帧都晚一帧。
+    var accX = 0, accY = 0, lastAt = 0, timer = 0;
+    function flushPan() {
+      if (timer) { clearTimeout(timer); timer = 0; }
+      if (!accX && !accY) return;
+      var dx = accX, dy = accY;
+      accX = 0;
+      accY = 0;
+      var b = bus();
+      if (!b) return;
+      lastAt = performance.now ? performance.now() : Date.now();
+      wake();
+      try {
+        b.rpcCall("/engine/camera/move", [0, dx, dy]);
+      } catch (e) {}
+    }
     function pan(dx, dy) {
-      panX += dx;
-      panY += dy;
-      applyPan();
+      accX += dx;
+      accY += dy;
+      var now = performance.now ? performance.now() : Date.now();
+      if (now - lastAt >= 12) { flushPan(); return true; }
+      if (!timer) {
+        try { timer = setTimeout(flushPan, 16); } catch (e) { flushPan(); }
+      }
+      return true;
     }
     function start(ev) {
       if (ev.pointerType === "touch") return; // 触摸走 touchstart，避免两套事件重复计数
@@ -536,21 +545,21 @@ const String weldBridgeJs = r'''
     // 鼠标 / 触控笔
     ["pointerdown"].forEach(function (name) {
       document.addEventListener(name, function (ev) {
-        if (!inPane(ev.target)) return;
+        if (!onCanvas(ev)) return;
         start(ev);
       }, { capture: true, passive: true });
     });
     document.addEventListener("pointermove", function (ev) {
-      if (!inPane(ev.target) || ev.pointerType === "touch") return;
+      if (!onCanvas(ev) || ev.pointerType === "touch") return;
       move(ev);
     }, { capture: true, passive: false });
     document.addEventListener("pointerup", function (ev) {
-      if (!inPane(ev.target) || ev.pointerType === "touch") return;
+      if (!onCanvas(ev) || ev.pointerType === "touch") return;
       end(ev);
     }, { capture: true, passive: true });
     // 触摸：单指平移，双指放行
     document.addEventListener("touchstart", function (ev) {
-      if (!inPane(ev.target)) return;
+      if (!onCanvas(ev)) return;
       if (ev.touches && ev.touches.length === 1) {
         var p = pointOf(ev);
         down = { x: p.x, y: p.y, lastX: p.x, lastY: p.y, moved: false };
@@ -559,7 +568,7 @@ const String weldBridgeJs = r'''
       }
     }, { capture: true, passive: true });
     document.addEventListener("touchmove", function (ev) {
-      if (!inPane(ev.target)) return;
+      if (!onCanvas(ev)) return;
       if (ev.touches && ev.touches.length >= 2) {
         down = null;
         return; // 双指缩放/平移：不拦
@@ -568,7 +577,7 @@ const String weldBridgeJs = r'''
     }, { capture: true, passive: false });
     ["touchend", "touchcancel"].forEach(function (name) {
       document.addEventListener(name, function (ev) {
-        if (!inPane(ev.target)) return;
+        if (!onCanvas(ev)) return;
         end(ev);
       }, { capture: true, passive: true });
     });

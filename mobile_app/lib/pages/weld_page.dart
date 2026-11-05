@@ -162,7 +162,7 @@ class _WeldPageState extends State<WeldPage> with WidgetsBindingObserver {
 
   /// 3D 画质 = `devicePixelRatio` 上限，设置页里改（默认 3.0 = 设备原生）。
   /// 探针基线包用 0 = 不封顶。
-  double _quality = kWeldBaseline ? 0 : 3.0;
+  double _quality = kWeldBaseline ? 0 : 2.0;
   static const String _qualityKey = 'weld.quality';
 
   // 「从电脑取导出文件」的进度：阶段名 + 已收 / 总字节（见 _fetchBanner）
@@ -1557,7 +1557,7 @@ class _WeldPageState extends State<WeldPage> with WidgetsBindingObserver {
         children: [
           Row(
             children: [
-              const Icon(
+              Icon(
                 Icons.downloading_rounded,
                 size: 16,
                 color: AppColors.accent,
@@ -1654,7 +1654,7 @@ class _WeldPageState extends State<WeldPage> with WidgetsBindingObserver {
               surfaceTintColor: Colors.transparent,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(kRadius),
-                side: const BorderSide(color: AppColors.line),
+                side: BorderSide(color: AppColors.line),
               ),
               child: ListTile(
                 leading: const Icon(Icons.memory_rounded, size: 20),

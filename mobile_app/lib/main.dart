@@ -10,14 +10,6 @@ import 'widgets.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.dark,
-      systemNavigationBarColor: AppColors.bg,
-      systemNavigationBarIconBrightness: Brightness.dark,
-    ),
-  );
   runApp(const StockLocApp());
 }
 
@@ -46,6 +38,12 @@ class _StockLocAppState extends State<StockLocApp> with WidgetsBindingObserver {
     }
   }
 
+  /// 系统在深浅色之间切换：让旧页面的 `AppColors` 也跟着换（见 theme.dart）。
+  @override
+  void didChangePlatformBrightness() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -55,6 +53,22 @@ class _StockLocAppState extends State<StockLocApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final dark = WidgetsBinding
+            .instance.platformDispatcher.platformBrightness ==
+        Brightness.dark;
+    final palette = dark ? ApplePalette.dark : ApplePalette.light;
+    // 历史页面还在用 AppColors.*，先把它指到当前色板再建树。
+    AppColors.use(palette);
+    // 状态栏/导航栏图标跟着主题走（以前写死成深色图标，深色模式下看不见）。
+    SystemChrome.setSystemUIOverlayStyle(
+      SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+        systemNavigationBarColor: palette.background,
+        systemNavigationBarIconBrightness:
+            dark ? Brightness.light : Brightness.dark,
+      ),
+    );
     return AppScope(
       state: _state,
       child: MaterialApp(

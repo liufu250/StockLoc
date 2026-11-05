@@ -128,7 +128,7 @@ class _BoxGridPageState extends State<BoxGridPage> {
                         Text(
                           '${box.rows} 行 × ${box.cols} 列'
                           '${box.blocks > 1 ? ' · ${box.blocks} 个分区' : ''}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
                             color: AppColors.text,
@@ -138,7 +138,7 @@ class _BoxGridPageState extends State<BoxGridPage> {
                         Text(
                           '已放 ${box.filled} 格 · 空格 ${box.empty} 格'
                           '${box.note.isEmpty ? '' : ' · ${box.note}'}',
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 12, color: AppColors.muted),
                         ),
                       ],
@@ -176,7 +176,7 @@ class _BoxGridPageState extends State<BoxGridPage> {
                 ),
               ),
               const SizedBox(height: 10),
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(horizontal: 4),
                 child: Text(
                   '点格位看详情/修改 · 蓝边格表示有料 · '
@@ -357,7 +357,7 @@ class _CellTile extends StatelessWidget {
                     item?.label ?? '',
                     maxLines: 1,
                     overflow: TextOverflow.clip,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 8,
                       height: 1.1,
                       color: AppColors.placeholder,
@@ -370,7 +370,7 @@ class _CellTile extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 9.5,
                           height: 1.15,
                           fontWeight: FontWeight.w600,
@@ -382,7 +382,7 @@ class _CellTile extends StatelessWidget {
                   Text(
                     has ? formatQty(item!.qty) : '',
                     maxLines: 1,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 8,
                       height: 1.1,
                       color: AppColors.muted,
@@ -397,7 +397,7 @@ class _CellTile extends StatelessWidget {
                   child: Container(
                     width: 5,
                     height: 5,
-                    decoration: const BoxDecoration(
+                    decoration: BoxDecoration(
                       color: AppColors.warn,
                       shape: BoxShape.circle,
                     ),

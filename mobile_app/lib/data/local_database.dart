@@ -13,7 +13,7 @@ import '../models.dart';
 /// `pending_parts.base_pn`）。迁移只加索引，不动数据。
 /// v3：坚果云同步用的 ops 日志与字段时钟（`dav_ops` / `dav_clock`）。
 /// 只增表，不动已有数据。
-const int kLocalSchemaVersion = 3;
+const int kLocalSchemaVersion = 4;
 
 /// 本地库里的一个待同步动作（发件箱一行）。
 class OutboxEntry {
@@ -125,6 +125,16 @@ class LocalDatabase {
           break;
         case 3:
           await _createV3DavTables(db);
+          break;
+        case 4:
+          // 1.1.11 把 3D 画质默认值提到 3.0（设备原生），真机上又热又涩；
+          // 1.1.13 默认回到 2.0，并把那一版写进去的 3.0 一并清掉 ——
+          // 用户之后自己选「高清」会重新写入，不再被这次迁移覆盖。
+          await db.delete(
+            'meta',
+            where: 'k = ? AND v = ?',
+            whereArgs: ['weld.quality', '3.0'],
+          );
           break;
       }
     }

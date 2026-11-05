@@ -65,7 +65,7 @@ class _HomeShellState extends State<HomeShell> {
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                     child: Row(
                       children: [
-                        const Text(
+                        Text(
                           '库位管家',
                           style: TextStyle(
                             fontSize: 34,

@@ -192,7 +192,7 @@ class _PendingPageState extends State<PendingPage> {
                   controller: _ctrl,
                   onChanged: _onQueryChanged,
                   style: const TextStyle(fontSize: 14),
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: '搜索待入库（料号 / 名称）',
                     prefixIcon: Icon(Icons.search_rounded,
                         size: 20, color: AppColors.muted),
@@ -211,7 +211,7 @@ class _PendingPageState extends State<PendingPage> {
         SizedBox(
           height: 2,
           child: _loading
-              ? const LinearProgressIndicator(
+              ? LinearProgressIndicator(
                   minHeight: 2,
                   color: AppColors.accent,
                   backgroundColor: Colors.transparent,
@@ -302,7 +302,7 @@ class _PendingTile extends StatelessWidget {
                               item.pn,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 14.5,
                                 fontWeight: FontWeight.w700,
                                 color: AppColors.text,
@@ -311,7 +311,7 @@ class _PendingTile extends StatelessWidget {
                           ),
                           if (item.conflict) ...[
                             const SizedBox(width: 6),
-                            const TagChip(
+                            TagChip(
                               '冲突',
                               color: Colors.white,
                               background: AppColors.warn,
@@ -325,7 +325,7 @@ class _PendingTile extends StatelessWidget {
                           subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 11.5, color: AppColors.muted),
                         ),
                       ],
@@ -338,14 +338,14 @@ class _PendingTile extends StatelessWidget {
                   children: [
                     Text(
                       formatQty(item.qty),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w700,
                         color: AppColors.accent,
                       ),
                     ),
                     if (item.qty == null)
-                      const Text(
+                      Text(
                         '数量未知',
                         style: TextStyle(
                             fontSize: 10, color: AppColors.placeholder),
@@ -355,7 +355,7 @@ class _PendingTile extends StatelessWidget {
                 IconButton(
                   tooltip: '移出待入库',
                   onPressed: onRemove,
-                  icon: const Icon(Icons.delete_outline_rounded,
+                  icon: Icon(Icons.delete_outline_rounded,
                       size: 18, color: AppColors.placeholder),
                 ),
               ],
@@ -447,7 +447,7 @@ class _PendingAddDialogState extends State<_PendingAddDialog> {
               const SizedBox(height: 8),
               Text(
                 _error!,
-                style: const TextStyle(fontSize: 12, color: AppColors.danger),
+                style: TextStyle(fontSize: 12, color: AppColors.danger),
               ),
             ],
           ],
@@ -536,7 +536,7 @@ class _PendingEditDialogState extends State<_PendingEditDialog> {
               const SizedBox(height: 8),
               Text(
                 _error!,
-                style: const TextStyle(fontSize: 12, color: AppColors.danger),
+                style: TextStyle(fontSize: 12, color: AppColors.danger),
               ),
             ],
           ],

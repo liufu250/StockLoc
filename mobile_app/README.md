@@ -94,8 +94,7 @@ Dart 用字典序定死；对拍里这一句按排序后的两个名字比较。
 - 联动只有三种，且都不改 DOM：点清单行 → 页面 `scrollIntoView` + 点它自己的行单元格；
   点页面行 → capture 监听回传位号、清单高亮；勾选已焊 → 单向驱动原生 checkbox（原生事件不回写）。
 - 桥接脚本（`lib/weld/weld_web.dart` 的 `weldBridgeJs`）里没有
-  `appendChild/insertBefore/removeChild/innerHTML/setAttribute/colgroup`；单测会检查。
-  唯一的样式写入是拖动时给画布自己加的 `transform` 平移（只挪画面，不动页面结构）。
+  `appendChild/insertBefore/removeChild/innerHTML/style./setAttribute/colgroup`；单测会检查。
 - 验收用的 DOM 结构对比：真实 HTML 经本机 HTTP 打开，注入桥前/后元素总数都是 8512、
   结构指纹 hash 都是 `b01cdf8b…`（简图模式 8515，是页面自己切换模式多了 3 个元素）。
 

@@ -69,13 +69,13 @@ class _OfflinePageState extends State<OfflinePage> {
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Icon(Icons.wifi_off_rounded,
+                            Icon(Icons.wifi_off_rounded,
                                 size: 17, color: AppColors.warn),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 reason,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 13,
                                   height: 1.5,
                                   fontWeight: FontWeight.w600,
@@ -122,7 +122,7 @@ class _OfflinePageState extends State<OfflinePage> {
                           ],
                         ),
                         const SizedBox(height: 6),
-                        const Text(
+                        Text(
                           '重试会先用记下的地址连一次，不行再用 mDNS 找一圈：'
                           '同一台电脑换了 IP 也能自己连回来，不用重新配对。',
                           style: TextStyle(
@@ -140,7 +140,7 @@ class _OfflinePageState extends State<OfflinePage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
+                          Text(
                             '这些都不是你上次配对的那台。要连其中一台，得用它自己的配对码重新配对。',
                             style: TextStyle(
                                 fontSize: 11.5,
@@ -162,7 +162,7 @@ class _OfflinePageState extends State<OfflinePage> {
                     ),
                   ],
                   const SizedBox(height: 12),
-                  const SectionCard(
+                  SectionCard(
                     title: '排查',
                     child: Text(
                       kDiscoveryHints,

@@ -222,12 +222,12 @@ class _PairPageState extends State<PairPage> {
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size.fromHeight(40),
                             foregroundColor: AppColors.accent,
-                            side: const BorderSide(color: AppColors.accentLine),
+                            side: BorderSide(color: AppColors.accentLine),
                             textStyle: const TextStyle(
                                 fontSize: 13.5, fontWeight: FontWeight.w600),
                           ),
                           icon: app.discovering
-                              ? const SizedBox(
+                              ? SizedBox(
                                   width: 14,
                                   height: 14,
                                   child: CircularProgressIndicator(
@@ -242,7 +242,7 @@ class _PairPageState extends State<PairPage> {
                         if (found != null) ...[
                           const SizedBox(height: 10),
                           if (found.isEmpty)
-                            const Text(
+                            Text(
                               kDiscoveryHints,
                               style: TextStyle(
                                   fontSize: 11.5,
@@ -250,7 +250,7 @@ class _PairPageState extends State<PairPage> {
                                   color: AppColors.muted),
                             )
                           else ...[
-                            const Text(
+                            Text(
                               '点一台电脑，地址自动填好',
                               style: TextStyle(
                                   fontSize: 11.5, color: AppColors.placeholder),
@@ -282,7 +282,7 @@ class _PairPageState extends State<PairPage> {
                               fontWeight: FontWeight.w700,
                               letterSpacing: 8,
                             ),
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               counterText: '',
                               hintText: '6 位数字',
                               hintStyle: TextStyle(
@@ -312,7 +312,7 @@ class _PairPageState extends State<PairPage> {
                           onPressed: _busy ? null : _scan,
                           style: OutlinedButton.styleFrom(
                             foregroundColor: AppColors.accent,
-                            side: const BorderSide(color: AppColors.accentLine),
+                            side: BorderSide(color: AppColors.accentLine),
                           ),
                           icon: const Icon(Icons.qr_code_scanner_rounded,
                               size: 18),
@@ -352,13 +352,13 @@ class _PairPageState extends State<PairPage> {
                     const SizedBox(height: 12),
                     Row(
                       children: [
-                        const Icon(Icons.check_circle_rounded,
+                        Icon(Icons.check_circle_rounded,
                             size: 15, color: AppColors.ok),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
                             _healthLine!,
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 12.5, color: AppColors.ok),
                           ),
                         ),
@@ -369,11 +369,11 @@ class _PairPageState extends State<PairPage> {
                     const SizedBox(height: 12),
                     Text(
                       _error!,
-                      style: const TextStyle(fontSize: 12.5, color: AppColors.danger),
+                      style: TextStyle(fontSize: 12.5, color: AppColors.danger),
                     ),
                   ],
                   const SizedBox(height: 22),
-                  const Text(
+                  Text(
                     '配对说明\n'
                     '· 手机与电脑要连同一个 Wi-Fi（访客网络通常不行）\n'
                     '· 扫一次就够了：token 与电脑的 id 都存在本机，下次打开自动连回同一台\n'
@@ -409,12 +409,12 @@ class _Notice extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.info_outline_rounded, size: 16, color: AppColors.warn),
+          Icon(Icons.info_outline_rounded, size: 16, color: AppColors.warn),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               text,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 12.5, height: 1.5, color: AppColors.warn),
             ),
           ),

@@ -353,7 +353,7 @@ class _SlotPageState extends State<SlotPage> {
                         const SizedBox(height: 3),
                         Text(
                           name,
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 12.5, color: AppColors.muted),
                         ),
                       ],
@@ -366,7 +366,7 @@ class _SlotPageState extends State<SlotPage> {
                     children: [
                       Text(
                         formatQty(cell!.qty),
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.w700,
                           color: AppColors.accent,
@@ -375,11 +375,11 @@ class _SlotPageState extends State<SlotPage> {
                       if ((part?.unit ?? '').isNotEmpty)
                         Text(
                           part!.unit,
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 11, color: AppColors.muted),
                         ),
                       if (cell.qty == null)
-                        const Text(
+                        Text(
                           '数量未知',
                           style: TextStyle(
                               fontSize: 10.5, color: AppColors.placeholder),
@@ -438,7 +438,7 @@ class _SlotPageState extends State<SlotPage> {
               online
                   ? '修改会先存到本机，再自动同步到电脑。'
                   : '离线：修改先存到本机，回网后自动同步；电脑不在线也能查、能改。',
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 11.5, height: 1.4, color: AppColors.placeholder),
             ),
           ],
@@ -486,7 +486,7 @@ class _SlotPageState extends State<SlotPage> {
                   onTap: () => _openSlot(location),
                 ),
               if (detail.samePnTruncated)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.only(top: 6),
                   child: Text(
                     '只列了前 20 条，更多的在电脑端看。',
@@ -542,7 +542,7 @@ class _ConflictCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
               Icon(Icons.sync_problem_rounded, size: 17, color: AppColors.warn),
               SizedBox(width: 6),
@@ -561,7 +561,7 @@ class _ConflictCard extends StatelessWidget {
             '你离线改的值：${localPn?.isNotEmpty == true ? localPn : '（空）'}'
             ' · 数量 ${formatQty(localQty)}\n'
             '电脑上是：${map == null ? '（请点「用对方的」读取）' : '${map['pn'] ?? ''} · 数量 ${formatQty(map['qty'] is num ? (map['qty'] as num).toDouble() : null)}'}',
-            style: const TextStyle(
+            style: TextStyle(
                 fontSize: 12, height: 1.5, color: AppColors.text),
           ),
           const SizedBox(height: 8),
@@ -579,7 +579,7 @@ class _ConflictCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             '「用我的」会先重新读一次电脑上的版本，再用新的提交序号提交。',
             style: TextStyle(fontSize: 11, color: AppColors.muted),
           ),
@@ -609,19 +609,19 @@ class _LocationRow extends StatelessWidget {
                 '${location.boxName} · ${location.label}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, color: AppColors.text),
+                style: TextStyle(fontSize: 13, color: AppColors.text),
               ),
             ),
             Text(
               formatQty(location.qty),
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
                 color: AppColors.accent,
               ),
             ),
             const SizedBox(width: 4),
-            const Icon(Icons.chevron_right_rounded,
+            Icon(Icons.chevron_right_rounded,
                 size: 16, color: AppColors.placeholder),
           ],
         ),
@@ -656,7 +656,7 @@ class _PendingRow extends StatelessWidget {
                   item.pn,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: AppColors.text,
@@ -668,7 +668,7 @@ class _PendingRow extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style:
-                        const TextStyle(fontSize: 11.5, color: AppColors.muted),
+                        TextStyle(fontSize: 11.5, color: AppColors.muted),
                   ),
               ],
             ),
@@ -676,7 +676,7 @@ class _PendingRow extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             formatQty(item.qty),
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
               color: AppColors.text,
@@ -772,7 +772,7 @@ class _SlotEditorState extends State<_SlotEditor> {
           children: [
             Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Text(
                     '编辑格位',
                     style: TextStyle(
@@ -788,7 +788,7 @@ class _SlotEditorState extends State<_SlotEditor> {
                 ),
               ],
             ),
-            const Text(
+            Text(
               '只提交改过的字段；没动的字段不会被覆盖。',
               style: TextStyle(fontSize: 11.5, color: AppColors.muted),
             ),
@@ -858,7 +858,7 @@ class _SlotEditorState extends State<_SlotEditor> {
               const SizedBox(height: 8),
               Text(
                 _error!,
-                style: const TextStyle(fontSize: 12, color: AppColors.danger),
+                style: TextStyle(fontSize: 12, color: AppColors.danger),
               ),
             ],
             const SizedBox(height: 14),

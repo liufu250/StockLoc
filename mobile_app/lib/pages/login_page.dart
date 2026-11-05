@@ -152,7 +152,7 @@ class _LoginPageState extends State<LoginPage> {
                                 borderRadius:
                                     BorderRadius.circular(kRadiusSmall),
                               ),
-                              child: const Row(
+                              child: Row(
                                 children: [
                                   Icon(Icons.cloud_done_outlined,
                                       size: 16, color: AppColors.accent),
@@ -171,7 +171,7 @@ class _LoginPageState extends State<LoginPage> {
                               ),
                             ),
                             const SizedBox(height: 10),
-                            const Text(
+                            Text(
                               '库存存在你自己的坚果云网盘里。电脑和手机填同一个库标识，'
                               '就能看到同一份数据；换手机也不用重新导数据。',
                               style: TextStyle(
@@ -256,7 +256,7 @@ class _LoginPageState extends State<LoginPage> {
                                   '记住我（下次打开自动登录）',
                                   style: TextStyle(fontSize: 12.5),
                                 ),
-                                subtitle: const Text(
+                                subtitle: Text(
                                   '不勾选时不会保存应用密码，下次要重新登录。',
                                   style: TextStyle(
                                       fontSize: 11,
@@ -286,7 +286,7 @@ class _LoginPageState extends State<LoginPage> {
                               const SizedBox(height: 10),
                               Text(
                                 _error!,
-                                style: const TextStyle(
+                                style: TextStyle(
                                     fontSize: 12.5,
                                     height: 1.5,
                                     color: AppColors.danger),
@@ -317,17 +317,17 @@ class _LoginPageState extends State<LoginPage> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 2),
-                      const Text(
+                      SizedBox(height: 2),
+                      Text(
                         '还没有坚果云账号？点「注册账号」，向导会带你注册、'
                         '生成应用密码，再回来登录。',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                             fontSize: 11, height: 1.5, color: AppColors.placeholder),
                       ),
-                      const SizedBox(height: 18),
+                      SizedBox(height: 18),
                       Row(
-                        children: const [
+                        children: [
                           Expanded(child: Divider(color: AppColors.line)),
                           Padding(
                             padding: EdgeInsets.symmetric(horizontal: 10),
@@ -348,7 +348,7 @@ class _LoginPageState extends State<LoginPage> {
                         label: const Text('连接局域网里的电脑'),
                       ),
                       const SizedBox(height: 6),
-                      const Text(
+                      Text(
                         '手机和电脑在同一个 Wi-Fi 时，可以扫码直接连电脑，'
                         '不经过网盘。两种方式互斥，切换时本地库存保留。',
                         textAlign: TextAlign.center,
@@ -393,12 +393,12 @@ class _Notice extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.info_outline_rounded, size: 16, color: AppColors.warn),
+          Icon(Icons.info_outline_rounded, size: 16, color: AppColors.warn),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               text,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 12.5, height: 1.5, color: AppColors.warn),
             ),
           ),

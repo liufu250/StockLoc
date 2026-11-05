@@ -89,7 +89,7 @@ class _BoxesPageState extends State<BoxesPage> {
         SizedBox(
           height: 2,
           child: _loading
-              ? const LinearProgressIndicator(
+              ? LinearProgressIndicator(
                   minHeight: 2,
                   color: AppColors.accent,
                   backgroundColor: Colors.transparent,
@@ -174,7 +174,7 @@ class _BoxCard extends StatelessWidget {
                     height: 62,
                     color: AppColors.empty,
                     child: url.isEmpty
-                        ? const Icon(
+                        ? Icon(
                             Icons.grid_view_rounded,
                             size: 22,
                             color: AppColors.placeholder,
@@ -193,7 +193,7 @@ class _BoxCard extends StatelessWidget {
                                     CircularProgressIndicator(strokeWidth: 1.6),
                               ),
                             ),
-                            errorWidget: (_, _, _) => const Icon(
+                            errorWidget: (_, _, _) => Icon(
                               Icons.grid_view_rounded,
                               size: 22,
                               color: AppColors.placeholder,
@@ -210,7 +210,7 @@ class _BoxCard extends StatelessWidget {
                         box.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
                           color: AppColors.text,
@@ -222,7 +222,7 @@ class _BoxCard extends StatelessWidget {
                         '${box.note.isEmpty ? '' : ' · ${box.note}'}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 12, color: AppColors.muted),
                       ),
                       const SizedBox(height: 6),
@@ -241,7 +241,7 @@ class _BoxCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                const Icon(Icons.chevron_right_rounded,
+                Icon(Icons.chevron_right_rounded,
                     size: 20, color: AppColors.placeholder),
               ],
             ),
