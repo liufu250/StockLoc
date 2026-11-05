@@ -195,26 +195,22 @@ void main() {
       expect(weldBridgeJs, contains('ts: Date.now()'));
     });
 
-    test('桥：锁定自由旋转 + 顶面/底面视角（不改 DOM 结构）', () {
-      expect(weldBridgeJs, contains('lockRotate'));
+    test('桥：拖动 = 平移（不再转视角），双指仍交给页面缩放', () {
+      expect(weldBridgeJs, contains('dragPan'));
       expect(weldBridgeJs, contains('__weldView'));
       // 兜底翻转在 Flutter 侧做（Transform.flip），桥里不许出现 style.
       expect(weldBridgeJs.contains('style.'), isFalse);
-      expect(weldBridgeJs, contains('type: "locked"'));
-      // pointer + touch 双路径都要吃掉：1.1.7 只拦 pointermove，真机走 touch 照样转
-      for (final name in [
-        'pointerdown',
-        'pointermove',
-        'pointerup',
-        'touchstart',
-        'touchmove',
-      ]) {
+      // 平移走页面引擎的相机通道：/engine/camera/move，跟手且清晰
+      expect(weldBridgeJs, contains('/engine/camera/move'));
+      expect(weldBridgeJs, contains('_MSG_BUS_'));
+      // 单指移动必须被拦掉（否则页面会转），双指放行（缩放/平移）
+      for (final name in ['pointermove', 'touchmove', 'touchstart', 'touchend']) {
         expect(weldBridgeJs, contains('"$name"'), reason: '缺 $name');
       }
       expect(weldBridgeJs, contains('preventDefault()'));
       expect(weldBridgeJs, contains('stopPropagation()'));
-      // 点击（<8px）补发一次 click，元件定位不受影响
-      expect(weldBridgeJs, contains('new MouseEvent("click"'));
+      expect(weldBridgeJs, contains('ev.touches.length >= 2'));
+      expect(weldBridgeJs.contains('MouseEvent("click"'), isFalse);
       expect(weldBridgeJs, contains('> 64'));
     });
 

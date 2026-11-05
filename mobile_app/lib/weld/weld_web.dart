@@ -429,12 +429,15 @@ const String weldBridgeJs = r'''
 
 
 
-  // 3D 画布：拖动只允许「看」，**不允许转视角**。
+  // 3D 画布手势：**单指拖 = 平移，不转视角**；双指缩放/平移交给页面自己。
   //
-  // 1.1.7 只拦了 pointermove（而且是超过 8px 才拦），真机走 touch 路径照样转。
-  // 现在 pointerdown/move/up + touchstart/move 在 document 捕获阶段全部
-  // preventDefault + stopPropagation，页面自己的轨道控制一个事件都收不到。
-  // 点击（<8px）由这里自己识别，并补发一次 click，元件定位不受影响。
+  // 1.1.7 只拦了 pointermove，真机走的是 touchmove，所以照样转。现在：
+  // - 单指 touchmove / 鼠标 pointermove 在 document 捕获阶段拦掉（preventDefault +
+  //   stopPropagation），页面自己的轨道控制收不到，就不会转；
+  // - 平移直接调页面引擎的相机通道 `/engine/camera/move`（`camera/addOffset`），
+  //   画面清晰、跟手，和页面自己的平移是同一套相机数学；
+  // - 双指不拦：页面自己处理捏合缩放和双指平移（它的双指路径只缩放/平移，不转）。
+  // - down/up 不拦：点击选元件、点击空白照旧由页面自己处理。
   function canvasEl(doc) {
     try {
       return doc.getElementById("smt-engine-canvas")
@@ -451,15 +454,13 @@ const String weldBridgeJs = r'''
     }
     return { x: ev.clientX, y: ev.clientY };
   }
-  (function lockRotate() {
-    if (window.__weldLockRotate) return;
-    window.__weldLockRotate = true;
+  (function dragPan() {
+    if (window.__weldDragPan) return;
+    window.__weldDragPan = true;
     var down = null;
-    var told = false;
     function onCanvas(ev) {
       var t = ev.target;
       if (!t) return false;
-      // 画布本身；React 用事件的 target 判断，补发 click 时也一样
       return t === canvasEl(t.ownerDocument || document);
     }
     function block(ev) {
@@ -467,19 +468,41 @@ const String weldBridgeJs = r'''
       try { ev.stopImmediatePropagation(); } catch (e) {}
       try { ev.preventDefault(); } catch (e) {}
     }
+    function bus() {
+      try {
+        if (window._MSG_BUS_ && window._MSG_BUS_.rpcCall) return window._MSG_BUS_;
+        if (window._MSG_BUS_WIN_ && window._MSG_BUS_WIN_.bus) return window._MSG_BUS_WIN_.bus;
+      } catch (e) {}
+      return null;
+    }
+    // [0] = 单相机（引擎 getCamere(0) 就是 singleCamera）；dx/dy 是 CSS 像素增量，
+    // 引擎内部按 dpr/scale 换算，和它自己的鼠标平移一致。
+    function pan(dx, dy) {
+      var b = bus();
+      if (!b) return false;
+      try {
+        b.rpcCall("/engine/camera/move", [0, dx, dy]);
+        return true;
+      } catch (e) { return false; }
+    }
     function start(ev) {
+      if (ev.pointerType === "touch") return; // 触摸走 touchstart，避免两套事件重复计数
       var p = pointOf(ev);
-      down = { x: p.x, y: p.y, moved: false };
-      told = false;
+      down = { x: p.x, y: p.y, lastX: p.x, lastY: p.y, moved: false };
     }
     function move(ev) {
       if (!down) return;
       var p = pointOf(ev);
-      var dx = p.x - down.x, dy = p.y - down.y;
-      if (dx * dx + dy * dy > 64) {
+      var totalX = p.x - down.x, totalY = p.y - down.y;
+      var dx = p.x - down.lastX, dy = p.y - down.lastY;
+      down.lastX = p.x;
+      down.lastY = p.y;
+      block(ev); // 先拦住：不管跟手不跟手，都不许页面转
+      if (!down.moved) {
+        if (totalX * totalX + totalY * totalY <= 64) return;
         down.moved = true;
-        if (!told) { told = true; post({ type: "locked" }); }
       }
+      pan(dx, dy);
     }
     function end(ev) {
       var startAt = down;
@@ -488,44 +511,51 @@ const String weldBridgeJs = r'''
       var p = pointOf(ev);
       var dx = p.x - startAt.x, dy = p.y - startAt.y;
       if (dx * dx + dy * dy > 64) return;
-      // 原生点击已经被拦掉：按同一坐标补发 click，让页面自己命中元件
-      try {
-        var el = document.elementFromPoint(p.x, p.y) || ev.target;
-        if (el) {
-          el.dispatchEvent(new MouseEvent("click", {
-            bubbles: true, cancelable: true, view: window,
-            clientX: p.x, clientY: p.y, button: 0
-          }));
-        }
-      } catch (e) {}
       setTimeout(function () {
         post({ type: "row", refs: selectedRefs(), ts: Date.now() });
       }, 60);
     }
-    ["pointerdown", "touchstart"].forEach(function (name) {
+    // 鼠标 / 触控笔
+    ["pointerdown"].forEach(function (name) {
       document.addEventListener(name, function (ev) {
         if (!onCanvas(ev)) return;
         start(ev);
-        block(ev);
-      }, { capture: true, passive: false });
+      }, { capture: true, passive: true });
     });
-    ["pointermove", "touchmove"].forEach(function (name) {
+    document.addEventListener("pointermove", function (ev) {
+      if (!onCanvas(ev) || ev.pointerType === "touch") return;
+      move(ev);
+    }, { capture: true, passive: false });
+    document.addEventListener("pointerup", function (ev) {
+      if (!onCanvas(ev) || ev.pointerType === "touch") return;
+      end(ev);
+    }, { capture: true, passive: true });
+    // 触摸：单指平移，双指放行
+    document.addEventListener("touchstart", function (ev) {
+      if (!onCanvas(ev)) return;
+      if (ev.touches && ev.touches.length === 1) {
+        var p = pointOf(ev);
+        down = { x: p.x, y: p.y, lastX: p.x, lastY: p.y, moved: false };
+      } else {
+        down = null; // 双指：交给页面缩放
+      }
+    }, { capture: true, passive: true });
+    document.addEventListener("touchmove", function (ev) {
+      if (!onCanvas(ev)) return;
+      if (ev.touches && ev.touches.length >= 2) {
+        down = null;
+        return; // 双指缩放/平移：不拦
+      }
+      move(ev);
+    }, { capture: true, passive: false });
+    ["touchend", "touchcancel"].forEach(function (name) {
       document.addEventListener(name, function (ev) {
         if (!onCanvas(ev)) return;
-        move(ev);
-        block(ev);
-      }, { capture: true, passive: false });
-    });
-    ["pointerup", "touchend"].forEach(function (name) {
-      document.addEventListener(name, function (ev) {
-        if (!down) return;
-        // 手指移出画布再抬起：只复位，不回传
-        if (!onCanvas(ev)) { down = null; return; }
         end(ev);
-        block(ev);
-      }, { capture: true, passive: false });
+      }, { capture: true, passive: true });
     });
   })();
+
 
 
   // 空闲暂停时页面不再出帧：程序化改选中之前必须先唤醒渲染循环，
@@ -1034,7 +1064,6 @@ class WeldBoardView extends StatefulWidget {
     this.onRowTapped,
     this.onReady,
     this.onDegraded,
-    this.onLocked,
     this.onFocused,
   });
 
@@ -1045,9 +1074,6 @@ class WeldBoardView extends StatefulWidget {
 
   /// 页签是否可见（IndexedStack 保活时靠它暂停/恢复页面渲染）。
   final bool visible;
-
-  /// 用户拖了超过 8px：视角锁着，提示一句。
-  final VoidCallback? onLocked;
 
   /// 页面回传「高亮已经画出来了」（两帧之后），打点用。
   final void Function(DateTime at)? onFocused;
@@ -1214,8 +1240,6 @@ class WeldBoardViewState extends State<WeldBoardView> {
           widget.onRowTapped?.call([for (final item in refs) '$item']);
         case 'timing':
           _logLoad(decoded);
-        case 'locked':
-          widget.onLocked?.call();
         case 'focused':
           widget.onFocused?.call(DateTime.now());
       }

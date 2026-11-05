@@ -1740,10 +1740,6 @@ class _WeldPageState extends State<WeldPage> with WidgetsBindingObserver {
                     if (!mounted) return;
                     _snack('3D 未能加载，已切到简图');
                   },
-                  onLocked: () {
-                    if (!mounted) return;
-                    _snack('视图已锁定，用顶面/底面切换');
-                  },
                   onFocused: _onBoardFocused,
                 ),
         ),
