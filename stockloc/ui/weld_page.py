@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from datetime import datetime
-from functools import cmp_to_key, partial
+from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
@@ -80,12 +80,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..bom import package_of, split_spec
+from ..electrical_check import GREEN, ORANGE, RED, check_candidate
 from ..store import Slot as StockSlot
 from ..store import Store, fmt_qty
 from ..weld import (
     InventoryIndex,
     WeldRow,
-    compare_recommended,
     norm_token,
     parse_passive_text,
     passive_from_pn,
@@ -375,6 +375,16 @@ CLEAR_PANEL_FOCUS_JS = r"""
 })()
 """
 
+# 清高亮 + 聚焦是同一个表达式，给 WebView2 的 _run_js 包一层 return (...) 也能执行。
+# 之前把两个 IIFE 用分号拼起来，WebEngine 能跑，WebView2 会得到非法 JS，静默不聚焦。
+FOCUS_ROW_JS = (
+    "(function () {"
+    + CLEAR_PANEL_FOCUS_JS
+    + ";\n  return "
+    + PANEL_FOCUS_JS
+    + ";\n})()"
+)
+
 # 页面 → 面板：用户点立创某一行时把行 key 回传，面板高亮同一行。只挂事件，不改 DOM。
 ROW_FOCUS_JS = (
     "(function () {"
@@ -603,6 +613,224 @@ def hide_js(degraded: bool = False) -> str:
     return HIDE_JS.replace("__CSS__", json.dumps(css))
 
 
+# 已焊组在页面里的绿色：只加 class，不碰 DOM 结构。蓝选中行优先，绿只留描边。
+WELDED_CSS = (
+    "tr.sl-welded{background-color:#e7f7ee!important;}"
+    "tr.sl-welded>td{color:#197a45!important;}"
+    "tr.sl-welded>td:first-child{box-shadow:inset 3px 0 0 #22a06b!important;}"
+    "tr.sl-welded[style*='e6f7ff'],"
+    "tr.sl-welded[style*='rgb(230, 247, 255)'],"
+    "tr.sl-welded.selected,"
+    "tr.sl-welded.active,"
+    "tr.sl-welded[aria-selected='true']{background-color:#e6f7ff!important;}"
+    "tr.sl-welded[style*='e6f7ff']>td,"
+    "tr.sl-welded[style*='rgb(230, 247, 255)']>td,"
+    "tr.sl-welded.selected>td,"
+    "tr.sl-welded.active>td,"
+    "tr.sl-welded[aria-selected='true']>td{color:#1b2331!important;}"
+    "tr.sl-welded[style*='e6f7ff']>td:first-child,"
+    "tr.sl-welded[style*='rgb(230, 247, 255)']>td:first-child,"
+    "tr.sl-welded.selected>td:first-child,"
+    "tr.sl-welded.active>td:first-child,"
+    "tr.sl-welded[aria-selected='true']>td:first-child{"
+    "box-shadow:inset 3px 0 0 #2f6fed,inset 6px 0 0 #22a06b!important;}"
+)
+
+# 一次调用传整组 refs：在页面里按位号行加 / 去 sl-welded，并顺手维护样式节点。
+# MutationObserver 只负责页面重渲染后把 class 补回来，不再从 Python 逐位号发脚本。
+WELDED_REFS_JS = (
+    "(function (refs) {"
+    + _TEXT_HELPERS
+    + r"""
+  var wanted = {};
+  for (var i = 0; i < refs.length; i++) {
+    var ref = String(refs[i] || "").trim().toUpperCase();
+    if (ref) wanted[ref] = true;
+  }
+  function ensureStyle(doc) {
+    var style = doc.getElementById("stockloc-welded");
+    if (!style) {
+      style = doc.createElement("style");
+      style.id = "stockloc-welded";
+      (doc.head || doc.documentElement).appendChild(style);
+    }
+    if (style.textContent !== __CSS__) style.textContent = __CSS__;
+  }
+  function mark(doc) {
+    var body = doc.getElementById("founded");
+    if (!body) return 0;
+    var marked = 0;
+    var trs = body.querySelectorAll("tr");
+    for (var r = 0; r < trs.length; r++) {
+      var tr = trs[r];
+      var hit = false;
+      var cells = tr.children;
+      for (var c = 1; c < cells.length && c < 3 && !hit; c++) {
+        var words = textOf(cells[c]).toUpperCase().split(/[\s,，;；、/]+/);
+        for (var w = 0; w < words.length; w++) {
+          if (words[w] && wanted[words[w]]) { hit = true; break; }
+        }
+      }
+      if (hit) {
+        tr.classList.add("sl-welded");
+        marked++;
+      } else {
+        tr.classList.remove("sl-welded");
+      }
+    }
+    return marked;
+  }
+  function docs() {
+    var list = [document];
+    var frames = document.querySelectorAll("iframe");
+    for (var i = 0; i < frames.length; i++) {
+      try { if (frames[i].contentDocument) list.push(frames[i].contentDocument); } catch (e) {}
+    }
+    return list;
+  }
+  function applyAll() {
+    var all = docs();
+    var marked = 0;
+    for (var d = 0; d < all.length; d++) {
+      try { ensureStyle(all[d]); marked += mark(all[d]); } catch (e) {}
+    }
+    return marked;
+  }
+  function windows() {
+    var list = [window];
+    var frames = document.querySelectorAll("iframe");
+    for (var i = 0; i < frames.length; i++) {
+      try { if (frames[i].contentWindow) list.push(frames[i].contentWindow); } catch (e) {}
+    }
+    return list;
+  }
+  function uniqueIds(w) {
+    var files = w.files || {};
+    var inner = null;
+    for (var key in files) {
+      try {
+        var outer = typeof files[key] === "string" ? JSON.parse(files[key]) : files[key];
+        if (!outer || !outer.data) continue;
+        var data = typeof outer.data === "string" ? JSON.parse(outer.data) : outer.data;
+        if (data && data.designator_info) { inner = data; break; }
+      } catch (e) {}
+    }
+    var map = {};
+    if (!inner) return map;
+    var groups = inner.designator_info || [];
+    for (var g = 0; g < groups.length; g++) {
+      var sets = groups[g].set || [];
+      for (var s = 0; s < sets.length; s++) {
+        var top = groups[g].top || [];
+        for (var t = 0; t < top.length; t++) {
+          if (top[t] && top[t].des) map[String(top[t].des).toUpperCase()] = "top-" + sets[s].name + "-" + (t + 1);
+        }
+        var bot = groups[g].bottom || [];
+        for (var b = 0; b < bot.length; b++) {
+          if (bot[b] && bot[b].des) map[String(bot[b].des).toUpperCase()] = "bottom-" + sets[s].name + "-" + (b + 1);
+        }
+      }
+    }
+    return map;
+  }
+  function activeRefs(doc) {
+    var out = {};
+    var body = doc && doc.getElementById ? doc.getElementById("founded") : null;
+    if (!body) return out;
+    var trs = body.querySelectorAll("tbody tr");
+    for (var r = 0; r < trs.length; r++) {
+      var tr = trs[r];
+      var style = tr.getAttribute("style") || "";
+      var cls = tr.className || "";
+      var selected = /e6f7ff|rgb\(\s*230\s*,\s*247\s*,\s*255\s*\)/i.test(style)
+        || /(^|\s)(selected|active)(\s|$)/.test(cls)
+        || tr.getAttribute("aria-selected") === "true";
+      if (!selected) continue;
+      for (var c = 1; c < tr.children.length && c < 3; c++) {
+        var words = textOf(tr.children[c]).toUpperCase().split(/[\s,，;；、/]+/);
+        for (var w = 0; w < words.length; w++) if (words[w]) out[words[w]] = true;
+      }
+    }
+    return out;
+  }
+  function paintAll() {
+    var all = windows();
+    var active = {};
+    for (var a = 0; a < all.length; a++) {
+      try {
+        var hits = activeRefs(all[a].document);
+        for (var key in hits) active[key] = true;
+      } catch (e) {}
+    }
+    var painted = 0;
+    for (var i = 0; i < all.length; i++) {
+      var w = all[i];
+      var bus = w._MSG_BUS_;
+      if (!bus || !bus.rpcCall) continue;
+      var map = uniqueIds(w);
+      if (!map) continue;
+      var nextIds = {};
+      var previous = w.__stocklocGreenIds || [];
+      for (var n = 0; n < refs.length; n++) {
+        var name = String(refs[n] || "").trim();
+        if (!name) continue;
+        var upper = name.toUpperCase();
+        var uid = map[upper];
+        if (!uid) continue;
+        if (active[upper]) { nextIds[uid] = true; continue; }
+        nextIds[uid] = true;
+        // 引擎颜色是 0..1 归一化值；只染色，不改模型本身。
+        bus.rpcCall("/engine/model/setModelChecked", [
+          uid, true, { r: 0.02, g: 0.95, b: 0.05 }, true
+        ]);
+        painted++;
+      }
+      for (var p = 0; p < previous.length; p++) {
+        if (!nextIds[previous[p]]) {
+          bus.rpcCall("/engine/model/setModelChecked", [previous[p], false]);
+        }
+      }
+      w.__stocklocGreenIds = Object.keys(nextIds);
+    }
+    return painted;
+  }
+  window.__stocklocWeldedRefs = refs || [];
+  var marked = applyAll();
+  try {
+    if (window.__stocklocGreenTimers) {
+      for (var t = 0; t < window.__stocklocGreenTimers.length; t++) {
+        clearTimeout(window.__stocklocGreenTimers[t]);
+      }
+    }
+    // 页面刚打开时引擎可能还没起完：几拍后重试，仍然是同一次 Python 注入。
+    window.__stocklocGreenTimers = [900, 2200, 4800].map(function (ms) {
+      return setTimeout(paintAll, ms);
+    });
+    paintAll();
+  } catch (e) {}
+  try {
+    if (window.__stocklocWeldObserver) window.__stocklocWeldObserver.disconnect();
+    var observer = new MutationObserver(function () { applyAll(); });
+    observer.observe(document.body || document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+    window.__stocklocWeldObserver = observer;
+  } catch (e) {}
+  return marked;
+})(__REFS__)
+"""
+)
+
+
+def welded_refs_js(refs: list[str] | tuple[str, ...]) -> str:
+    """整组位号一次注入；CSS / refs 都用 json 转义。"""
+    return WELDED_REFS_JS.replace("__CSS__", json.dumps(WELDED_CSS)).replace(
+        "__REFS__", json.dumps(list(refs))
+    )
+
+
+
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, _format, *_args):
         return  # 静态文件服务不需要日志
@@ -662,6 +890,9 @@ FOOT_COL = 2   # 封装
 QTY_COL = 3    # 用量
 STATUS_COL = 4  # 状态
 MAIN_COL_MIN = (70, 120, 70, 50, 70)
+MATCH_ROLE = Qt.ItemDataRole.UserRole + 10
+FLASH_ROLE = Qt.ItemDataRole.UserRole + 11
+LEVEL_ROLE = Qt.ItemDataRole.UserRole + 12
 
 
 def clamp_panel_width(value) -> int:
@@ -727,9 +958,45 @@ class _LinkLabel(QLabel):
         super().mouseReleaseEvent(event)
 
 
+class _RedSummary(QWidget):
+    """展开表下方：不满足需求的库位汇总，点一下就地展开明细。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._text = ""
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(2)
+        self.summary = _LinkLabel("", self)
+        self.summary.setObjectName("weldRedSummary")
+        self.summary.setStyleSheet("color:#c0392b;background:transparent;")
+        self.summary.clicked.connect(self._toggle)
+        self.detail = QLabel("", self)
+        self.detail.setObjectName("weldRedDetail")
+        self.detail.setWordWrap(True)
+        self.detail.hide()
+        layout.addWidget(self.summary)
+        layout.addWidget(self.detail)
+        self.hide()
+
+    def update_from(self, table: "_SlotTable") -> None:
+        text, detail = table.red_summary()
+        self._text = text
+        self.summary.setText(f"{text} ▸" if text else "")
+        self.detail.setText(detail)
+        self.detail.hide()
+        self.setVisible(bool(text))
+
+    def _toggle(self) -> None:
+        if not self._text:
+            return
+        shown = not self.detail.isVisibleTo(self)
+        self.detail.setVisible(shown)
+        self.summary.setText(self._text + (" ▾" if shown else " ▸"))
+
+
 class _WeldTable(QTableWidget):
     """滚轮按行高 3 倍滚动；滚动前由面板的 eventFilter 收起浮层。"""
-
     def wheelEvent(self, event) -> None:
         steps = event.angleDelta().y() / 120.0
         bar = self.verticalScrollBar()
@@ -751,8 +1018,16 @@ class _WeldDelegate(QStyledItemDelegate):
         row, col = index.row(), index.column()
         rect = option.rect
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        matched = bool(index.data(MATCH_ROLE))
+        item_flash = float(index.data(FLASH_ROLE) or 0.0)
         if selected:
             painter.fillRect(rect, QColor("#e8f0ff"))
+        elif item_flash > 0:
+            color = QColor("#2f6fed")
+            color.setAlphaF(0.13 * item_flash)
+            painter.fillRect(rect, color)
+        elif matched:
+            painter.fillRect(rect, QColor("#fff6dd"))
         elif row % 2:
             painter.fillRect(rect, QColor("#fbfcfe"))
         flash_row = getattr(self.panel, "_flash_row", -1)
@@ -779,8 +1054,10 @@ class _WeldDelegate(QStyledItemDelegate):
                     QRectF(rect.center().x() - 4, rect.center().y() - 4, 8, 8)
                 )
                 painter.restore()
+                self._paint_fade(painter, rect, index)
                 return
             self._paint_pill(painter, rect, option, index)
+            self._paint_fade(painter, rect, index)
             return
         if col in (REF_COL, NAME_COL, FOOT_COL, QTY_COL):
             text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
@@ -800,6 +1077,20 @@ class _WeldDelegate(QStyledItemDelegate):
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 text,
             )
+        self._paint_fade(painter, rect, index)
+
+    def _paint_fade(self, painter, rect: QRect, index) -> None:
+        panel = self.panel
+        token = str(
+            index.model()
+            .index(index.row(), REF_COL)
+            .data(Qt.ItemDataRole.UserRole)
+            or ""
+        )
+        alpha = getattr(panel, "_fade_alpha", 0.0)
+        if not token or token != getattr(panel, "_fade_token", "") or alpha <= 0:
+            return
+        painter.fillRect(rect, QColor(255, 255, 255, int(235 * alpha)))
 
     @staticmethod
     def _paint_pill(painter, rect: QRect, option, index) -> None:
@@ -862,16 +1153,28 @@ class _Segmented(QFrame):
 
 
 class _ActiveBarDelegate(QStyledItemDelegate):
-    """二级表格：活动库位行左侧 2.5px 蓝条。"""
+    """二级表格：活动库位行左侧 2.5px 蓝条；红档红条、替代料绿条。"""
 
     def paint(self, painter, option, index) -> None:
-        if index.column() == 0 and index.data(Qt.ItemDataRole.UserRole) == "active":
-            rect = option.rect
-            painter.fillRect(
-                QRectF(rect.left(), rect.top(), 2.5, rect.height()),
-                QColor("#2f6fed"),
-            )
         super().paint(painter, option, index)
+        if index.column() == 0:
+            rect = option.rect
+            level = index.data(LEVEL_ROLE)
+            if level == RED:
+                painter.fillRect(
+                    QRectF(rect.left(), rect.top(), 3, rect.height()),
+                    QColor("#c0392b"),
+                )
+            elif level == GREEN:
+                painter.fillRect(
+                    QRectF(rect.left(), rect.top(), 3, rect.height()),
+                    QColor("#22a06b"),
+                )
+            elif index.data(Qt.ItemDataRole.UserRole) == "active":
+                painter.fillRect(
+                    QRectF(rect.left(), rect.top(), 2.5, rect.height()),
+                    QColor("#2f6fed"),
+                )
 
 
 def _same_spec(name: str, left: str, right: str) -> bool:
@@ -896,6 +1199,67 @@ def _same_spec(name: str, left: str, right: str) -> bool:
     return norm_token(left) == norm_token(right)
 
 
+def _need_fields(row: WeldRow, active_slot: StockSlot | None = None) -> dict:
+    """把 BOM 行整理成 electrical_check 需要的需求参数；缺的留空。"""
+    voltage = voltage_text(row.value, row.model)
+    tolerance = tolerance_text(row.value, row.model)
+    package = row.footprint.strip()
+    if active_slot is not None:
+        if not voltage:
+            voltage = active_slot.voltage or voltage_text(
+                active_slot.pn, active_slot.name
+            )
+        if not tolerance:
+            tolerance = tolerance_text(
+                active_slot.pn, active_slot.name, active_slot.note
+            )
+        if not package:
+            package = active_slot.spec
+    return {
+        "value": (row.value or row.model or "").strip(),
+        "voltage": voltage,
+        "tolerance": tolerance,
+        "package": package,
+        "model": row.model or row.value,
+    }
+
+
+def _slot_fields(slot: StockSlot) -> dict:
+    """库存库位 → electrical_check 的候选参数。"""
+    return {
+        "value": slot.pn or slot.name,
+        "voltage": slot.voltage or voltage_text(slot.pn, slot.name),
+        "tolerance": tolerance_text(slot.pn, slot.name, slot.note),
+        "package": slot.spec,
+        "model": slot.pn or slot.name,
+    }
+
+
+def _reason_category(reason: str) -> str:
+    for prefix, label in (
+        ("耐压", "耐压"),
+        ("精度", "精度"),
+        ("封装", "封装"),
+        ("类型", "类型"),
+        ("阻值", "值"),
+        ("容值", "值"),
+        ("值", "值"),
+        ("缺参数", "缺参数"),
+    ):
+        if (reason or "").startswith(prefix):
+            return label
+    return "参数"
+
+
+def _red_reasons(reasons: list[str]) -> list[str]:
+    """从 check_candidate 的理由里挑出真正不满足的（红），不把满足项算进去。"""
+    return [
+        reason
+        for reason in reasons
+        if any(mark in reason for mark in (" < ", " > ", " ≠ "))
+    ] or list(reasons)
+
+
 class _SlotTable(QTableWidget):
     """卡片/二级展开共用的 6 列库位表：需求 + 每个匹配库位一行。"""
 
@@ -913,6 +1277,9 @@ class _SlotTable(QTableWidget):
         super().__init__(0, 6, parent)
         self._slots: list[StockSlot] = []
         self._candidates: list[tuple[StockSlot, str]] = []
+        self._alts: list[tuple[StockSlot, str]] = []
+        self._candidate_rows: list[tuple[StockSlot, str, object]] = []
+        self._red_rows: list[tuple[StockSlot, list[str]]] = []
         self._pending: list[dict] = []
         self._row_kinds: list[tuple[str, int]] = []
         self._slot_labels: dict[int, QLabel] = {}
@@ -1008,10 +1375,6 @@ class _SlotTable(QTableWidget):
         self._row_kinds = []
         self._slot_labels = {}
         self._active = active_key
-        self.setRowCount(0)
-        self.setRowCount(
-            1 + len(self._slots) + len(self._candidates) + len(self._pending)
-        )
         value_name = value_column(row)
         self.setHorizontalHeaderLabels(
             ("库位", value_name, "耐压", "封装", "精度", "库存")
@@ -1024,19 +1387,34 @@ class _SlotTable(QTableWidget):
             ),
             self._slots[0] if self._slots else None,
         )
-        need_voltage = voltage_text(row.value, row.model)
-        if not need_voltage and active_slot is not None:
-            need_voltage = active_slot.voltage or voltage_text(
-                active_slot.pn, active_slot.name
-            )
-        need_tolerance = tolerance_text(row.value, row.model)
-        if not need_tolerance and active_slot is not None:
-            need_tolerance = tolerance_text(
-                active_slot.pn, active_slot.name, active_slot.note
-            )
-        need_spec = row.footprint.strip()
-        if not need_spec and active_slot is not None:
-            need_spec = active_slot.spec
+        need = _need_fields(row, active_slot)
+        need_voltage = need["voltage"]
+        need_tolerance = need["tolerance"]
+        need_spec = need["package"]
+
+        # 先按 electrical_check 分档：绿替代料单独一组，其余（橙/红）保留候选行。
+        self._alts = []
+        self._candidate_rows = []
+        self._red_rows = []
+        for slot, why in self._candidates:
+            result = check_candidate(need, _slot_fields(slot))
+            if result.level == GREEN:
+                self._alts.append((slot, "；".join(result.reasons)))
+                continue
+            self._candidate_rows.append((slot, why, result))
+            if result.level == RED:
+                self._red_rows.append((slot, _red_reasons(result.reasons)))
+        # 橙在前、红在后，保证有问题的一档集中在表尾。
+        self._candidate_rows.sort(key=lambda item: item[2].level == RED)
+
+        self.setRowCount(0)
+        self.setRowCount(
+            1
+            + len(self._slots)
+            + len(self._alts)
+            + len(self._candidate_rows)
+            + len(self._pending)
+        )
         demand = [
             "需求",
             _cell_text(row.value or row.model),
@@ -1060,7 +1438,7 @@ class _SlotTable(QTableWidget):
             self._set_line(index, values, active=active, demand_values=demand)
             self._row_kinds.append(("slot", index - 1))
 
-        for offset, (slot, why) in enumerate(self._candidates):
+        for offset, (slot, why) in enumerate(self._alts):
             index = 1 + len(self._slots) + offset
             values = [
                 f"{slot.box} · {slot.label}",
@@ -1074,13 +1452,46 @@ class _SlotTable(QTableWidget):
                 index,
                 values,
                 demand_values=demand,
+                alt=True,
+                compare=False,
+            )
+            self._row_kinds.append(("alt", offset))
+            self._set_candidate_cell(index, slot, why, level=GREEN)
+
+        for offset, (slot, why, result) in enumerate(self._candidate_rows):
+            index = 1 + len(self._slots) + len(self._alts) + offset
+            values = [
+                f"{slot.box} · {slot.label}",
+                _cell_text(slot.pn or slot.name),
+                _cell_text(slot.voltage or voltage_text(slot.pn, slot.name)),
+                _cell_text(slot.spec),
+                _cell_text(tolerance_text(slot.pn, slot.name, slot.note)),
+                "—" if slot.qty is None else fmt_qty(slot.qty),
+            ]
+            red = result.level == RED
+            self._set_line(
+                index,
+                values,
+                demand_values=demand,
                 candidate=True,
+                red=red,
             )
             self._row_kinds.append(("candidate", offset))
-            self._set_candidate_cell(index, slot, why)
+            reason = (
+                "；".join(_red_reasons(result.reasons)) if red else why
+            )
+            self._set_candidate_cell(
+                index, slot, reason, level=result.level
+            )
 
         for offset, part in enumerate(self._pending):
-            index = 1 + len(self._slots) + len(self._candidates) + offset
+            index = (
+                1
+                + len(self._slots)
+                + len(self._alts)
+                + len(self._candidate_rows)
+                + offset
+            )
             values = [
                 str(part.get("pn") or ""),
                 _cell_text(part.get("value") or part.get("pn") or ""),
@@ -1105,8 +1516,12 @@ class _SlotTable(QTableWidget):
                 self._slots[0],
             )
             active_row = 1 + self._slots.index(active_slot)
+        elif self._alts:
+            active_row = 1 + len(self._slots)
         elif self._pending:
-            active_row = 1 + len(self._slots) + len(self._candidates)
+            active_row = (
+                1 + len(self._slots) + len(self._alts) + len(self._candidate_rows)
+            )
         if active_row >= 0:
             self.setCurrentCell(active_row, 0)
         else:
@@ -1133,27 +1548,56 @@ class _SlotTable(QTableWidget):
             else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
 
-    def _set_candidate_cell(self, row: int, slot: StockSlot, why: str) -> None:
+    def _set_candidate_cell(
+        self, row: int, slot: StockSlot, why: str, level: str = ORANGE
+    ) -> None:
         cell = QWidget(self)
-        cell.setObjectName("weldCandidateCell")
+        green = level == GREEN
+        red = level == RED
+        cell.setObjectName("weldAltCell" if green else "weldCandidateCell")
         line = QHBoxLayout(cell)
         line.setContentsMargins(4, 0, 2, 0)
         line.setSpacing(5)
         label = QLabel(f"{slot.box} · {slot.label}", cell)
         label.setObjectName("weldSlotText")
         line.addWidget(label, 0)
-        tag = QLabel("候选", cell)
-        tag.setObjectName("weldCandidateTag")
+        tag = QLabel("替代料" if green else "候选", cell)
+        tag.setObjectName("weldAltTag" if green else "weldCandidateTag")
+        if red:
+            tag.setStyleSheet(
+                "color:#c0392b;background:#fdecea;border-radius:3px;"
+                "padding:0 4px;"
+            )
         line.addWidget(tag, 0)
         if why:
             reason = QLabel(why, cell)
-            reason.setObjectName("weldCandidateWhy")
+            reason.setObjectName(
+                "weldAltWhy" if green else "weldCandidateWhy"
+            )
             reason.setWordWrap(False)
+            reason.setToolTip(why)
             line.addWidget(reason, 1)
         else:
             line.addStretch(1)
         self.setCellWidget(row, 0, cell)
         self._slot_labels[row] = label
+
+    def red_summary(self) -> tuple[str, str]:
+        """红档汇总与逐条明细；没有红档时返回两个空串。"""
+        if not self._red_rows:
+            return "", ""
+        categories: list[str] = []
+        for _slot, reasons in self._red_rows:
+            for reason in reasons:
+                category = _reason_category(reason)
+                if category and category not in categories:
+                    categories.append(category)
+        text = f"{len(self._red_rows)} 个库位不满足：{'、'.join(categories)}"
+        detail = "\n".join(
+            f"{slot.box} · {slot.label}：{'；'.join(reasons)}"
+            for slot, reasons in self._red_rows
+        )
+        return text, detail
 
     def _set_pending_cell(self, row: int, part: dict) -> None:
         cell = QWidget(self)
@@ -1180,7 +1624,10 @@ class _SlotTable(QTableWidget):
         demand: bool = False,
         active: bool = False,
         candidate: bool = False,
+        alt: bool = False,
+        red: bool = False,
         pending: bool = False,
+        compare: bool = True,
         demand_values: list[str] | None = None,
     ) -> None:
         header = self.horizontalHeaderItem(1)
@@ -1201,6 +1648,10 @@ class _SlotTable(QTableWidget):
                 item.setFont(font)
             elif active:
                 item.setBackground(QColor("#eef4ff"))
+            elif alt:
+                item.setBackground(QColor("#f3fbf6"))
+            elif red:
+                item.setBackground(QColor("#fff6f6"))
             elif candidate:
                 item.setBackground(QColor("#fafbfc"))
             elif pending:
@@ -1211,11 +1662,20 @@ class _SlotTable(QTableWidget):
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)
+            if alt and col == 0:
+                item.setData(Qt.ItemDataRole.UserRole, "alt")
+                item.setData(LEVEL_ROLE, GREEN)
+                item.setForeground(QColor("#197a45"))
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
             if candidate and col == 0:
                 item.setData(Qt.ItemDataRole.UserRole, "candidate")
-                item.setForeground(QColor("#7a8497"))
+                item.setData(LEVEL_ROLE, RED if red else ORANGE)
+                item.setForeground(QColor("#c0392b" if red else "#7a8497"))
             if (
-                not demand
+                compare
+                and not demand
                 and demand_values is not None
                 and col in (1, 2, 3, 4)
             ):
@@ -1242,8 +1702,10 @@ class _SlotTable(QTableWidget):
         kind, index = info
         if kind == "slot" and index < len(self._slots):
             return self._slots[index]
-        if kind == "candidate" and index < len(self._candidates):
-            return self._candidates[index][0]
+        if kind == "alt" and index < len(self._alts):
+            return self._alts[index][0]
+        if kind == "candidate" and index < len(self._candidate_rows):
+            return self._candidate_rows[index][0]
         return None
 
     def selected_kind(self) -> str:
@@ -1252,9 +1714,14 @@ class _SlotTable(QTableWidget):
 
     def selected_slot(self) -> StockSlot | None:
         info = self._row_kind(self.currentRow())
-        if info is None or info[0] != "slot" or info[1] >= len(self._slots):
+        if info is None:
             return None
-        return self._slots[info[1]]
+        kind, index = info
+        if kind == "slot" and index < len(self._slots):
+            return self._slots[index]
+        if kind == "alt" and index < len(self._alts):
+            return self._alts[index][0]
+        return None
 
     def selected_pending(self) -> dict | None:
         info = self._row_kind(self.currentRow())
@@ -1271,9 +1738,13 @@ class _SlotTable(QTableWidget):
         if kind == "slot" and index < len(self._slots):
             slot = self._slots[index]
             self.slotChosen.emit(slot.box_id, slot.row, slot.col)
-        elif kind == "candidate" and index < len(self._candidates):
-            slot, why = self._candidates[index]
-            self.candidateClicked.emit(slot, why)
+        elif kind == "alt" and index < len(self._alts):
+            # 替代料只选中，确认按钮再扣；点一下不直接改活动库位。
+            self.setCurrentCell(row, 0)
+        elif kind == "candidate" and index < len(self._candidate_rows):
+            slot, why, result = self._candidate_rows[index]
+            if result.level != RED:
+                self.candidateClicked.emit(slot, why)
         elif kind == "pending" and index < len(self._pending):
             self.pendingClicked.emit(self._pending[index])
 
@@ -1465,6 +1936,8 @@ class _RecommendCard(QFrame):
         layout.addWidget(self.hint)
         layout.addSpacing(2)
         layout.addWidget(self.table)
+        self.red_summary = _RedSummary(self)
+        layout.addWidget(self.red_summary)
         layout.addLayout(nav)
         layout.addLayout(buttons)
         layout.addStretch(1)
@@ -1503,30 +1976,44 @@ class _RecommendCard(QFrame):
             active_key,
             [(slot, why) for slot, _score, why in row.suggestions],
         )
+        self.red_summary.update_from(self.table)
+        alt_count = len(self.table._alts)
+        has_choice = bool(row.slots) or alt_count > 0
         self.hint.setVisible(not row.slots)
         if not row.slots:
-            if row.suggestions:
+            if alt_count:
+                self.hint.setText(
+                    f"没有匹配库位，下面有 {alt_count} 个绿色替代料；"
+                    "选中后点「确认焊接」扣库存。"
+                )
+            elif row.suggestions:
                 self.hint.setText(
                     f"没有匹配库位，下面有 {len(row.suggestions)} 个候选；"
                     "点候选行确认后就能扣。"
                 )
             else:
                 self.hint.setText("没有匹配库位，也没有候选；只能跳过这一组。")
-        self.primary.setEnabled(bool(row.slots))
+        self.primary.setEnabled(has_choice)
         self.primary.setText(
             f"扣 {row.usage} 个并标记这组已焊"
-            if row.slots
+            if has_choice
             else "没有可扣的库位"
         )
         self.primary.setToolTip(
-            "" if row.slots else "先到搜索里确认候选库位，或跳过着这一组"
+            "" if has_choice else "先到搜索里确认候选库位，或跳过着这一组"
         )
 
 
 class _WeldedSection(QWidget):
-    """列表末尾的「已焊接 N 组」折叠分组（不悬浮）。"""
+    """已焊接分组：主清单同一套 5 列行，只是放在页面底部。"""
 
     rowFocus = Signal(str)
+    restoreRequested = Signal(str)
+    slotHovered = Signal(object, QPoint)
+    hoverLeft = Signal()
+    locateRequested = Signal(int, int, int)
+    leaveToMain = Signal()
+    columnResized = Signal(int, int)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -1539,65 +2026,530 @@ class _WeldedSection(QWidget):
         self.header.setCursor(Qt.CursorShape.PointingHandCursor)
         self.header.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.header.toggled.connect(self.set_expanded)
-        self.body = QListWidget()
-        self.body.setObjectName("weldWeldedList")
-        self.body.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.body.setMaximumHeight(170)
-        self.body.setHorizontalScrollBarPolicy(
+
+        self.table = _WeldTable(0, 5)
+        self.body = self.table
+        self.table.setObjectName("weldTable")
+        self.table.setFrameShape(QFrame.Shape.NoFrame)
+        self.table.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        self.body.itemClicked.connect(self._clicked)
-        self.body.hide()
+        self.table.setHorizontalHeaderLabels(
+            ["位号", "参数 · 型号", "封装", "用量", "状态"]
+        )
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self.table.setHorizontalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self.table.setMouseTracking(True)
+        self.table.viewport().setMouseTracking(True)
+        self.table.setItemDelegate(_WeldDelegate(self))
+        # 行是主清单同一套控件；列宽由主表统一驱动，分组里不再重复一条表头。
+        self.table.horizontalHeader().setVisible(False)
+        self.table.setMaximumHeight(360)
+        self.table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.table.setMinimumHeight(0)
+        self.table.installEventFilter(self)
+        header = self.table.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setSectionsClickable(True)
+        header.setFixedHeight(30)
+        header.setMinimumSectionSize(50)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.sectionResized.connect(self._on_section_resized)
+        self.table.cellClicked.connect(self._cell_clicked)
+        self.table.hide()
+
         layout.addWidget(self.header)
-        layout.addWidget(self.body)
+        layout.addWidget(self.table)
+
+        self._rows: list[tuple[WeldRow, str]] = []
+        self._welded: set[str] = set()
+        self._active_slots: dict[str, tuple[int, int, int]] = {}
+        self._pending: dict[str, list[dict]] = {}
+        self._welded_at: dict[str, float] = {}
+        self._query = ""
+        self._match_tokens: set[str] = set()
         self._count = 0
+        self._selected_token = ""
+        self._expanded_token = ""
+        self._click_token = ""
+        self._row_index: dict[str, int] = {}
+        self._inline: QWidget | None = None
+        self._inline_table: _SlotTable | None = None
+        self._inline_confirm: QPushButton | None = None
+        self._inline_red: _RedSummary | None = None
+        self._inline_token = ""
+        self._flash_token = ""
+        self._flash_alpha = 0.0
+        self._flash_anim: QVariantAnimation | None = None
+        self._syncing_cols = False
+        self._row_height = ROW_HEIGHT
+        self.set_main_widths(
+            [max(MAIN_COL_MIN[i], 120) for i in range(5)]
+        )
+
+    def count(self) -> int:
+        return self._count
+
+    def selected_token(self) -> str:
+        return self._selected_token
+
+    def expanded_token(self) -> str:
+        return self._expanded_token
+
+    def is_expanded(self) -> bool:
+        return self.header.isChecked()
+
+    def has_rows(self) -> bool:
+        return bool(self._rows)
+
+    def matching_tokens(self) -> set[str]:
+        return set(self._match_tokens)
+
+    def _row_height_for_font(self) -> int:
+        return max(28, self.table.fontMetrics().height() + 12)
+
+    def set_main_widths(self, widths: list[int]) -> None:
+        if len(widths) != 5:
+            return
+        self._syncing_cols = True
+        try:
+            for col, width in enumerate(widths):
+                self.table.setColumnWidth(col, max(MAIN_COL_MIN[col], int(width)))
+        finally:
+            self._syncing_cols = False
+
+    def _on_section_resized(self, index: int, _old: int, new: int) -> None:
+        if self._syncing_cols:
+            return
+        self.columnResized.emit(index, new)
 
     def set_rows(
         self,
         items: list[tuple[WeldRow, str]],
         welded: set[str],
         active_slots: dict[str, tuple[int, int, int]],
-    ) -> None:
-        rows = [row for row, token in items if token in welded]
+        pending_by_token: dict[str, list[dict]] | None = None,
+        welded_at: dict[str, float] | None = None,
+        query: str = "",
+    ) -> int:
+        rows = [(row, token) for row, token in items if token in welded]
+        times = dict(welded_at or {})
+        rows.sort(key=lambda pair: times.get(pair[1], 0.0), reverse=True)
+        self._rows = rows
+        self._welded = set(welded)
+        self._active_slots = dict(active_slots)
+        self._pending = {
+            token: list(parts)
+            for token, parts in (pending_by_token or {}).items()
+            if parts
+        }
+        self._welded_at = times
+        self._query = (query or "").strip()
+        self._match_tokens = {
+            token
+            for row, token in rows
+            if self._query and search_hit(row, self._query)
+        }
+        tokens = {token for _row, token in rows}
+        if self._expanded_token not in tokens:
+            self._expanded_token = ""
+        if self._selected_token not in tokens:
+            self._selected_token = ""
+        if self._click_token not in tokens:
+            self._click_token = ""
         self._count = len(rows)
-        self.header.setText(
-            f"已焊接 {self._count} 组 {'▾' if self.header.isChecked() else '▸'}"
-        )
+        if not rows:
+            self.header.blockSignals(True)
+            self.header.setChecked(False)
+            self.header.blockSignals(False)
+            self._expanded_token = ""
+            self.table.hide()
+        self._rebuild_table()
+        self._update_header()
         self.header.setEnabled(self._count > 0)
-        self.body.clear()
-        for row in rows:
-            token = next((t for r, t in items if r is row), "")
-            active = active_slots.get(token)
-            where = ""
-            if active and row.slots:
-                slot = next(
-                    (
-                        s
-                        for s in row.slots
-                        if (s.box_id, s.row, s.col) == active
-                    ),
-                    None,
-                )
-                if slot is not None:
-                    where = f" · {slot.box} {slot.label}"
-            item = QListWidgetItem(
-                f"{refs_summary(row, 6)} · {row.value or row.model} · "
-                f"{row.usage} 颗{where}"
-            )
-            item.setData(Qt.ItemDataRole.UserRole, token)
-            self.body.addItem(item)
+        return len(self._match_tokens)
 
-    def set_expanded(self, on: bool) -> None:
-        self.header.setChecked(on)
+    def _update_header(self) -> None:
+        on = self.header.isChecked() and self._count > 0
         self.header.setText(
             f"已焊接 {self._count} 组 {'▾' if on else '▸'}"
         )
-        self.body.setVisible(on and self._count > 0)
 
-    def _clicked(self, item: QListWidgetItem) -> None:
+    def set_expanded(self, on: bool) -> None:
+        self.header.blockSignals(True)
+        self.header.setChecked(bool(on))
+        self.header.blockSignals(False)
+        self._update_header()
+        self.table.setVisible(bool(on) and self._count > 0)
+        self._fit_table_height()
+        if on:
+            self.table.verticalScrollBar().setValue(0)
+
+    def set_query(self, query: str) -> int:
+        self._query = (query or "").strip()
+        self._match_tokens = {
+            token
+            for row, token in self._rows
+            if self._query and search_hit(row, self._query)
+        }
+        self._apply_visuals()
+        return len(self._match_tokens)
+
+    def _rebuild_table(self) -> None:
+        scroll = self.table.verticalScrollBar().value()
+        current = self._selected_token
+        self.table.clearSpans()
+        self.table.setRowCount(0)
+        self._row_index = {}
+        self._inline = None
+        self._inline_table = None
+        self._inline_confirm = None
+        self._inline_red = None
+        self._inline_token = ""
+        expanded = self._expanded_token
+        total = len(self._rows) + (1 if expanded else 0)
+        self.table.setRowCount(total)
+        trow = 0
+        for row, token in self._rows:
+            self._fill_row(trow, row, token)
+            self._row_index[token] = trow
+            trow += 1
+            if token == expanded:
+                self._build_inline(trow, row, token)
+                trow += 1
+        self._apply_visuals()
+        expanded_now = self.header.isChecked() and self._count > 0
+        self.table.setVisible(expanded_now)
+        self._fit_table_height()
+        self.table.verticalScrollBar().setValue(scroll)
+        if current and current in self._row_index:
+            self._select(current, scroll=False)
+
+    def _fit_table_height(self) -> None:
+        """高度跟内容走：1 行就一行高，最多 360（再多用滚动条）。"""
+        if not self.header.isChecked() or not self._count:
+            self.table.setFixedHeight(0)
+            return
+        height = self.table.frameWidth() * 2
+        for row in range(self.table.rowCount()):
+            height += self.table.rowHeight(row)
+        self.table.setFixedHeight(min(height, 360))
+
+    def _fill_row(self, trow: int, row: WeldRow, token: str) -> None:
+        value = plain(row.value)
+        model = plain(row.model)
+        if value and model.startswith(value):
+            model = ""
+        params = " · ".join(text for text in (value, model) if text) or "—"
+        refs = ", ".join(row.refs) if row.refs else "—"
+        refs_item = QTableWidgetItem(refs)
+        refs_item.setData(Qt.ItemDataRole.UserRole, token)
+        refs_item.setToolTip(refs)
+        self.table.setItem(trow, REF_COL, refs_item)
+        name_item = QTableWidgetItem(params)
+        name_item.setToolTip(params)
+        self.table.setItem(trow, NAME_COL, name_item)
+        foot_text = row.footprint.strip() or "—"
+        foot_item = QTableWidgetItem(foot_text)
+        foot_item.setToolTip(foot_text)
+        self.table.setItem(trow, FOOT_COL, foot_item)
+        qty_text = f"{row.usage} 个"
+        qty_item = QTableWidgetItem(qty_text)
+        qty_item.setToolTip(qty_text)
+        self.table.setItem(trow, QTY_COL, qty_item)
+        status_text = _row_status(row, token, self._welded)
+        status = QTableWidgetItem(status_text)
+        status.setToolTip(status_text)
+        self.table.setItem(trow, STATUS_COL, status)
+        self.table.setRowHeight(trow, self._row_height_for_font())
+        for col in range(5):
+            item = self.table.item(trow, col)
+            if item is not None:
+                item.setData(MATCH_ROLE, token in self._match_tokens)
+                item.setData(
+                    FLASH_ROLE,
+                    self._flash_alpha if token == self._flash_token else 0.0,
+                )
+
+    def _build_inline(self, trow: int, row: WeldRow, token: str) -> None:
+        widget = QWidget(self.table)
+        widget.setObjectName("weldInline")
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(6, 4, 6, 6)
+        layout.setSpacing(4)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        close = QPushButton("⌃")
+        close.setObjectName("weldInlineIcon")
+        close.setFixedSize(18, 16)
+        close.setFlat(True)
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        close.setToolTip("收起")
+        close.clicked.connect(self.collapse_inline)
+        top.addStretch(1)
+        top.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+
+        table = _SlotTable(widget)
+        table.set_group(
+            row,
+            row.slots,
+            self._active_slots.get(token),
+            [(slot, why) for slot, _score, why in row.suggestions],
+            self._pending.get(token, []),
+        )
+        table.slotHovered.connect(self.slotHovered)
+        table.hoverLeft.connect(self.hoverLeft)
+        table.locateRequested.connect(self.locateRequested)
+        red = _RedSummary(widget)
+        red.update_from(table)
+
+        confirm = QPushButton("取消已焊并恢复库存")
+        confirm.setObjectName("weldInlineConfirm")
+        confirm.setFixedSize(176, 30)
+        confirm.setCursor(Qt.CursorShape.PointingHandCursor)
+        confirm.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        confirm.clicked.connect(partial(self._restore, token))
+
+        bottom = QHBoxLayout()
+        bottom.setContentsMargins(0, 0, 0, 0)
+        bottom.addStretch(1)
+        bottom.addWidget(confirm, 0, Qt.AlignmentFlag.AlignRight)
+
+        layout.addLayout(top)
+        layout.addWidget(table)
+        layout.addWidget(red)
+        layout.addLayout(bottom)
+        self.table.setSpan(trow, 0, 1, 5)
+        self.table.setCellWidget(trow, 0, widget)
+        target = max(80, widget.sizeHint().height())
+        self.table.setRowHeight(trow, target)
+        self._inline = widget
+        self._inline_table = table
+        self._inline_confirm = confirm
+        self._inline_red = red
+        self._inline_token = token
+
+    def _maybe_hide_hover(self) -> None:
+        # 由面板统一收浮层；这里留一个无参槽，方便以后替换。
+        pass
+
+    def _apply_visuals(self) -> None:
+        for token, trow in self._row_index.items():
+            for col in range(5):
+                item = self.table.item(trow, col)
+                if item is None:
+                    continue
+                item.setData(MATCH_ROLE, token in self._match_tokens)
+                item.setData(
+                    FLASH_ROLE,
+                    self._flash_alpha if token == self._flash_token else 0.0,
+                )
+        self.table.viewport().update()
+
+    def _select(self, token: str, scroll: bool = True) -> int:
+        trow = self._row_index.get(token, -1)
+        if trow < 0:
+            return -1
+        self._selected_token = token
+        self.table.setCurrentCell(trow, REF_COL)
+        self.table.selectRow(trow)
+        if scroll:
+            item = self.table.item(trow, REF_COL)
+            if item is not None:
+                self.table.scrollToItem(item)
+        self._apply_visuals()
+        return trow
+
+    def _cell_clicked(self, row_index: int, _column: int) -> None:
+        item = self.table.item(row_index, REF_COL)
+        if item is None:
+            return
         token = str(item.data(Qt.ItemDataRole.UserRole) or "")
-        if token:
-            self.rowFocus.emit(token)
+        if not token:
+            return
+        if not self.table.selectionModel().isRowSelected(row_index, QModelIndex()):
+            self.table.selectRow(row_index)
+        self.table.setFocus()
+        self._selected_token = token
+        same_row = token == self._click_token
+        self._click_token = token
+        self.rowFocus.emit(token)
+        if same_row:
+            if self._expanded_token == token:
+                self.collapse_inline()
+            else:
+                self.expand_token(token)
+        elif self._expanded_token and self._expanded_token != token:
+            self.collapse_inline()
+        self._apply_visuals()
+
+    def expand_token(self, token: str) -> None:
+        if token not in self._row_index:
+            return
+        if not self.header.isChecked():
+            self.set_expanded(True)
+        if self._expanded_token == token:
+            return
+        self._expanded_token = token
+        self._click_token = token
+        self._rebuild_table()
+        self._select(token)
+
+    def collapse_inline(self) -> None:
+        if not self._expanded_token:
+            return
+        token = self._expanded_token
+        self._expanded_token = ""
+        self._inline = None
+        self._inline_table = None
+        self._inline_confirm = None
+        self._inline_red = None
+        self._inline_token = ""
+        self._rebuild_table()
+        if token in self._row_index:
+            self._select(token)
+
+    def _restore(self, token: str) -> None:
+        if token not in self._welded:
+            return
+        self._expanded_token = ""
+        self._inline = None
+        self._inline_table = None
+        self._inline_confirm = None
+        self.restoreRequested.emit(token)
+
+    def focus_ref(self, ref: str) -> str:
+        for row, token in self._rows:
+            if ref in row.refs:
+                if self.focus_token(token):
+                    return token
+                return ""
+        return ""
+
+    def focus_token(self, token: str) -> bool:
+        if token not in self._row_index:
+            return False
+        if not self.header.isChecked():
+            self.set_expanded(True)
+        if self._expanded_token and self._expanded_token != token:
+            self.collapse_inline()
+        self._select(token)
+        self._start_flash(token)
+        return True
+
+    def enter_from_main(self) -> bool:
+        if not self._rows:
+            return False
+        self.set_expanded(True)
+        token = self._rows[0][1]
+        self.table.setFocus()
+        self._select(token)
+        self.rowFocus.emit(token)
+        return True
+
+    def _start_flash(self, token: str) -> None:
+        self._flash_token = token
+        self._flash_alpha = 1.0
+        if self._flash_anim is not None:
+            self._flash_anim.stop()
+            self._flash_anim.deleteLater()
+            self._flash_anim = None
+        anim = QVariantAnimation(self)
+        anim.setStartValue(1.0)
+        anim.setEndValue(0.0)
+        anim.setDuration(900)
+        anim.valueChanged.connect(self._set_flash_alpha)
+        anim.finished.connect(self._end_flash)
+        self._flash_anim = anim
+        anim.start()
+        self._apply_visuals()
+
+    def _set_flash_alpha(self, value) -> None:
+        self._flash_alpha = max(0.0, min(1.0, float(value)))
+        self._apply_visuals()
+
+    def _end_flash(self) -> None:
+        self._flash_token = ""
+        self._flash_alpha = 0.0
+        self._flash_anim = None
+        self._apply_visuals()
+
+    def clear_board_highlight(self) -> None:
+        if self._flash_anim is not None:
+            self._flash_anim.stop()
+            self._flash_anim.deleteLater()
+            self._flash_anim = None
+        self._flash_token = ""
+        self._flash_alpha = 0.0
+        self._apply_visuals()
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.table and event.type() == QEvent.Type.KeyPress:
+            if self._handle_key(event):
+                return True
+        return super().eventFilter(obj, event)
+
+    def _current_token(self) -> str:
+        row = self.table.currentRow()
+        if row < 0:
+            return ""
+        item = self.table.item(row, REF_COL)
+        if item is not None:
+            token = str(item.data(Qt.ItemDataRole.UserRole) or "")
+            if token:
+                return token
+        for token, trow in self._row_index.items():
+            if trow == row - 1:
+                return token
+        return ""
+
+    def _handle_key(self, event) -> bool:
+        key = event.key()
+        token = self._current_token() or (
+            self._selected_token or (self._rows[0][1] if self._rows else "")
+        )
+        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            tokens = [tok for _row, tok in self._rows]
+            if not tokens:
+                return True
+            index = tokens.index(token) if token in tokens else 0
+            target = index + (-1 if key == Qt.Key.Key_Up else 1)
+            if target < 0:
+                self.leaveToMain.emit()
+                return True
+            if target >= len(tokens):
+                return True
+            self._select(tokens[target])
+            self.rowFocus.emit(tokens[target])
+            return True
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            if token:
+                if self._expanded_token == token:
+                    self.collapse_inline()
+                else:
+                    self.expand_token(token)
+            return True
+        if key == Qt.Key.Key_Escape:
+            self.set_expanded(False)
+            return True
+        return False
 
 
 class _SlotMapTip(QFrame):
@@ -1754,6 +2706,8 @@ class WeldPanel(QWidget):
         self._items: list[tuple[WeldRow, str]] = []
         self._solder_state: dict = {}
         self._welded: set[str] = set()
+        self._welded_at: dict[str, float] = {}
+        self._welded_auto = False
         self._active_slots: dict[str, tuple[int, int, int]] = {}
         self._pending_by_token: dict[str, list[dict]] = {}
         self._explicit_slots: set[str] = set()
@@ -1764,12 +2718,18 @@ class WeldPanel(QWidget):
         self._flash_token = 0
         self._flash_alpha = 0.0
         self._flash_anim: QVariantAnimation | None = None
+        self._fade_token = ""
+        self._fade_alpha = 0.0
+        self._fade_anim: QVariantAnimation | None = None
         self._scroll_anim: QPropertyAnimation | None = None
         self._builds = 0
         self._mode = "recommend"
         self._expanded_token = ""
         self._expanded_shown = -1
         self._inline: QWidget | None = None
+        self._inline_table: _SlotTable | None = None
+        self._inline_confirm: QPushButton | None = None
+        self._inline_red: _RedSummary | None = None
         self._inline_anim: QVariantAnimation | None = None
         self._click_token = ""
         self._skipped: set[str] = set()
@@ -1918,6 +2878,15 @@ class WeldPanel(QWidget):
 
         self.welded = _WeldedSection(self)
         self.welded.rowFocus.connect(self.rowFocus)
+        self.welded.header.toggled.connect(self._on_welded_header_toggled)
+        self.welded.restoreRequested.connect(
+            lambda token: self.inlineConfirm.emit(token, "restore", None)
+        )
+        self.welded.slotHovered.connect(self._show_slotmap)
+        self.welded.hoverLeft.connect(self._maybe_hide_slotmap)
+        self.welded.locateRequested.connect(self.locateRequested)
+        self.welded.leaveToMain.connect(self._focus_main_last)
+        self.welded.columnResized.connect(self._on_welded_section_resized)
 
         footer = QLabel(
             "推荐：Enter 完成当前组，Space 勾选；搜索：单击选中、再点展开，"
@@ -2043,10 +3012,18 @@ class WeldPanel(QWidget):
             "#weldSlotTable QScrollBar::add-line,#weldSlotTable QScrollBar::sub-line{"
             "height:0;}"
             "#weldCandidateCell{background:#fafbfc;}"
+            "#weldAltCell{background:#f3fbf6;}"
             "#weldSlotText{color:#55607a;background:transparent;}"
             "#weldCandidateTag{color:#7a8497;background:#eef1f6;border-radius:3px;"
             "padding:0 4px;}"
+            "#weldAltTag{color:#197a45;background:#e7f7ee;border-radius:3px;"
+            "padding:0 4px;}"
             "#weldCandidateWhy{color:#9aa3b2;background:transparent;}"
+            "#weldAltWhy{color:#2e7d55;background:transparent;}"
+            "#weldRedWhy{color:#9aa3b2;background:transparent;}"
+            "#weldRedSummary{color:#c0392b;font-weight:600;background:transparent;}"
+            "#weldRedDetail{color:#8b95a7;background:#fff6f6;border-radius:4px;"
+            "padding:3px 6px;}"
             "#weldInline{background:#ffffff;border-left:2px solid #2f6fed;}"
             "#weldInlineIcon{background:transparent;border:0;color:#8b95a7;"
             "font-size:12px;padding:0;}"
@@ -2124,6 +3101,10 @@ class WeldPanel(QWidget):
                 self.table.setColumnWidth(col, max(MAIN_COL_MIN[col], int(width)))
         finally:
             self._loading_cols = False
+        if hasattr(self, "welded"):
+            self.welded.set_main_widths(
+                [self.table.columnWidth(col) for col in range(5)]
+            )
         self._status_icon_only = self.width() < 600
 
     def _on_main_section_resized(self, index: int, _old: int, new: int) -> None:
@@ -2139,6 +3120,23 @@ class WeldPanel(QWidget):
         self._save_cols(
             "cols/main", [self.table.columnWidth(col) for col in range(5)]
         )
+        if hasattr(self, "welded"):
+            self.welded.set_main_widths(
+                [self.table.columnWidth(col) for col in range(5)]
+            )
+
+    def _on_welded_section_resized(self, index: int, new: int) -> None:
+        if self._loading_cols or not (0 <= index < 5):
+            return
+        width = max(MAIN_COL_MIN[index], int(new))
+        self._loading_cols = True
+        try:
+            self.table.setColumnWidth(index, width)
+        finally:
+            self._loading_cols = False
+        widths = [self.table.columnWidth(col) for col in range(5)]
+        self._save_cols("cols/main", widths)
+        self.welded.set_main_widths(widths)
 
     def _autosize_main_column(self, index: int) -> None:
         if not (0 <= index < 5):
@@ -2152,6 +3150,9 @@ class WeldPanel(QWidget):
                 self._loading_cols = False
         self._save_cols(
             "cols/main", [self.table.columnWidth(col) for col in range(5)]
+        )
+        self.welded.set_main_widths(
+            [self.table.columnWidth(col) for col in range(5)]
         )
 
     def _scale_changed(self, _index: int) -> None:
@@ -2172,12 +3173,25 @@ class WeldPanel(QWidget):
         if hasattr(page, "_apply_panel_sizes"):
             page._apply_panel_sizes()
 
+    def _on_welded_header_toggled(self, _on: bool) -> None:
+        # 用户自己点了分组头：之后刷新不再替它自动收起
+        self._welded_auto = False
+
+    def _set_welded_auto(self, on: bool) -> None:
+        """自动展开（搜索只命中已焊/筛选已焊）；条件消失时自动收起。"""
+        if on:
+            self._welded_auto = True
+            self.welded.set_expanded(True)
+        elif self._welded_auto:
+            self._welded_auto = False
+            self.welded.set_expanded(False)
+
     def _filters_changed(self) -> None:
         self._collapse_inline(animate=False)
         self._click_token = ""
         self._rebuild()
         if self.chip_welded.isChecked():
-            self.welded.set_expanded(True)
+            self._set_welded_auto(True)
 
     def set_mode(self, mode: str) -> None:
         if mode not in ("recommend", "search"):
@@ -2193,6 +3207,7 @@ class WeldPanel(QWidget):
         if mode == "search":
             self._rebuild()
         else:
+            self._set_welded_auto(False)
             self._update_recommend()
             self._sync_stack()
         if mode == "recommend":
@@ -2375,6 +3390,14 @@ class WeldPanel(QWidget):
         row = next((item for item, _tok in self._items if _tok == token), None)
         if row is None:
             return
+        card_table = self.recommend.table
+        if card_table.selected_kind() == "alt":
+            alt = card_table.selected_slot()
+            if alt is not None:
+                self.inlineConfirm.emit(
+                    token, "alt", (alt.box_id, alt.row, alt.col)
+                )
+                return
         slot = None
         active = self._active_slots.get(token)
         if active:
@@ -2410,10 +3433,16 @@ class WeldPanel(QWidget):
         explicit_slots: set[str] | None = None,
         board_title: str = "",
         pending_by_token: dict[str, list[dict]] | None = None,
+        welded_at: dict[str, float] | None = None,
     ) -> None:
         self._items = list(items)
         self._solder_state = solder_state
         self._welded = set(welded)
+        self._welded_at = {
+            token: float(value)
+            for token, value in (welded_at or {}).items()
+            if token in welded
+        }
         self._active_slots = dict(active_slots or {})
         self._explicit_slots = set(explicit_slots or set())
         self._pending_by_token = {
@@ -2440,7 +3469,18 @@ class WeldPanel(QWidget):
             self._refresh_inline()
         self._update_stats()
         self._update_recommend()
-        self.welded.set_rows(self._items, self._welded, self._active_slots)
+        matches = self.welded.set_rows(
+            self._items,
+            self._welded,
+            self._active_slots,
+            self._pending_by_token,
+            self._welded_at,
+            self.search.text(),
+        )
+        self._set_welded_auto(
+            self.chip_welded.isChecked()
+            or bool(self.search.text().strip() and not rows and matches)
+        )
         self._sync_stack()
 
     def _row_signature(self, row: WeldRow, token: str) -> tuple:
@@ -2495,15 +3535,17 @@ class WeldPanel(QWidget):
     def _visible(self) -> list[tuple[WeldRow, str]]:
         keyword = self.search.text().strip()
         chip = self.chip_group.checkedId()
-        ordered = sorted(
-            self._items,
-            key=cmp_to_key(lambda left, right: compare_recommended(left[0], right[0])),
-        )
+        by_id = {id(row): token for row, token in self._items}
+        ordered = [
+            (row, by_id[id(row)])
+            for row in recommend_sorted([row for row, _token in self._items])
+        ]
         out = []
-        done = []
         for row, token in ordered:
-            welded = token in self._welded
-            if chip == 2 and not welded:
+            # 已焊的组只出现在底部折叠分组，主清单一行都不留。
+            if token in self._welded:
+                continue
+            if chip == 2:
                 continue
             if chip == 1 and row.slots:
                 continue
@@ -2511,8 +3553,8 @@ class WeldPanel(QWidget):
                 continue
             if keyword and not search_hit(row, keyword):
                 continue
-            (done if welded else out).append((row, token))
-        return out + done
+            out.append((row, token))
+        return out
 
     def _sync_stack(self) -> None:
         if not self._items:
@@ -2557,6 +3599,9 @@ class WeldPanel(QWidget):
         self.table.setRowCount(0)
         self._row_sigs = {}
         self._inline = None
+        self._inline_table = None
+        self._inline_confirm = None
+        self._inline_red = None
         rows = self._visible()
         self._shown = rows
         self._expanded_shown = -1
@@ -2582,7 +3627,18 @@ class WeldPanel(QWidget):
         bar.setValue(scroll)
         self._update_stats()
         self._update_recommend()
-        self.welded.set_rows(self._items, self._welded, self._active_slots)
+        matches = self.welded.set_rows(
+            self._items,
+            self._welded,
+            self._active_slots,
+            self._pending_by_token,
+            self._welded_at,
+            self.search.text(),
+        )
+        self._set_welded_auto(
+            self.chip_welded.isChecked()
+            or bool(self.search.text().strip() and not rows and matches)
+        )
         self._sync_stack()
         self._builds += 1
 
@@ -2669,6 +3725,8 @@ class WeldPanel(QWidget):
         table.pendingClicked.connect(
             lambda _part: self._update_inline_confirm(action_token=token)
         )
+        red = _RedSummary(widget)
+        red.update_from(table)
 
         confirm_row = QHBoxLayout()
         confirm_row.setContentsMargins(0, 0, 0, 0)
@@ -2685,6 +3743,7 @@ class WeldPanel(QWidget):
 
         layout.addLayout(top)
         layout.addWidget(table)
+        layout.addWidget(red)
         layout.addLayout(confirm_row)
         self.table.setSpan(trow, 0, 1, 5)
         self.table.setCellWidget(trow, 0, widget)
@@ -2693,6 +3752,7 @@ class WeldPanel(QWidget):
         self._inline = widget
         self._inline_table = table
         self._inline_confirm = confirm
+        self._inline_red = red
         self._inline_target = target
         self._update_inline_confirm(action_token=token)
         self._stop_inline_anim()
@@ -2722,6 +3782,8 @@ class WeldPanel(QWidget):
             [(slot, why) for slot, _score, why in row.suggestions],
             self._pending_by_token.get(token, []),
         )
+        if self._inline_red is not None:
+            self._inline_red.update_from(self._inline_table)
         self._update_inline_confirm(action_token=token)
         target = max(80, self._inline.sizeHint().height())
         self._inline_target = target
@@ -2743,25 +3805,26 @@ class WeldPanel(QWidget):
             button.setToolTip("" if restorable else "没有可恢复的扣减记录")
             return
         button.setText("确认焊接")
-        enabled = kind in ("slot", "pending")
+        enabled = kind in ("slot", "alt", "pending")
         button.setEnabled(enabled)
         if enabled:
             button.setToolTip("")
         elif kind == "candidate":
             button.setToolTip("候选库位不能直接扣，请先确认")
         else:
-            button.setToolTip("先选一个匹配库位或待入库行")
+            button.setToolTip("先选一个匹配库位、替代料或待入库行")
 
     def _confirm_inline(self, token: str, table: _SlotTable) -> None:
         if token in self._welded:
             self.inlineConfirm.emit(token, "restore", None)
             return
         kind = table.selected_kind()
-        if kind == "slot":
+        if kind in ("slot", "alt"):
             slot = table.selected_slot()
             if slot is not None:
                 self.inlineConfirm.emit(
-                    token, "slot", (slot.box_id, slot.row, slot.col)
+                    token, "alt" if kind == "alt" else "slot",
+                    (slot.box_id, slot.row, slot.col),
                 )
         elif kind == "pending":
             part = table.selected_pending()
@@ -2802,6 +3865,9 @@ class WeldPanel(QWidget):
                 self._expanded_shown = -1
                 self._expanded_token = ""
                 self._inline = None
+                self._inline_table = None
+                self._inline_confirm = None
+                self._inline_red = None
                 self._table_remove_row(trow)
 
             anim.valueChanged.connect(
@@ -2818,6 +3884,9 @@ class WeldPanel(QWidget):
         self._expanded_shown = -1
         self._expanded_token = ""
         self._inline = None
+        self._inline_table = None
+        self._inline_confirm = None
+        self._inline_red = None
         self._table_remove_row(trow)
 
     def _table_remove_row(self, trow: int) -> None:
@@ -2944,18 +4013,18 @@ class WeldPanel(QWidget):
         token = str(token)
         if not self.table.selectionModel().isRowSelected(row_index, QModelIndex()):
             self.table.selectRow(row_index)
-        # 只用「同一行（token）+ 当前是否已展开」判断，不看时间戳/双击：
-        # 第一次点只选中并回写 3D；同一行再点才展开；已展开时再点收起。
-        if self._mode == "search" and token == self._click_token:
-            if self._expanded_token == token:
-                self._collapse_inline(animate=True)
-            else:
-                self._open_inline(shown)
-            return
+        # 只在「同一行（token）+ 搜索模式」时切换展开/收起，不看时间戳/双击。
+        # 3D 聚焦每次点击都要发：第二次点击既要重新聚焦，也要展开。
+        same_row = self._mode == "search" and token == self._click_token
         self._click_token = token
         if self._expanded_token and self._expanded_token != token:
             self._collapse_inline(animate=False)
         self.rowFocus.emit(token)
+        if same_row:
+            if self._expanded_token == token:
+                self._collapse_inline(animate=True)
+            else:
+                self._open_inline(shown)
 
     # ---------------- 联动 ----------------
     def _selected_token(self) -> str:
@@ -2971,7 +4040,10 @@ class WeldPanel(QWidget):
             return
         for row, token in self._items:
             if row.key == key:
-                self._select_token(token)
+                if token in self._welded:
+                    self.welded.focus_token(token)
+                else:
+                    self._select_token(token)
                 return
 
     def _select_token(self, token: str, scroll: bool = True) -> None:
@@ -3019,6 +4091,9 @@ class WeldPanel(QWidget):
         if not ref:
             self.clear_board_highlight()
             return "blank"
+        welded_token = self.welded.focus_ref(ref)
+        if welded_token:
+            return "found"
         index = self._row_with_ref(ref)
         cleared = False
         if index is None:
@@ -3101,6 +4176,34 @@ class WeldPanel(QWidget):
         anim.start()
         self._repaint_rows()
 
+    def fade_row(self, token: str) -> None:
+        """确认焊接后先让这行淡出 120ms，再从主清单移除。"""
+        if not token:
+            return
+        self._fade_token = token
+        self._fade_alpha = 0.0
+        if self._fade_anim is not None:
+            self._fade_anim.stop()
+            self._fade_anim.deleteLater()
+            self._fade_anim = None
+        anim = QVariantAnimation(self)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setDuration(120)
+        anim.valueChanged.connect(self._set_fade_alpha)
+        anim.finished.connect(self._end_fade)
+        self._fade_anim = anim
+        anim.start()
+        self._repaint_rows()
+
+    def _set_fade_alpha(self, value) -> None:
+        self._fade_alpha = max(0.0, min(1.0, float(value)))
+        self._repaint_rows()
+
+    def _end_fade(self) -> None:
+        self._fade_anim = None
+        self._repaint_rows()
+
     def _set_flash_alpha(self, value: float) -> None:
         self._flash_alpha = max(0.0, min(1.0, value))
         self._repaint_rows()
@@ -3122,6 +4225,7 @@ class WeldPanel(QWidget):
             self._flash_anim = None
         self._flash_row = -1
         self._flash_alpha = 0.0
+        self.welded.clear_board_highlight()
         self._repaint_rows()
 
     def _update_stats(self) -> None:
@@ -3160,6 +4264,17 @@ class WeldPanel(QWidget):
             return True
         if self._mode == "search":
             if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                if key == Qt.Key.Key_Down:
+                    current = self.table.currentRow()
+                    shown = (
+                        self._shown_index(current) if current >= 0 else None
+                    )
+                    at_last = not self._shown or shown is None or (
+                        shown >= len(self._shown) - 1
+                    )
+                    if at_last and self.welded.has_rows():
+                        self.welded.enter_from_main()
+                        return True
                 self._move_selection(-1 if key == Qt.Key.Key_Up else 1)
                 return True
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -3174,6 +4289,25 @@ class WeldPanel(QWidget):
                     self._complete_group(self._recommend_token)
                 return True
         return False
+
+    def _focus_main_last(self) -> None:
+        if not self._shown:
+            return
+        if self._expanded_shown >= 0:
+            self._collapse_inline(animate=False)
+        self.table.setFocus()
+        index = len(self._shown) - 1
+        target = self._table_row(index)
+        item = self.table.item(target, REF_COL)
+        if item is None:
+            return
+        self.table.setCurrentCell(target, REF_COL)
+        self.table.selectRow(target)
+        self.table.scrollToItem(item)
+        self._click_token = ""
+        token = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        if token:
+            self.rowFocus.emit(token)
 
     def _move_selection(self, step: int) -> None:
         current = self.table.currentRow()
@@ -3368,6 +4502,12 @@ class WeldPage(QWidget):
             tuple[str, int, int, int], tuple[float | None, float]
         ] = {}
         self._welded: set[str] = set()
+        # 已焊位号整组注入：只在集合变化时发一次 JS，82 组全焊也不会逐位号调用。
+        self._welded_refs_sent: tuple[str, ...] = ()
+        self._welded_inject_last: tuple[str, ...] = ()
+        self._welded_inject_count = 0
+        # 焊完时间：分组按它倒序；只在本页/状态文件里有记录时用，旧记录按 BOM 顺序。
+        self._welded_at: dict[str, float] = {}
         # 待入库确认过的行：token → 料号；取消已焊时按这个记录加回数量
         self._pending_welds: dict[str, str] = {}
         # 用户点候选确认过的库位：行 token → 库位；不落库，只在本页有效
@@ -3385,6 +4525,9 @@ class WeldPage(QWidget):
         self._pending_board_ref: str | None = None
         self._last_board_ref = ""
         self._last_board_ref_at = 0.0
+        self._last_focus_js = ""
+        self._last_focus_result = None
+        self._weld_confirm_pending = False
         self._board_ref_timer = QTimer(self)
         self._board_ref_timer.setSingleShot(True)
         self._board_ref_timer.setInterval(30)
@@ -3770,6 +4913,7 @@ class WeldPage(QWidget):
         self._rows = []
         self._solder_state.clear()
         self._welded.clear()
+        self._welded_at.clear()
         self._pending_welds.clear()
         self._manual.clear()
         self._active.clear()
@@ -3788,8 +4932,11 @@ class WeldPage(QWidget):
         self._active.clear()
         self._active_explicit.clear()
         self._active_reported.clear()
+        self._welded_refs_sent = ()
+        self._welded_inject_last = ()
         self.view_btn.setEnabled(False)
         self.panel.set_data([], {}, set())
+        self._sync_welded_refs(force=True)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -4079,9 +5226,43 @@ class WeldPage(QWidget):
                 row.suggestions = []
                 continue
             row.suggestions = self._index.suggest(row)
+            extras = self._green_alternatives(row)
+            if extras:
+                row.suggestions.extend(extras)
             if row.suggestions:
                 row.match_note = f"候选 {len(row.suggestions)} 个（仅供参考，点一下确认）"
         self._resolve_active()
+
+    def _green_alternatives(
+        self, row: WeldRow
+    ) -> list[tuple[StockSlot, float, str]]:
+        """没匹配上的行：在库存里找参数满足或优于需求的绿色替代料。
+
+        只做一次粗扫，最多补 12 条；判定全部交给 electrical_check。
+        """
+        if row.slots or not self._rows:
+            return []
+        need = _need_fields(row)
+        existing = {
+            (slot.box_id, slot.row, slot.col)
+            for slot, _score, _why in row.suggestions
+        }
+        found: list[tuple[StockSlot, float, str]] = []
+        for entry in self._index.entries:
+            for slot in entry.slots:
+                key = (slot.box_id, slot.row, slot.col)
+                if key in existing:
+                    continue
+                if slot.qty is not None and slot.qty <= 0:
+                    continue
+                result = check_candidate(need, _slot_fields(slot))
+                if result.level != GREEN:
+                    continue
+                existing.add(key)
+                found.append((slot, 0.55, "；".join(result.reasons)))
+                if len(found) >= 12:
+                    return found
+        return found
 
     def _resolve_active(self) -> None:
         """校验每行的活动库位：没有就默认第一个；原来那个没了就回退并提示一次。"""
@@ -4150,7 +5331,35 @@ class WeldPage(QWidget):
             self._active_explicit,
             board_title=self._board_label(),
             pending_by_token=pending,
+            welded_at=self._welded_at,
         )
+        self._sync_welded_refs()
+
+    def _welded_refs(self) -> tuple[str, ...]:
+        """当前所有已焊组展开后的位号集合（去重排序，一次注入整组）。"""
+        refs: set[str] = set()
+        for row in self._rows:
+            if self._row_token(row) not in self._welded:
+                continue
+            for ref in row.refs:
+                text = (ref or "").strip()
+                if text:
+                    refs.add(text)
+        return tuple(sorted(refs))
+
+    def _sync_welded_refs(self, force: bool = False) -> None:
+        """只在已焊位号集合变化时注入；换板 / 重载清空成空数组。"""
+        refs = self._welded_refs()
+        if not force and refs == self._welded_refs_sent:
+            return
+        if self._web is None:
+            return
+        if not hasattr(self._web, "page") and not hasattr(self._web, "evaluate_js"):
+            return
+        self._run_js(welded_refs_js(refs))
+        self._welded_refs_sent = refs
+        self._welded_inject_last = refs
+        self._welded_inject_count += 1
 
     def _pending_matches(self, row: WeldRow) -> list[dict]:
         """待入库里和这一行值/型号、封装、耐压、精度都对得上的料。"""
@@ -4243,6 +5452,22 @@ class WeldPage(QWidget):
     def _confirm_inline_action(
         self, token: str, action: str, payload: object
     ) -> None:
+        if action in ("slot", "alt", "pending"):
+            if self._weld_confirm_pending:
+                return
+            self._weld_confirm_pending = True
+            self.panel.fade_row(token)
+            QTimer.singleShot(
+                120,
+                partial(self._confirm_inline_apply, token, action, payload),
+            )
+            return
+        self._confirm_inline_apply(token, action, payload)
+
+    def _confirm_inline_apply(
+        self, token: str, action: str, payload: object
+    ) -> None:
+        self._weld_confirm_pending = False
         row_obj = next(
             (item for item in self._rows if self._row_token(item) == token),
             None,
@@ -4261,11 +5486,13 @@ class WeldPage(QWidget):
                 )
                 restored += need
             self._welded.discard(token)
+            self._welded_at.pop(token, None)
             self.stockChanged.emit()
             self._save_board()
             self._refresh_panel()
             self._apply_row_native(row_obj, False)
             self.panel.collapse_inline(animate=True)
+            self.panel.welded.collapse_inline()
             self._set_status(
                 f"已取消焊接并恢复库存 {fmt_qty(restored)}"
                 if restored
@@ -4273,12 +5500,30 @@ class WeldPage(QWidget):
             )
             return
 
-        if action == "slot" and isinstance(payload, tuple) and len(payload) == 3:
-            box_id, r, c = payload
-            self.set_slot_pick(token, int(box_id), int(r), int(c), True, need)
+        if action in ("slot", "alt") and isinstance(payload, tuple) and len(payload) == 3:
+            box_id, r, c = (int(payload[0]), int(payload[1]), int(payload[2]))
+            if action == "alt":
+                slot = next(
+                    (
+                        item
+                        for item, _score, _why in row_obj.suggestions
+                        if (item.box_id, item.row, item.col) == (box_id, r, c)
+                    ),
+                    None,
+                )
+                if slot is None:
+                    return
+                self._manual[token] = slot
+                row_obj.slots = [slot]
+                row_obj.suggestions = []
+                self._active[token] = (box_id, r, c)
+                self._active_explicit.add(token)
+            self.set_slot_pick(token, box_id, r, c, True, need)
             if token not in self._welded:
                 return
+            self._welded_at.setdefault(token, time.monotonic())
             self.panel.collapse_inline(animate=True)
+            self.panel.welded.collapse_inline()
             if self.panel.mode() == "recommend":
                 self.panel._update_recommend(force_next=True, last_token=token)
             return
@@ -4287,11 +5532,13 @@ class WeldPage(QWidget):
             self.store.adjust_pending(payload, -need, action="焊接扣减待入库")
             self._pending_welds[token] = payload
             self._welded.add(token)
+            self._welded_at.setdefault(token, time.monotonic())
             self.stockChanged.emit()
             self._save_board()
             self._refresh_panel()
             self._apply_row_native(row_obj, True)
             self.panel.collapse_inline(animate=True)
+            self.panel.welded.collapse_inline()
             if self.panel.mode() == "recommend":
                 self.panel._update_recommend(force_next=True, last_token=token)
             self._set_status(f"已从待入库 {payload} 扣 {fmt_qty(need)}")
@@ -4350,6 +5597,15 @@ class WeldPage(QWidget):
             if token in by_token:
                 self._welded.add(token)
                 welded += 1
+        raw_welded_at = record.get("welded_at")
+        if isinstance(raw_welded_at, dict):
+            for token, value in raw_welded_at.items():
+                if token not in self._welded:
+                    continue
+                try:
+                    self._welded_at[token] = float(value)
+                except (TypeError, ValueError):
+                    continue
         raw_active = record.get("active_slot")
         if isinstance(raw_active, dict):
             for token, pos in raw_active.items():
@@ -4375,6 +5631,9 @@ class WeldPage(QWidget):
         matched = {self._row_token(row) for row in self._rows if row.slots}
         pending = set(self._pending_welds) & self._welded
         self._welded = (self._welded - matched) | picked | pending
+        for token in list(self._welded_at):
+            if token not in self._welded:
+                self._welded_at.pop(token, None)
 
     def _save_board(self) -> None:
         if not self._board_key:
@@ -4400,6 +5659,11 @@ class WeldPage(QWidget):
                 in self._solder_state.items()
             ],
             "welded": sorted(self._welded),
+            "welded_at": {
+                token: float(self._welded_at[token])
+                for token in self._welded
+                if token in self._welded_at
+            },
             "pending_welds": dict(self._pending_welds),
             "active_slot": {
                 token: [box_id, row, col]
@@ -4418,8 +5682,10 @@ class WeldPage(QWidget):
         self._load_note = ""
         if checked:
             self._welded.add(token)
+            self._welded_at.setdefault(token, time.monotonic())
         else:
             self._welded.discard(token)
+            self._welded_at.pop(token, None)
         self._save_board()
         self._refresh_panel()
         self._apply_row_native(row, checked)
@@ -4542,6 +5808,7 @@ class WeldPage(QWidget):
         welded_keys = [key for key in self._welded_keys() if key]
         self._solder_state.clear()
         self._welded.clear()
+        self._welded_at.clear()
         self._pending_welds.clear()
         self._active.clear()
         self._active_explicit.clear()
@@ -4617,12 +5884,15 @@ class WeldPage(QWidget):
         row = next((item for item in self._rows if self._row_token(item) == token), None)
         if row is None or not row.key or self._web is None:
             return
-        js = (
-            CLEAR_PANEL_FOCUS_JS
-            + ";"
-            + PANEL_FOCUS_JS.replace("__KEY__", json.dumps(row.key))
-        )
-        self._run_js(js)
+        js = FOCUS_ROW_JS.replace("__KEY__", json.dumps(row.key))
+        self._last_focus_js = js
+        self._last_focus_result = None
+        self._run_js(js, lambda result: self._focus_row_result(result))
+
+    def _focus_row_result(self, result) -> None:
+        self._last_focus_result = result
+        if result is False:
+            self._set_status("3D 页面里没有找到这一行，未高亮")
 
     def focus_panel_row(self, key: str) -> None:
         """立创页面里点了某一行：面板高亮同一行。"""
@@ -4682,6 +5952,8 @@ class WeldPage(QWidget):
             )
             self.stockChanged.emit()
             self._save_board()
+            if token in self._welded:
+                self._welded_at.setdefault(token, time.monotonic())
             self._refresh_panel()
             self._apply_row_native(row_obj, True)
             return
@@ -4691,6 +5963,8 @@ class WeldPage(QWidget):
             self._refresh_panel()
             return
         self._sync_welded()
+        if token not in self._welded:
+            self._welded_at.pop(token, None)
         self.status.setText(
             f"已恢复 {self._slot_text(row_obj, box_id, row, col)} 库存 "
             f"{fmt_qty(amount)}"
