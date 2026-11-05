@@ -81,7 +81,7 @@ void main() {
   });
 
   group('推荐顺序', () {
-    test('尺寸小的先、同秩用量多的先、用量相同位号自然序', () {
+    test('量大的阻容先、同封装用量多的先、用量相同位号自然序', () {
       final rows = [
         _row('C10,C11,C12', 'C0603', value: '100nF'),
         _row('R1,R2', 'R0603', value: '10K'),
@@ -92,16 +92,47 @@ void main() {
       ];
       final sorted = sortWeldRecommended(rows);
       expect(sorted.map((row) => row.refs.first).toList(), [
-        'C1', // 0402
-        'C10', // 0603，3 个
-        'R1', // 0603，2 个
-        'R2', // 0603，1 个，R2 在 R10 前
-        'R10',
-        'U1', // 大 IC 最后
+        'C10', // 0603 整组 7 颗，最多
+        'R1', // 组内 10K 共 2 颗
+        'R10', // 组内 1K 与 2K2 各 1 颗，按值从小到大
+        'R2',
+        'C1', // 0402 整组只有 1 颗
+        'U1', // 非阻容最后
       ]);
     });
 
-    test('未匹配的行照常待在它的尺寸秩里，不会被丢到最后', () {
+    test('0603 与 0603S 算同一个封装组，排在一起', () {
+      final sorted = sortWeldRecommended([
+        _row('C1', '0603S', value: '100nF'),
+        _row('R1', '0603', value: '10K'),
+        _row('U1', 'LQFP-48'),
+        _row('R2', '0805', value: '1K'),
+      ]);
+      expect(sorted.map((row) => row.refs.first).toList(), [
+        'C1', // 0603/0603S 同组，整组 2 颗
+        'R1',
+        'R2', // 0805 整组 1 颗
+        'U1',
+      ]);
+      expect(weldPackageFamily(sorted[0]), weldPackageFamily(sorted[1]));
+    });
+
+    test('同封装同值放一起（100nF / 0.1uF 算同一个值）', () {
+      final sorted = sortWeldRecommended([
+        _row('C19,C21', 'C0603', value: '100nF'),
+        _row('C1,C2,C3', 'C0603', value: '10uF'),
+        _row('C37,C40,C41,C42', 'C0603_NEW', value: '100nF'),
+        _row('C5', 'C0603', value: '0.1uF'),
+      ]);
+      expect(sorted.map((row) => row.refs.first).toList(), [
+        'C37', // 100nF/0.1uF 值组共 6 颗
+        'C19',
+        'C5',
+        'C1', // 10uF 值组 3 颗
+      ]);
+    });
+
+    test('未匹配的行照常待在它的封装组里，不会被丢到最后', () {
       // 排序只看封装/用量/位号，不看有没有匹配到库位
       final unmatchedSmall = _row('R5', '0402', value: '1K');
       final matchedBig = _row('C1', '0603', value: '100nF');
@@ -110,20 +141,20 @@ void main() {
       expect(sorted.last.refs, ['C1']);
     });
 
-    test('分组头：秩 + 组内颗数', () {
+    test('分组头：0603/0603S 同组 + 组内颗数', () {
       final groups = weldRecommendedGroups([
         _row('C1,C2', '0603', value: '100nF'),
         _row('R1', '0402', value: '1K'),
-        _row('C3', '0603', value: '1uF'),
+        _row('C3', '0603S', value: '1uF'),
         _row('U1', 'LQFP-48'),
       ]);
       expect(groups.map((group) => group.label).toList(), [
-        '0402',
         '0603',
+        '0402',
         '大 IC',
       ]);
-      expect(groups[1].rows.length, 2);
-      expect(groups[1].rows.fold<int>(0, (sum, row) => sum + row.need), 3);
+      expect(groups[0].rows.length, 2);
+      expect(groups[0].rows.fold<int>(0, (sum, row) => sum + row.need), 3);
     });
   });
 }

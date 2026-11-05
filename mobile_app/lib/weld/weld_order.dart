@@ -12,6 +12,7 @@
 library;
 
 import 'weld_bom.dart';
+import 'weld_match.dart';
 
 /// 尺寸秩的组标题。
 const List<String> weldRankLabels = [
@@ -53,6 +54,47 @@ const List<String> _sizeOrder = [
   '2010',
   '2512',
 ];
+
+/// 一行属于哪个封装组：`0603` / `0603S` / `R0603` / `1608` 都是 `0603`。
+///
+/// 封装认不出来时返回空串，交给 [weldPackageRank] 兜底。
+String weldPackageFamily(WeldBomRow row) {
+  var family = packageKey(row.footprint);
+  if (family.isEmpty) family = packageFromPn(row.value);
+  if (family.isEmpty) family = packageFromPn(row.model);
+  return family;
+}
+
+/// 这个封装组是不是贴片小件（0201~2512，也就是阻容那一档）。
+bool weldIsChipFamily(String family) => _sizeOrder.contains(family);
+
+/// 同封装里再按「值」分组：100nF 与 0.1uF 算同一个值，挨在一起。
+({int kind, String text, double value}) weldRowValueKey(WeldBomRow row) {
+  final passive = parsePassiveText(row.value) ?? parsePassiveText(row.model);
+  if (passive != null) {
+    return (
+      kind: 0,
+      text: passive.kind,
+      // 12 位有效数字：去掉解析时的浮点尾差
+      value: double.parse(passive.value.toStringAsPrecision(12)),
+    );
+  }
+  final text = plainText(row.value).isNotEmpty
+      ? plainText(row.value)
+      : plainText(row.model);
+  return (kind: 1, text: text.toUpperCase(), value: 0);
+}
+
+int _compareValueKeys(
+  ({int kind, String text, double value}) a,
+  ({int kind, String text, double value}) b,
+) {
+  final byKind = a.kind.compareTo(b.kind);
+  if (byKind != 0) return byKind;
+  final byText = a.text.compareTo(b.text);
+  if (byText != 0) return byText;
+  return a.value.compareTo(b.value);
+}
 
 /// 去掉封装名里的噪声：`_NEW`、`_L3.5x3.0x1.5` 这类尺寸串、括号注释。
 ///
@@ -235,30 +277,103 @@ bool _matchesAny(String compact, List<String> needles) {
   return false;
 }
 
-/// 推荐顺序的比较：尺寸秩 → 用量多的先 → 位号自然序。
-int compareWeldRecommended(WeldBomRow a, WeldBomRow b) {
-  final rankA = weldPackageRank(a.footprint);
-  final rankB = weldPackageRank(b.footprint);
-  if (rankA != rankB) return rankA.compareTo(rankB);
-  if (a.need != b.need) return b.need.compareTo(a.need);
-  final left = a.refs.isEmpty ? a.value : a.refs.first;
-  final right = b.refs.isEmpty ? b.value : b.refs.first;
-  return naturalCompare(left, right);
+/// 推荐顺序：量大的阻容先，同封装（`0603` / `0603S`）始终排在一起。
+///
+/// - 贴片小件（0201~2512）按「整组用量」从多到少排；
+/// - 组内同值相邻，值组也按用量从多到少；
+/// - 其余件保持原来的工艺顺序（小信号管 → IC → 插件 → 大件），同封装同值相邻。
+List<WeldBomRow> sortWeldRecommended(Iterable<WeldBomRow> rows) {
+  final list = rows.toList();
+  final families = Map<WeldBomRow, String>.identity();
+  final values =
+      Map<WeldBomRow, ({int kind, String text, double value})>.identity();
+  final valueIds = Map<WeldBomRow, String>.identity();
+  final totals = <String, int>{};
+  final valueTotals = <String, int>{};
+  for (final row in list) {
+    final family = weldPackageFamily(row);
+    final value = weldRowValueKey(row);
+    final valueId =
+        '$family\u0001${value.kind}\u0001${value.text}\u0001${value.value}';
+    families[row] = family;
+    values[row] = value;
+    valueIds[row] = valueId;
+    if (weldIsChipFamily(family)) {
+      totals[family] = (totals[family] ?? 0) + row.need;
+    }
+    valueTotals[valueId] = (valueTotals[valueId] ?? 0) + row.need;
+  }
+
+  int compare(WeldBomRow a, WeldBomRow b) {
+    final familyA = families[a]!;
+    final familyB = families[b]!;
+    final chipA = weldIsChipFamily(familyA);
+    final chipB = weldIsChipFamily(familyB);
+    if (chipA != chipB) return chipA ? -1 : 1;
+    if (chipA) {
+      final byTotal = (totals[familyB] ?? 0).compareTo(totals[familyA] ?? 0);
+      if (byTotal != 0) return byTotal;
+      final bySize = _sizeOrder
+          .indexOf(familyA)
+          .compareTo(_sizeOrder.indexOf(familyB));
+      if (bySize != 0) return bySize;
+    } else {
+      final byRank = weldPackageRank(a.footprint)
+          .compareTo(weldPackageRank(b.footprint));
+      if (byRank != 0) return byRank;
+    }
+    final byFamily = familyA.compareTo(familyB);
+    if (byFamily != 0) return byFamily;
+    final byValueTotal = (valueTotals[valueIds[b]] ?? 0).compareTo(
+      valueTotals[valueIds[a]] ?? 0,
+    );
+    if (byValueTotal != 0) return byValueTotal;
+    final byValue = _compareValueKeys(values[a]!, values[b]!);
+    if (byValue != 0) return byValue;
+    if (a.need != b.need) return b.need.compareTo(a.need);
+    final left = a.refs.isEmpty ? a.value : a.refs.first;
+    final right = b.refs.isEmpty ? b.value : b.refs.first;
+    return naturalCompare(left, right);
+  }
+
+  list.sort(compare);
+  return list;
 }
 
-List<WeldBomRow> sortWeldRecommended(Iterable<WeldBomRow> rows) =>
-    rows.toList()..sort(compareWeldRecommended);
+/// 把任意「带一行 BOM」的列表按推荐顺序排好，返回同一批对象。
+List<T> sortWeldRecommendedBy<T>(
+  Iterable<T> items,
+  WeldBomRow Function(T item) rowOf,
+) {
+  final list = items.toList();
+  final order = Map<WeldBomRow, int>.identity();
+  final sorted = sortWeldRecommended(list.map(rowOf));
+  for (var index = 0; index < sorted.length; index++) {
+    order[sorted[index]] = index;
+  }
+  list.sort((a, b) => order[rowOf(a)]!.compareTo(order[rowOf(b)]!));
+  return list;
+}
 
-/// 推荐顺序里的分组（按秩；组内已排好）。
+/// 推荐顺序里的分组：贴片小件按封装组（0603/0603S 同组），其余按尺寸秩。
 List<({int rank, String label, List<WeldBomRow> rows})> weldRecommendedGroups(
   Iterable<WeldBomRow> rows,
 ) {
   final sorted = sortWeldRecommended(rows);
   final out = <({int rank, String label, List<WeldBomRow> rows})>[];
+  String? group;
   for (final row in sorted) {
+    final family = weldPackageFamily(row);
     final rank = weldPackageRank(row.footprint);
-    if (out.isEmpty || out.last.rank != rank) {
-      out.add((rank: rank, label: weldRankLabels[rank], rows: [row]));
+    final chip = weldIsChipFamily(family);
+    final key = chip ? 'chip:$family' : 'rank:$rank';
+    if (key != group) {
+      group = key;
+      out.add((
+        rank: rank,
+        label: chip ? family : weldRankLabels[rank],
+        rows: [row],
+      ));
     } else {
       out.last.rows.add(row);
     }

@@ -29,6 +29,12 @@ const List<String> _hiddenSelectors = [
   '[class*="bom-table"]',
   '[class*="smt_layout_bottom"]',
   '[class*="panel_operation"]',
+  '[class*="operation-panel"]',
+  '[class*="operation_panel"]',
+  '[class*="panel-operation"]',
+  '[title*="旋转"]',
+  '[title*="翻转"]',
+  '[aria-label*="Rotate"]',
   '[class*="weld_phone_header"]',
   '#bom-table,#resizeTable,#founded',
   '#te{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;',
@@ -195,9 +201,29 @@ void main() {
       // 兜底翻转在 Flutter 侧做（Transform.flip），桥里不许出现 style.
       expect(weldBridgeJs.contains('style.'), isFalse);
       expect(weldBridgeJs, contains('type: "locked"'));
-      // 只停掉超过 8px 的拖动，点击（<8px）要留给元件定位
-      expect(weldBridgeJs, contains('<= 64'));
+      // pointer + touch 双路径都要吃掉：1.1.7 只拦 pointermove，真机走 touch 照样转
+      for (final name in [
+        'pointerdown',
+        'pointermove',
+        'pointerup',
+        'touchstart',
+        'touchmove',
+      ]) {
+        expect(weldBridgeJs, contains('"$name"'), reason: '缺 $name');
+      }
+      expect(weldBridgeJs, contains('preventDefault()'));
+      expect(weldBridgeJs, contains('stopPropagation()'));
+      // 点击（<8px）补发一次 click，元件定位不受影响
+      expect(weldBridgeJs, contains('new MouseEvent("click"'));
+      expect(weldBridgeJs, contains('> 64'));
     });
+
+    test('桥：能数出这一组当前亮了几颗（__weldCount）', () {
+      expect(weldBridgeJs, contains('window.__weldCount'));
+      expect(weldBridgeJs, contains('function rowSelected(tr)'));
+      expect(weldBridgeJs, contains('total: total, lit: on ? total : 0'));
+    });
+
 
     test('桥：3D 首帧回传时间戳，并允许启动空闲暂停', () {
       expect(weldBridgeJs, contains('__weldTiming'));

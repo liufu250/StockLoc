@@ -83,6 +83,50 @@ void main() {
       ]);
     });
 
+    test('PROPFIND 409（坚果云父目录缺失）→ 仍然逐级建库', () async {
+      final calls = <String>[];
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        calls.add('${request.method} $path');
+        if (request.method == 'PROPFIND' && path.endsWith('/stockloc/home/')) {
+          return http.Response(
+            '<?xml version="1.0" encoding="UTF-8" standalone="no"?>'
+            '<d:error xmlns:d="DAV:" xmlns:s="http://ns.jianguoyun.com">'
+            '<s:exception>AncestorsNotFound</s:exception>'
+            '<s:message>The ancestors of this location does not found</s:message>'
+            '</d:error>',
+            409,
+          );
+        }
+        if (request.method == 'MKCOL') {
+          return http.Response('', 201);
+        }
+        if (request.method == 'GET' && path.endsWith('/manifest.json')) {
+          return http.Response('', 404);
+        }
+        if (request.method == 'PUT' && path.endsWith('/manifest.json')) {
+          return http.Response('', 201);
+        }
+        return http.Response('unexpected', 500);
+      });
+      final dav = DavClient(
+        baseUrl: 'https://dav.example.test/dav/',
+        username: 'me@example.com',
+        password: 'app-pass',
+        client: client,
+      );
+      final info = await ensureLibrary(dav, 'home');
+      expect(info.created, isTrue);
+      expect(info.manifestCreated, isTrue);
+      expect(calls, [
+        'PROPFIND /dav/stockloc/home/',
+        'MKCOL /dav/stockloc/',
+        'MKCOL /dav/stockloc/home/',
+        'GET /dav/stockloc/home/manifest.json',
+        'PUT /dav/stockloc/home/manifest.json',
+      ]);
+    });
+
     test('库已存在、manifest 已被别的设备建好：不重复写', () async {
       var mkcol = 0;
       final client = MockClient((request) async {

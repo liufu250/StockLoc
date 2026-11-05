@@ -145,7 +145,7 @@ void main() {
       _item(_row('C9', value: '1uF', footprint: '0402')),
     ];
 
-    test('按秩分组，组内按用量、再区位号', () {
+    test('按封装分组，组内按用量、再区位号', () {
       final sorted = filterWeldRows(
         rows,
         sort: WeldSort.recommended,
@@ -153,17 +153,17 @@ void main() {
       );
       expect(
         [for (final item in sorted) item.row.refs.first],
-        ['C9', 'C1', 'R1', 'R10', 'U1'],
+        ['C1', 'R10', 'R1', 'C9', 'U1'],
       );
       final entries = buildWeldListEntries(sorted, sort: WeldSort.recommended);
       expect(entries.first.isHeader, isTrue);
-      expect(entries.first.title, '0402 · 1 颗');
+      expect(entries.first.title, '0603 · 4 颗');
       expect(
         [
           for (final entry in entries)
             if (entry.isHeader) entry.title,
         ],
-        ['0402 · 1 颗', '0603 · 4 颗', '大 IC · 1 颗'],
+        ['0603 · 4 颗', '0402 · 1 颗', '大 IC · 1 颗'],
       );
     });
 
@@ -194,7 +194,7 @@ void main() {
     });
 
     test('两种模式的说明文字', () {
-      expect(weldSortHint(WeldSort.recommended), contains('小封装优先'));
+      expect(weldSortHint(WeldSort.recommended), contains('量大的阻容'));
       expect(weldSortHint(WeldSort.byRef), contains('自然序'));
     });
   });

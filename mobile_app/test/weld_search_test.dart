@@ -138,14 +138,19 @@ void main() {
     final smallUse = _item('R5', value: '3K3', footprint: 'C0603');
     final ic = _item('U1', value: 'LM358', model: 'LM358', footprint: 'SOP-8');
 
-    test('空查询按推荐顺序：小封装优先，同封装用量多的先', () {
+    test('空查询按推荐顺序：量大的阻容先，同封装用量多的先', () {
       final hits = searchWeldRows([smallUse, bigUse, small, ic], '');
-      expect(_refsOf(hits), ['R1', 'R2', 'R5', 'U1']);
+      expect(_refsOf(hits), ['R2', 'R5', 'R1', 'U1']);
       expect(hits.every((hit) => hit.reasons.isEmpty), isTrue);
     });
 
     test('命中结果也保持推荐顺序', () {
-      final a0402 = _item('R1', value: '1K', model: 'RC0402', footprint: '0402');
+      final a0402 = _item(
+        'R1',
+        value: '1K',
+        model: 'RC0402',
+        footprint: '0402',
+      );
       final b0603 = _item(
         'R2 R3 R4',
         value: '2K2',
@@ -159,7 +164,7 @@ void main() {
         footprint: 'C0603',
       );
       final hits = searchWeldRows([ic, c0603, b0603, a0402], 'RC');
-      expect(_refsOf(hits), ['R1', 'R2', 'R5']);
+      expect(_refsOf(hits), ['R2', 'R5', 'R1']);
     });
 
     test('已焊的组单列，按焊完时间倒序', () {

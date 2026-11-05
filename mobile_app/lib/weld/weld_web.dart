@@ -378,6 +378,13 @@ const String weldBridgeJs = r'''
   }, true);
 
   // 页面自己选中的那一行（点 3D 元件时立创会把对应行点亮）
+  function rowSelected(tr) {
+    var cls = tr.className || "";
+    var attr = tr.getAttribute("style") || "";
+    return tr.getAttribute("aria-selected") === "true"
+      || /(^|\s)(selected|active)(\s|$)/.test(cls)
+      || /e6f7ff/i.test(attr);
+  }
   function selectedRefs() {
     var out = [];
     var all = docs();
@@ -388,12 +395,7 @@ const String weldBridgeJs = r'''
       var trs = body.querySelectorAll("tr");
       for (var i = 0; i < trs.length; i++) {
         var tr = trs[i];
-        var cls = tr.className || "";
-        var attr = tr.getAttribute("style") || "";
-        var on = tr.getAttribute("aria-selected") === "true"
-          || /(^|\s)(selected|active)(\s|$)/.test(cls)
-          || /e6f7ff/i.test(attr);
-        if (!on) continue;
+        if (!rowSelected(tr)) continue;
         var refs = rowRefs(tr);
         if (refs.length) out.push(refs[0]);
         if (out.length >= 2) return out;
@@ -402,40 +404,129 @@ const String weldBridgeJs = r'''
     return out;
   }
 
-  // 3D 画布：拖动（位移 > 8px）不算点击；点击后读页面选中的行，
-  // 什么都没选中就是「点了空白」——回传空 refs，由清单清选中。
-  function bindCanvasTap() {
-    var all = docs();
-    for (var d = 0; d < all.length; d++) {
-      var doc = all[d];
-      var canvas = null;
-      try {
-        canvas = doc.getElementById("smt-engine-canvas")
-          || doc.getElementById("physical")
-          || doc.querySelector("#te canvas");
-      } catch (e) {}
-      if (!canvas || canvas.__weldTap) continue;
-      canvas.__weldTap = true;
-      (function (el) {
-        var down = null;
-        el.addEventListener("pointerdown", function (ev) {
-          down = { x: ev.clientX, y: ev.clientY };
-        }, true);
-        el.addEventListener("pointerup", function (ev) {
-          var start = down;
-          down = null;
-          if (!start) return;
-          var dx = ev.clientX - start.x;
-          var dy = ev.clientY - start.y;
-          if (dx * dx + dy * dy > 64) return; // 8px 门槛：拖动
-          setTimeout(function () {
-            post({ type: "row", refs: selectedRefs(), ts: Date.now() });
-          }, 60);
-        }, true);
-      })(canvas);
+  // 这一组当前亮了几颗：页面里**这一组对应的那一行**是否被选中。
+  // 页面只认得到它自己表里有的位号（同一组可能按顶层/底层拆成两行），
+  // 所以回传 total = 这一行里属于 refs 的位号数，lit = 其中被选中的个数；
+  // Dart 侧按「这一行该亮的全亮了」判断。3D 着色是页面内部状态，DOM 里数不到，
+  // 页面自己的选中行就是它的真值来源。
+  window.__weldCount = function (refs) {
+    var want = [];
+    var i, j;
+    for (i = 0; i < (refs || []).length; i++) {
+      var ref = (refs[i] || "").toUpperCase();
+      if (ref && want.indexOf(ref) < 0) want.push(ref);
     }
+    if (!want.length) return JSON.stringify({ total: 0, lit: 0 });
+    var tr = find(want);
+    if (!tr) return JSON.stringify({ total: 0, lit: 0 });
+    var on = rowSelected(tr);
+    var have = rowRefs(tr);
+    var total = 0;
+    for (j = 0; j < want.length; j++) if (have.indexOf(want[j]) >= 0) total++;
+    return JSON.stringify({ total: total, lit: on ? total : 0 });
+  };
+
+
+
+
+  // 3D 画布：拖动只允许「看」，**不允许转视角**。
+  //
+  // 1.1.7 只拦了 pointermove（而且是超过 8px 才拦），真机走 touch 路径照样转。
+  // 现在 pointerdown/move/up + touchstart/move 在 document 捕获阶段全部
+  // preventDefault + stopPropagation，页面自己的轨道控制一个事件都收不到。
+  // 点击（<8px）由这里自己识别，并补发一次 click，元件定位不受影响。
+  function canvasEl(doc) {
+    try {
+      return doc.getElementById("smt-engine-canvas")
+        || doc.getElementById("physical")
+        || doc.querySelector("#te canvas");
+    } catch (e) { return null; }
   }
-  bindCanvasTap();
+  function pointOf(ev) {
+    if (ev.touches && ev.touches.length) {
+      return { x: ev.touches[0].clientX, y: ev.touches[0].clientY };
+    }
+    if (ev.changedTouches && ev.changedTouches.length) {
+      return { x: ev.changedTouches[0].clientX, y: ev.changedTouches[0].clientY };
+    }
+    return { x: ev.clientX, y: ev.clientY };
+  }
+  (function lockRotate() {
+    if (window.__weldLockRotate) return;
+    window.__weldLockRotate = true;
+    var down = null;
+    var told = false;
+    function onCanvas(ev) {
+      var t = ev.target;
+      if (!t) return false;
+      // 画布本身；React 用事件的 target 判断，补发 click 时也一样
+      return t === canvasEl(t.ownerDocument || document);
+    }
+    function block(ev) {
+      try { ev.stopPropagation(); } catch (e) {}
+      try { ev.stopImmediatePropagation(); } catch (e) {}
+      try { ev.preventDefault(); } catch (e) {}
+    }
+    function start(ev) {
+      var p = pointOf(ev);
+      down = { x: p.x, y: p.y, moved: false };
+      told = false;
+    }
+    function move(ev) {
+      if (!down) return;
+      var p = pointOf(ev);
+      var dx = p.x - down.x, dy = p.y - down.y;
+      if (dx * dx + dy * dy > 64) {
+        down.moved = true;
+        if (!told) { told = true; post({ type: "locked" }); }
+      }
+    }
+    function end(ev) {
+      var startAt = down;
+      down = null;
+      if (!startAt || startAt.moved) return;
+      var p = pointOf(ev);
+      var dx = p.x - startAt.x, dy = p.y - startAt.y;
+      if (dx * dx + dy * dy > 64) return;
+      // 原生点击已经被拦掉：按同一坐标补发 click，让页面自己命中元件
+      try {
+        var el = document.elementFromPoint(p.x, p.y) || ev.target;
+        if (el) {
+          el.dispatchEvent(new MouseEvent("click", {
+            bubbles: true, cancelable: true, view: window,
+            clientX: p.x, clientY: p.y, button: 0
+          }));
+        }
+      } catch (e) {}
+      setTimeout(function () {
+        post({ type: "row", refs: selectedRefs(), ts: Date.now() });
+      }, 60);
+    }
+    ["pointerdown", "touchstart"].forEach(function (name) {
+      document.addEventListener(name, function (ev) {
+        if (!onCanvas(ev)) return;
+        start(ev);
+        block(ev);
+      }, { capture: true, passive: false });
+    });
+    ["pointermove", "touchmove"].forEach(function (name) {
+      document.addEventListener(name, function (ev) {
+        if (!onCanvas(ev)) return;
+        move(ev);
+        block(ev);
+      }, { capture: true, passive: false });
+    });
+    ["pointerup", "touchend"].forEach(function (name) {
+      document.addEventListener(name, function (ev) {
+        if (!down) return;
+        // 手指移出画布再抬起：只复位，不回传
+        if (!onCanvas(ev)) { down = null; return; }
+        end(ev);
+        block(ev);
+      }, { capture: true, passive: false });
+    });
+  })();
+
 
   // 空闲暂停时页面不再出帧：程序化改选中之前必须先唤醒渲染循环，
   // 改完再补一帧，否则页面状态变了、画面没重绘（看起来就是「点清单不高亮」）。
@@ -565,40 +656,6 @@ const String weldBridgeJs = r'''
     }, 125);
   })();
 
-  // 锁定自由旋转：超过 8px 的拖动在捕获阶段拦掉，页面自己的轨道控制收不到；
-  // 点击（<8px）照旧，元件定位不受影响。顺带回传一次「视图已锁定」。
-  (function lockRotate() {
-    var drag = null;
-    var all = docs();
-    for (var d = 0; d < all.length; d++) {
-      var doc = all[d];
-      var canvas = null;
-      try {
-        canvas = doc.getElementById("smt-engine-canvas")
-          || doc.querySelector("#te canvas");
-      } catch (e) {}
-      if (!canvas || canvas.__weldLock) continue;
-      canvas.__weldLock = true;
-      canvas.addEventListener("pointerdown", function (ev) {
-        drag = { x: ev.clientX, y: ev.clientY, told: false };
-      }, true);
-      canvas.addEventListener("pointermove", function (ev) {
-        if (!drag) return;
-        var dx = ev.clientX - drag.x;
-        var dy = ev.clientY - drag.y;
-        if (dx * dx + dy * dy <= 64) return;
-        if (!drag.told) {
-          drag.told = true;
-          post({ type: "locked" });
-        }
-        try { ev.stopPropagation(); } catch (e) {}
-        try { ev.preventDefault(); } catch (e) {}
-      }, true);
-      canvas.addEventListener("pointerup", function () { drag = null; }, true);
-      canvas.addEventListener("pointercancel", function () { drag = null; }, true);
-    }
-  })();
-
   // 预设视角：页面自带同名按钮就点它（电脑版有这排，手机版不渲染）；
   // 没有就返回空串，由 Dart 侧把整个 WebView 翻转（页面一个字节都不动）。
   window.__weldView = function (label) {
@@ -668,6 +725,17 @@ nav,.eda-nav,#toolbar,
 #smt-ui-container [class*="weld_phone_header"],
 #bom-table,#resizeTable,#founded,
 #smt-ui-container .eda-overlay>*{display:none!important;}
+/* 画布左下的页面自带操作条：当前导出版本里就是两个圆钮——「复位视角」和
+   「翻转板子」。整条藏掉（父容器和占位一起消失），顶面/底面只用我们自己的胶囊；
+   panel_operation 以外的选择器是给改过类名的导出版本兜底，只命中这两个动作。*/
+#smt-ui-container [class*="panel_operation"],
+#smt-ui-container [class*="operation-panel"],
+#smt-ui-container [class*="operation_panel"],
+#smt-ui-container [class*="panel-operation"],
+#smt-ui-container [title*="旋转"],#smt-ui-container [title*="翻转"],
+#smt-ui-container [title*="Rotate"],#smt-ui-container [title*="Flip"],
+#smt-ui-container [aria-label*="旋转"],#smt-ui-container [aria-label*="翻转"],
+#smt-ui-container [aria-label*="Rotate"],#smt-ui-container [aria-label*="Flip"]{display:none!important;}
 #smt-ui-container>.container_nNYA->.content_-9EvQ{position:fixed!important;inset:0!important;
 width:100vw!important;height:100vh!important;margin:0!important;padding:0!important;border:0!important;
 border-radius:0!important;overflow:hidden!important;background:#1b2226!important;display:block!important;}
@@ -1189,6 +1257,29 @@ class WeldBoardViewState extends State<WeldBoardView> {
     } catch (_) {
       return false;
     }
+  }
+
+  /// 这一组当前亮了几颗：`{total, lit}`。
+  ///
+  /// 数的是页面自己选中的那一行——3D 的着色由页面内部状态驱动，DOM 里没有
+  /// 对应元素，选中行就是它的真值来源。`total` 是这一行里属于该组的位号数
+  /// （同一组可能被页面按顶层/底层拆行），`lit` 是其中亮着的个数。
+  Future<({int total, int lit})> highlightState(List<String> refs) async {
+    final web = _web;
+    if (web == null) return (total: 0, lit: 0);
+    try {
+      final result = await web.runJavaScriptReturningResult(
+        'window.__weldCount ? window.__weldCount(${jsonEncode(refs)}) : "{}"',
+      );
+      final decoded = jsonDecode(_unwrap(result));
+      if (decoded is Map) {
+        return (
+          total: (decoded['total'] as num?)?.toInt() ?? 0,
+          lit: (decoded['lit'] as num?)?.toInt() ?? 0,
+        );
+      }
+    } catch (_) {}
+    return (total: 0, lit: 0);
   }
 
   /// 清单 → 页面：清掉页面自己的行选中态（3D 里的高亮跟着灭）。

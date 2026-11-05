@@ -33,6 +33,18 @@ List<String> weldFocusRefs = const [];
 @visibleForTesting
 int weldClearFocusCount = 0;
 
+/// 测试用：假板图的「已就绪」标记（真机由 `onReady` 置位）。
+@visibleForTesting
+bool weldTestBoardReady = false;
+
+/// 测试用：假板图的高亮计数 / 置亮 / 清空。真机走 `WeldBoardView`。
+@visibleForTesting
+Future<int> Function(List<String> refs)? weldTestHighlightCount;
+@visibleForTesting
+Future<void> Function(List<String> refs)? weldTestFocusRefs;
+@visibleForTesting
+Future<void> Function()? weldTestClearHighlight;
+
 /// 测试里替换板图（WebView 在 `flutter test` 里跑不起来）。
 typedef WeldBoardBuilder = Widget Function(
   BuildContext context,
@@ -59,7 +71,7 @@ class WeldPage extends StatefulWidget {
 /// 内容区的两种模式：推荐 / 搜索。分段控件常驻，不参与页面切换。
 enum WeldMode { recommend, search }
 
-class _WeldPageState extends State<WeldPage> {
+class _WeldPageState extends State<WeldPage> with WidgetsBindingObserver {
   /// 「已焊接」分组展开状态（默认折叠，记在 meta 里）。
   static const String _weldedOpenKey = 'weld.welded.open';
 
@@ -111,6 +123,23 @@ class _WeldPageState extends State<WeldPage> {
   /// 推荐模式最近一次高亮的组：同一个组不重复下发 focus。
   String? _focusedToken;
 
+  /// 推荐模式「应该亮着」的位号：**唯一真值**。
+  ///
+  /// 推进、切模式、页面重载都先改这里，再把它推到页面；出问题只看这一份。
+  List<String> _recommendRefs = const [];
+
+  /// 断言重试后仍失败：3D 顶部显示「高亮失败，点此重试」。
+  bool _highlightFailed = false;
+
+  /// 断言序号：新的一次断言/换组会让旧的 await 结果作废（不许两条链互相覆盖）。
+  int _assertSeq = 0;
+
+  /// 屏幕旋转 / WebView 尺寸变化后延迟重断言。
+  Timer? _highlightTimer;
+
+  /// 最近一次 3D 区域的尺寸（LayoutBuilder 里比对，变了就重断言）。
+  Size? _boardSize;
+
   /// 列表末尾「已焊接 N 组」是否展开。
   bool _weldedOpen = false;
 
@@ -142,6 +171,12 @@ class _WeldPageState extends State<WeldPage> {
   int? _fetchTotal;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     // HomeShell 用 IndexedStack 保活所有页签：切走时不会 dispose，只能靠
@@ -149,7 +184,12 @@ class _WeldPageState extends State<WeldPage> {
     final visible = Visibility.of(context);
     if (visible != _visible) {
       _visible = visible;
-      if (!visible) _releaseOrient();
+      if (!visible) {
+        _releaseOrient();
+      } else {
+        // 从别的页签切回来：页面可能在这期间丢了选中，稍后断言一次
+        _scheduleHighlightAssert(const Duration(milliseconds: 300));
+      }
     }
     if (_started) return;
     _started = true;
@@ -157,6 +197,21 @@ class _WeldPageState extends State<WeldPage> {
     _app!.addListener(_onAppChanged);
     _boot();
   }
+
+  /// 屏幕旋转 / 窗口尺寸变化：WebView 会重新布局，选中态可能丢。
+  @override
+  void didChangeMetrics() {
+    _scheduleHighlightAssert(const Duration(milliseconds: 300));
+  }
+
+  /// App 从后台回到前台：页面渲染循环可能被系统挂起过。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _scheduleHighlightAssert(const Duration(milliseconds: 300));
+    }
+  }
+
 
   /// 设置页改了画质：重新读一次，值变了就让板图重建（会重新起本地服务）。
   Future<void> _refreshQuality() async {
@@ -209,6 +264,8 @@ class _WeldPageState extends State<WeldPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _highlightTimer?.cancel();
     // 离开焊接页交还方向（系统自动旋转），别把整个 App 卡在某个方向
     if (_orient != _Orient.auto) {
       SystemChrome.setPreferredOrientations(const []);
@@ -228,7 +285,17 @@ class _WeldPageState extends State<WeldPage> {
   // 离开页面也回到自动，别的页面一律跟随系统。
 
   /// 顶面 / 底面：页面自带按钮优先，手机版没有这排按钮时整体翻转（见 `__weldView`）。
+  DateTime? _lastViewAt;
+
   Future<void> _setBoardView(String label) async {
+    // 300ms 内的重复点击忽略：连点会把 WebView 翻来翻去，也容易和高亮断言打架
+    final now = DateTime.now();
+    final last = _lastViewAt;
+    if (last != null &&
+        now.difference(last) < const Duration(milliseconds: 300)) {
+      return;
+    }
+    _lastViewAt = now;
     final board = _boardKey.currentState;
     if (board == null) {
       _snack('板图还没准备好。');
@@ -239,7 +306,10 @@ class _WeldPageState extends State<WeldPage> {
     if (flipped) {
       _snack('已切到$label（手机版页面没有视角按钮，这里是整体翻转）');
     }
+    // 切视角时页面可能重建画布：等它稳定后再把推荐高亮补回来
+    _scheduleHighlightAssert(const Duration(milliseconds: 300));
   }
+
 
   Future<void> _setOrient(_Orient next) async {
     setState(() => _orient = next);
@@ -472,12 +542,16 @@ class _WeldPageState extends State<WeldPage> {
     setState(() {
       _selectedToken = null;
       _focusedToken = null;
+      _highlightFailed = false;
+      _assertSeq++;
       if (changed) {
         _mode3d = false;
         _boardReady = false;
         _boardFull = false;
       }
     });
+    // 换板后推荐组也换了：真值立刻跟着换（板图重新就绪时再推一次）
+    unawaited(_syncRecommendFocus(force: true));
     if ((desk.loadNote ?? '').isNotEmpty) _snack(desk.loadNote!);
   }
 
@@ -673,9 +747,23 @@ class _WeldPageState extends State<WeldPage> {
     // 不吞就会 清单 → 页面 → 清单 → … 无限循环（真机：卡死 + 马达连震）。
     if (refs.isEmpty) {
       _clearSelection();
+      // 页面自己把选中清掉了（点 3D 空白、视图重建）：推荐组必须马上补回来
+      if (_mode == WeldMode.recommend) {
+        _scheduleHighlightAssert(const Duration(milliseconds: 100));
+      }
       return;
     }
-    if (_mode == WeldMode.recommend) return; // 推荐模式不可选择
+    if (_mode == WeldMode.recommend) {
+      // 回传的就是推荐组自己（我们刚刚推过去的点击回显）：别再断言，否则会
+      // 自己推自己 → 页面每秒重选十几次，3D 根本画不出来。
+      final wanted = {for (final ref in _recommendRefs) ref.toUpperCase()};
+      final echoed = refs.every((ref) => wanted.contains(ref.toUpperCase()));
+      if (!echoed) {
+        // 用户点到了别组，页面把选中挪走了：把推荐组补回来
+        _scheduleHighlightAssert(const Duration(milliseconds: 100));
+      }
+      return;
+    }
     final wanted = {for (final ref in refs) ref.toUpperCase()};
     WeldRowMatch? hit;
     for (final item in _desk?.rows ?? const <WeldRowMatch>[]) {
@@ -701,7 +789,7 @@ class _WeldPageState extends State<WeldPage> {
 
   // ---------------- 推荐 / 搜索 ----------------
 
-  /// 推荐队列：按推荐顺序（小封装优先、同封装用量多的先），已跳过的不参与。
+  /// 推荐队列：按推荐顺序（量大的阻容先、同封装排在一起），已跳过的不参与。
   List<WeldRowMatch> get _guideQueue {
     final desk = _desk;
     if (desk == null) return const [];
@@ -768,20 +856,110 @@ class _WeldPageState extends State<WeldPage> {
     FocusScope.of(context).unfocus();
     setState(() => _mode = mode);
     _focusedToken = null;
-    if (mode == WeldMode.recommend) _syncRecommendFocus();
+    _assertSeq++;
+    if (mode == WeldMode.recommend) {
+      _syncRecommendFocus(force: true);
+    } else {
+      _recommendRefs = const [];
+      _highlightFailed = false;
+    }
   }
 
+  /// 3D 板图真的能收 JS 了（真机 onReady / 测试里的假板图）。
+  bool get _boardReadyNow => _boardReady || weldTestBoardReady;
+
   /// 推荐模式：固定高亮当前这一组（点 3D 空白也不清除）。
-  Future<void> _syncRecommendFocus() async {
+  ///
+  /// [force] = 不管指针有没有变都重新下发一次（页面刚加载、旋转、切回来）。
+  Future<void> _syncRecommendFocus({bool force = false}) async {
     if (_mode != WeldMode.recommend) return;
     final item = _nextPick;
-    if (item == null) return;
-    if (item.row.token == _focusedToken) return;
-    final board = _boardKey.currentState;
-    if (board == null || !_boardReady) return;
+    if (item == null) {
+      _focusedToken = null;
+      _recommendRefs = const [];
+      return;
+    }
+    final changed = item.row.token != _focusedToken;
+    // 先更新真值，再置高亮：指针换组时，高亮不会还停在旧组
     _focusedToken = item.row.token;
-    await board.focusRefs(item.row.refs);
+    _recommendRefs = List<String>.from(item.row.refs);
+    if (changed) {
+      _assertSeq++;
+      _highlightFailed = false;
+    }
+    if (!changed && !force) return;
+    if (!_boardReadyNow) return;
+    _highlightFailed = false;
+    await _pushRecommendHighlight();
   }
+
+  /// 把 `_recommendRefs` 推到页面：先清旧组（可选），再点亮这一组。
+  Future<void> _pushRecommendHighlight({bool clearFirst = false}) async {
+    final refs = _recommendRefs;
+    if (refs.isEmpty) return;
+    weldFocusCount++;
+    weldFocusRefs = List<String>.from(refs);
+    if (clearFirst) {
+      weldClearFocusCount++;
+      await _clearBoardHighlight();
+    }
+    final board = _boardKey.currentState;
+    if (board != null) {
+      await board.focusRefs(refs);
+      return;
+    }
+    await weldTestFocusRefs?.call(refs);
+  }
+
+  Future<void> _clearBoardHighlight() async {
+    final board = _boardKey.currentState;
+    if (board != null) {
+      await board.clearFocus();
+    } else {
+      await weldTestClearHighlight?.call();
+    }
+  }
+
+  /// 延迟重断言（旋转/尺寸变化/切回页签），合并连续事件。
+  void _scheduleHighlightAssert(Duration delay) {
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(delay, () {
+      if (!mounted) return;
+      unawaited(_assertRecommendHighlight());
+    });
+  }
+
+  /// 断言页面里这一组的位号全都亮着（`lit >= total`，total 为页面这一行能认到的位号数）。
+  ///
+  /// 不一致就 `clear → focus` 一次，**最多重试 1 次**（间隔 200ms），
+  /// 还不行就在 3D 顶部提示，绝不静默失败。
+  Future<void> _assertRecommendHighlight() async {
+    if (_mode != WeldMode.recommend) return;
+    final refs = _recommendRefs;
+    if (refs.isEmpty || !_boardReadyNow) return;
+    final board = _boardKey.currentState;
+    final probe = weldTestHighlightCount;
+    if (board == null && probe == null) return;
+    final seq = ++_assertSeq;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final state = board != null
+          ? await board.highlightState(refs)
+          : (total: refs.length, lit: await probe!.call(refs));
+      if (!mounted || seq != _assertSeq) return;
+      if (state.total > 0 && state.lit >= state.total) {
+        if (_highlightFailed) setState(() => _highlightFailed = false);
+        return;
+      }
+      if (attempt == 0) {
+        await _pushRecommendHighlight(clearFirst: true);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        if (!mounted || seq != _assertSeq) return;
+      }
+    }
+    if (!mounted || seq != _assertSeq) return;
+    if (!_highlightFailed) setState(() => _highlightFailed = true);
+  }
+
 
   /// 选中一组并让 3D 点亮它（搜索模式；不进二级）。
   Future<void> _selectGroup(WeldRowMatch item, {bool scroll = false}) async {
@@ -848,15 +1026,35 @@ class _WeldPageState extends State<WeldPage> {
     await _followRecommendation();
   }
 
-  /// 推荐推进：先清掉上一组的高亮，再点亮新的一组。
+  /// 推荐推进：先更新 `_recommendRefs`，再点亮新的一组。
   Future<void> _followRecommendation() async {
-    setState(() => _focusedToken = null);
-    final board = _boardKey.currentState;
+    final next = _nextPick;
+    // 先更新真值，再置高亮：指针换组的那一刻也不允许「高亮还停在旧组」
+    _focusedToken = next?.row.token;
+    _recommendRefs = next == null
+        ? const []
+        : List<String>.from(next.row.refs);
+    _assertSeq++;
+    _highlightFailed = false;
+    setState(() {});
+    if (next == null) {
+      // 整块板都焊完了：清掉旧组的高亮
+      weldClearFocusCount++;
+      await _clearBoardHighlight();
+      return;
+    }
+    if (!_boardReadyNow) {
+      // 还没就绪：账先记上（推进确实清了旧组），就绪后 onReady 会补推
+      weldClearFocusCount++;
+      return;
+    }
+    // 先清旧组，再点亮新组（真值在上一段已经换好了）
     weldClearFocusCount++;
-    if (board != null) await board.clearFocus();
-    if (!mounted) return;
-    await _syncRecommendFocus();
+    await _clearBoardHighlight();
+    await _pushRecommendHighlight();
+    _scheduleHighlightAssert(const Duration(milliseconds: 300));
   }
+
 
   Future<void> _switchMode(bool to3d) async {
     final board = _boardKey.currentState;
@@ -871,10 +1069,13 @@ class _WeldPageState extends State<WeldPage> {
       return;
     }
     setState(() => _mode3d = to3d);
+    // 3D ↔ 简图会重建画布，页面自己的选中态常常没了：稍后把推荐高亮补回来
+    _scheduleHighlightAssert(const Duration(milliseconds: 300));
     if (!to3d) return;
     // 3D 要建 WebGL 上下文；3 秒还没 canvas 就当失败，退回简图
     await Future<void>.delayed(const Duration(seconds: 3));
     if (!mounted) return;
+    _scheduleHighlightAssert(const Duration(milliseconds: 100));
     final drawn = await board.hasCanvas();
     if (!mounted) return;
     if (!drawn) {
@@ -1508,7 +1709,7 @@ class _WeldPageState extends State<WeldPage> {
   Widget _boardArea(WeldDesk desk) {
     final path = desk.htmlPath;
     final builder = widget.boardBuilder;
-    return Stack(
+    final area = Stack(
       key: const ValueKey('weld-board-area'),
       fit: StackFit.expand,
       children: [
@@ -1532,7 +1733,8 @@ class _WeldPageState extends State<WeldPage> {
                   onReady: () {
                     _boardReady = true;
                     _applyWeldedToBoard();
-                    _syncRecommendFocus();
+                    // 页面加载完成 / 3D 首帧：推荐组必须重新断言一次
+                    _syncRecommendFocus(force: true);
                   },
                   onDegraded: () {
                     if (!mounted) return;
@@ -1553,9 +1755,30 @@ class _WeldPageState extends State<WeldPage> {
         Positioned(top: 6, right: 6, child: _boardBar()),
         if (const bool.fromEnvironment('WELD_PERF'))
           Positioned(top: 6, left: 6, child: _perfProbe()),
+        if (_highlightFailed)
+          Positioned(
+            top: 8,
+            left: 8,
+            child: _HighlightRetryChip(
+              onTap: _assertRecommendHighlight,
+            ),
+          ),
       ],
     );
+    // WebView 尺寸变了（旋转、分屏、信息区布局变化）页面会重新布局：
+    // 等 300ms 稳定后断言一次高亮，别让选中态悄悄丢掉。
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = Size(constraints.maxWidth, constraints.maxHeight);
+        if (_boardSize != size) {
+          _boardSize = size;
+          _scheduleHighlightAssert(const Duration(milliseconds: 300));
+        }
+        return area;
+      },
+    );
   }
+
 
   /// 探针包专用：量 3 秒帧率并打日志（正式包不编译这段）。
   Widget _perfProbe() {
@@ -1689,6 +1912,44 @@ class _BoardProgress extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 推荐高亮重试后仍失败：浮在 3D 左上角的一行提示，点一下重新断言。
+class _HighlightRetryChip extends StatelessWidget {
+  const _HighlightRetryChip({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: const ValueKey('weld-highlight-retry'),
+      color: const Color(0xCC7A2E00),
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.error_outline_rounded, size: 14, color: Color(0xFFFFD7A8)),
+              SizedBox(width: 5),
+              Text(
+                '高亮失败，点此重试',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFFFFD7A8),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -73,7 +73,7 @@ List<WeldRowMatch> filterWeldRows(
     out.add(item);
   }
   if (sort == WeldSort.recommended) {
-    out.sort((a, b) => compareWeldRecommended(a.row, b.row));
+    return sortWeldRecommendedBy(out, (item) => item.row);
   }
   return out;
 }
@@ -90,7 +90,7 @@ class WeldListEntry {
   bool get isHeader => row == null;
 }
 
-/// 推荐顺序下按尺寸秩插分组头；按位号排序时不插。
+/// 推荐顺序下按封装插分组头；按位号排序时不插。
 List<WeldListEntry> buildWeldListEntries(
   List<WeldRowMatch> rows, {
   WeldSort sort = WeldSort.byRef,
@@ -100,23 +100,32 @@ List<WeldListEntry> buildWeldListEntries(
     return [for (final row in rows) WeldListEntry.row(row)];
   }
   final out = <WeldListEntry>[];
-  int? rank;
+  String? group;
   for (final item in rows) {
-    final currentRank = weldPackageRank(item.row.footprint);
-    if (rank != currentRank) {
-      rank = currentRank;
-      final group = rows.where(
-        (other) => weldPackageRank(other.row.footprint) == currentRank,
-      );
-      final total = group.fold<int>(0, (sum, other) => sum + other.row.need);
+    final family = weldPackageFamily(item.row);
+    final rank = weldPackageRank(item.row.footprint);
+    final chip = weldIsChipFamily(family);
+    final key = chip ? 'chip:$family' : 'rank:$rank';
+    if (key != group) {
+      group = key;
+      final total = rows
+          .where((other) {
+            final otherFamily = weldPackageFamily(other.row);
+            if (chip) {
+              return weldIsChipFamily(otherFamily) && otherFamily == family;
+            }
+            return !weldIsChipFamily(otherFamily) &&
+                weldPackageRank(other.row.footprint) == rank;
+          })
+          .fold<int>(0, (sum, other) => sum + other.row.need);
       out.add(
         WeldListEntry.header(
-          currentRank,
-          '${weldRankLabels[currentRank]} · $total 颗',
+          rank,
+          '${chip ? family : weldRankLabels[rank]} · $total 颗',
         ),
       );
     }
-    if (collapsedRanks.contains(currentRank)) continue;
+    if (collapsedRanks.contains(rank)) continue;
     out.add(WeldListEntry.row(item));
   }
   return out;
@@ -125,5 +134,5 @@ List<WeldListEntry> buildWeldListEntries(
 /// 推荐顺序的一句话说明（页面顶部）。
 String weldSortHint(WeldSort sort) => switch (sort) {
   WeldSort.byRef => '按位号自然序（R2 在 R10 前）',
-  WeldSort.recommended => '小封装优先，同尺寸先焊数量多的',
+  WeldSort.recommended => '量大的阻容先，同封装排在一起',
 };

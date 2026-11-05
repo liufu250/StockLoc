@@ -84,13 +84,9 @@ class WeldSearchHit {
 /// 搜索：[query] 为空时按推荐顺序列出全部组；否则只留命中的组。
 ///
 /// 已焊的组也在结果里（页面把它们放进「已焊接」分组），顺序统一按推荐顺序：
-/// 封装从小到大，同封装用量多的先。
-List<WeldSearchHit> searchWeldRows(
-  Iterable<WeldRowMatch> rows,
-  String query,
-) {
-  final ordered = rows.toList()
-    ..sort((a, b) => compareWeldRecommended(a.row, b.row));
+/// 量大的阻容先，同封装（0603 / 0603S）排在一起。
+List<WeldSearchHit> searchWeldRows(Iterable<WeldRowMatch> rows, String query) {
+  final ordered = sortWeldRecommendedBy(rows, (item) => item.row);
   final text = query.trim();
   if (text.isEmpty) {
     return [for (final item in ordered) WeldSearchHit(item: item)];
@@ -99,9 +95,7 @@ List<WeldSearchHit> searchWeldRows(
   for (final item in ordered) {
     final hit = weldSearchHit(item.row, text);
     if (hit.kinds.isEmpty) continue;
-    out.add(
-      WeldSearchHit(item: item, kinds: hit.kinds, reasons: hit.reasons),
-    );
+    out.add(WeldSearchHit(item: item, kinds: hit.kinds, reasons: hit.reasons));
   }
   return out;
 }
@@ -127,6 +121,11 @@ WeldSearchSections splitWeldSearch(
   for (final hit in hits) {
     (isWelded(hit.item) ? welded : active).add(hit);
   }
+  final recommended = <String, int>{};
+  final ordered = sortWeldRecommendedBy(welded, (hit) => hit.item.row);
+  for (var index = 0; index < ordered.length; index++) {
+    recommended[ordered[index].item.row.token] = index;
+  }
   // ISO8601 字符串直接比大小就是时间先后；没有记录的排在最后
   welded.sort((a, b) {
     final left = weldedAt[a.item.row.token] ?? '';
@@ -134,7 +133,9 @@ WeldSearchSections splitWeldSearch(
     final byTime = right.compareTo(left);
     return byTime != 0
         ? byTime
-        : compareWeldRecommended(a.item.row, b.item.row);
+        : (recommended[a.item.row.token] ?? 0).compareTo(
+            recommended[b.item.row.token] ?? 0,
+          );
   });
   return WeldSearchSections(active: active, welded: welded);
 }
