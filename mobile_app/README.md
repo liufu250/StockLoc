@@ -22,13 +22,19 @@ Flutter 手机 App：本地 SQLite 优先（电脑不在线也能查、能改）
 ## 启动页与图标
 
 - 启动动画在 `lib/splash.dart`：库位格子阵列（3×3，有货浅蓝 / 空格白 / 右上角蓝框=选中）
-  淡入 → 镜头推进右上角那格 → 化成一整片底色 → 名字淡入。最短停留 1.5s（`_RootSwitch`）。
+  静止 0.45s → 镜头推进右上角那格 → 化成一整片底色（总长 1.8s，**不显示文字**）。
+  播完由 `SplashScreen.onDone` 回调通知 `_RootSwitch` 切页面，不再按固定时长切。
+- 动画要等引擎**真的画出 3 帧**再起表（`_waitFrames`）：冷启动第一帧很晚，
+  按时间起表会让动画在 1~2 帧里跑完，看起来就是「闪一下再放大」甚至看不到 logo。
+  logo 第一帧就是完全不透明（不做淡入），同理。
 - 缩放用 painter 里的 `canvas.scale`，**不要**用 `Transform.scale` 放大几十倍：
   后者先光栅化再放大，圆角会糊成团（1.1.14 前踩过）。
-- 桌面图标 / Android 12 系统启动图是同一个图形：`android/app/src/main/res/mipmap-*`
+- 桌面图标用的还是同一个图形：`android/app/src/main/res/mipmap-*`
   （旧版 `ic_launcher.png` + 自适应 `mipmap-anydpi-v26/ic_launcher.xml` + `ic_launcher_foreground.png`），
   由 `C:\Users\OMEN\AppData\Local\Temp\opencode\gen_icons.py` 批量生成，改图形要两边一起改。
-- 冷启动窗口底色 `@color/splash_bg` 与启动页第一帧一致（浅色白 / 深色卡片色），避免闪一下。
+- 冷启动窗口底色 `@color/splash_bg` 与启动页第一帧一致（浅色白 / 深色卡片色）。
+- Android 12+ 的系统启动图不再画图标（`values-v31/styles.xml` 里 `windowSplashScreenAnimatedIcon`
+  指向透明的 `@drawable/splash_icon_blank`），否则会先闪一下系统图标再开始 Flutter 的动画。
 
 ## 构建
 

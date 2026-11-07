@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -99,33 +97,22 @@ class _RootSwitch extends StatefulWidget {
 }
 
 class _RootSwitchState extends State<_RootSwitch> {
-  /// 动画放完再停 250ms，名字才看得见。
-  static const Duration _splashMin = Duration(milliseconds: 1500);
-  bool _minElapsed = false;
-  Timer? _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer(_splashMin, () {
-      if (mounted) setState(() => _minElapsed = true);
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
+  /// 启动动画自己会回调（放完才切），不再用固定计时：
+  /// 首帧渲染慢的时候，按时间切会把动画腰斩，看起来就像「闪一下」。
+  bool _splashDone = false;
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    final splash = app.booting || !_minElapsed;
+    final splash = app.booting || !_splashDone;
 
     final Widget page;
     if (splash) {
-      page = const SplashScreen();
+      page = SplashScreen(
+        onDone: () {
+          if (mounted && !_splashDone) setState(() => _splashDone = true);
+        },
+      );
     } else if (app.mode == SyncMode.none) {
       page = const LoginPage();
     } else if (app.mode == SyncMode.lan && app.session == null) {

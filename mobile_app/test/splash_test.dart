@@ -3,48 +3,59 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:stockloc_mobile/splash.dart';
 import 'package:stockloc_mobile/theme.dart';
 
-Widget _host(Brightness brightness) => MaterialApp(
+Widget _host(Brightness brightness, {VoidCallback? onDone}) => MaterialApp(
       theme: buildAppTheme(brightness: brightness),
-      home: const SplashScreen(),
+      home: SplashScreen(onDone: onDone),
     );
 
+/// 启动页会先空转几帧等引擎热起来，测试里手动推过去。
+Future<void> _warmUp(WidgetTester tester) async {
+  for (var i = 0; i < 3; i++) {
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+}
+
 void main() {
-  testWidgets('启动页：先格子阵列，后名字淡入', (tester) async {
-    await tester.pumpWidget(_host(Brightness.light));
+  testWidgets('启动页：先看到库位格子，放完才回调 onDone', (tester) async {
+    var done = false;
+    await tester.pumpWidget(_host(Brightness.light, onDone: () => done = true));
 
-    // 第一帧就有 logo，而且是库位格子（不是转圈/白屏）
+    // 第一帧就是库位格子阵列（不是转圈、也不是白屏）
     expect(find.byType(SlotGridMark), findsOneWidget);
-    expect(find.text('库位管家'), findsNothing);
 
-    // 放大阶段：logo 还在，名字还没出
-    await tester.pump(const Duration(milliseconds: 600));
+    await _warmUp(tester);
+    expect(done, isFalse);
+
+    // 放大过程中还在，且不会提前切页面
+    await tester.pump(const Duration(milliseconds: 800));
     expect(find.byType(SlotGridMark), findsOneWidget);
-    expect(find.text('库位管家'), findsNothing);
+    expect(done, isFalse);
 
-    // 放大交给底色之后名字淡入
-    await tester.pump(const Duration(milliseconds: 700));
+    // 放完才回调，页面由外层切
+    await tester.pump(kSplashDuration + const Duration(milliseconds: 100));
+    expect(done, isTrue);
     expect(find.byType(SlotGridMark), findsNothing);
-    expect(find.text('库位管家'), findsOneWidget);
-    expect(find.text('元件库存 · 焊接辅助'), findsOneWidget);
 
     await tester.pumpAndSettle();
   });
 
-  testWidgets('启动页：深色模式用深色底，不报错', (tester) async {
+  testWidgets('启动页：深色模式用卡片色底，不刺眼', (tester) async {
     await tester.pumpWidget(_host(Brightness.dark));
     expect(find.byType(SlotGridMark), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 1500));
 
     final box = tester.widget<ColoredBox>(
-      find.descendant(
-        of: find.byType(SplashScreen),
-        matching: find.byType(ColoredBox),
-      ).first,
+      find
+          .descendant(
+            of: find.byType(SplashScreen),
+            matching: find.byType(ColoredBox),
+          )
+          .first,
     );
-    // 深色下放大铺满的是卡片色（不是纯白，否则刺眼）
     expect(box.color, ApplePalette.dark.card);
     expect(ApplePalette.dark.card, isNot(Colors.white));
 
+    await _warmUp(tester);
+    await tester.pump(kSplashDuration + const Duration(milliseconds: 100));
     await tester.pumpAndSettle();
   });
 }

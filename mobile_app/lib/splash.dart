@@ -2,23 +2,29 @@ import 'package:flutter/material.dart';
 
 import 'theme.dart';
 
-/// 启动页：小 logo（库位格子阵列）→ **推进右上角那格** → 化成一整片底色 → 名字淡入。
+/// 启动页：库位格子阵列 → 镜头推进右上角那格 → 化成一整片底色。
 ///
 /// 时间线（总长 [kSplashDuration]）：
-/// - 0–24%：logo 淡入，0.92 → 1.0
-/// - 24–74%：镜头朝右上角那格（选中格）推进：格子按矢量放大，
-///           锚点从原位滑到屏幕中心，最后整屏都是这一格的白色内部
-/// - 66–84%：格子淡出 → 只剩一片底色
-/// - 78–100%：名字与副标题淡入，上移 6px
+/// - 0–25%：logo 静止，先让人看清
+/// - 25–83%：镜头朝右上角那格（选中格）推进：格子按矢量放大，
+///           锚点滑到屏幕中心，最后整屏都是这一格的内部
+/// - 83–100%：格子淡出 → 只剩一片底色
 ///
-/// 缩放交给 painter 里的 canvas 变换，不是 Transform.scale：
-/// 后者会把整个 widget 先光栅化再放大，倍数一大圆角就糊成团（1.1.14 踩过）。
+/// 缩放交给 painter 里的 canvas 变换，不是 Transform.scale：后者会把整个
+/// widget 先光栅化再放大，倍数一大圆角就糊成团（踩过）。
 ///
-/// 只在冷启动、`AppState.booting` 期间显示。
-const Duration kSplashDuration = Duration(milliseconds: 1250);
+/// **第一帧就是完整 logo**（不做淡入）：开机时渲染很忙、前几帧可能被丢掉，
+/// 淡入的话第一帧永远是「一片白」，下一帧又直接跳到结尾——看起来就是
+/// 「闪一下再放大」。静止段也给足 450ms，即使掉几帧也还看得到 logo。
+///
+/// 只在冷启动、`AppState.booting` 期间显示；放完回调 [SplashScreen.onDone]。
+const Duration kSplashDuration = Duration(milliseconds: 1800);
 
 class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key});
+  const SplashScreen({super.key, this.onDone});
+
+  /// 动画播完（且首帧真的显示过一段）之后回调，由外层决定什么时候切页面。
+  final VoidCallback? onDone;
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();
@@ -29,7 +35,37 @@ class _SplashScreenState extends State<SplashScreen>
   late final AnimationController _play = AnimationController(
     vsync: this,
     duration: kSplashDuration,
-  )..forward();
+  );
+
+  /// 先让引擎真的画出几帧再起表。
+  ///
+  /// 冷启动时第一帧往往要等很久才出来；动画从那一刻开始计时，下一帧可能
+  /// 已经是 1 秒后了——直接跳到结尾，看起来就是「闪一下再放大」（甚至压根
+  /// 没看到 logo）。等画过 [_warmupFrames] 帧，这段时间里显示的都是静止的
+  /// logo，保证「先看到 logo」这一步不会丢。
+  static const int _warmupFrames = 3;
+  int _drawn = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _waitFrames();
+  }
+
+  void _waitFrames() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _drawn++;
+      if (_drawn < _warmupFrames) {
+        WidgetsBinding.instance.scheduleFrame();
+        _waitFrames();
+        return;
+      }
+      _play.forward().whenCompleteOrCancel(() {
+        if (mounted) widget.onDone?.call();
+      });
+    });
+  }
 
   @override
   void dispose() {
@@ -48,80 +84,42 @@ class _SplashScreenState extends State<SplashScreen>
       child: LayoutBuilder(
         builder: (context, box) {
           const base = 118.0;
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              AnimatedBuilder(
-                animation: _play,
-                builder: (context, _) {
-                  final t = _play.value;
+          return AnimatedBuilder(
+            animation: _play,
+            builder: (context, _) {
+              final t = _play.value;
 
-                  final inT =
-                      Curves.easeOutCubic.transform((t / 0.24).clamp(0.0, 1.0));
-                  final zoomT = Curves.easeInCubic
-                      .transform(((t - 0.24) / 0.50).clamp(0.0, 1.0));
-                  final outT = Curves.easeIn
-                      .transform(((t - 0.66) / 0.18).clamp(0.0, 1.0));
+              // 前 450ms 静止（看清 logo），之后 1s 推镜头，最后 320ms 化进底色。
+              final zoomT = Curves.easeInCubic
+                  .transform(((t - 0.25) / 0.58).clamp(0.0, 1.0));
+              final outT =
+                  Curves.easeIn.transform(((t - 0.83) / 0.17).clamp(0.0, 1.0));
 
-                  final opacity = (inT * (1 - outT)).clamp(0.0, 1.0);
-                  if (outT >= 1) return const SizedBox.shrink();
+              final opacity = (1 - outT).clamp(0.0, 1.0);
+              if (t >= 1) return const SizedBox.shrink();
 
-                  // 放大到「选中格的白色内部正好铺满屏幕」为止：再多蓝框就会
-                  // 停在屏幕边上变成两条蓝带，再少就盖不满。
-                  final zoomMax = slotGridCoverZoom(box.biggest, base);
+              // 放大到「选中格的内部正好铺满屏幕」为止：再多蓝框会停在屏幕边上
+              // 变成两条蓝带，再少就盖不满。
+              final zoomMax = slotGridCoverZoom(box.biggest, base);
+              final zoom = 1 + (zoomMax - 1) * zoomT;
 
-                  return SlotGridMark(
-                    size: box.biggest,
-                    base: base,
-                    opacity: opacity,
-                    zoom: (0.92 + 0.08 * inT) + (zoomMax - 0.92) * zoomT,
-                    // 锚点从原位滑到画布中心
-                    focusSlide: zoomT,
-                    surface: sheet,
-                  );
-                },
-              ),
-              Center(
-                child: AnimatedBuilder(
-                  animation: _play,
-                  builder: (context, _) {
-                    final t = _play.value;
-                    final textT = Curves.easeOutCubic
-                        .transform(((t - 0.78) / 0.22).clamp(0.0, 1.0));
-                    if (textT <= 0.001) return const SizedBox.shrink();
-                    return Opacity(
-                      opacity: textT,
-                      child: Transform.translate(
-                        offset: Offset(0, 6 * (1 - textT)),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              '库位管家',
-                              style: TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.2,
-                                color: p.text,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              '元件库存 · 焊接辅助',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                letterSpacing: 2.4,
-                                color: p.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
+              // 推进时其它格子先溶掉，蓝框再快一点：它们横穿屏幕时像蓝带。
+              final restFade = (1 - zoomT) * (1 - zoomT);
+              final frameFade = (1 - zoomT * 2.5).clamp(0.0, 1.0);
+
+              return Center(
+                child: SlotGridMark(
+                  size: box.biggest,
+                  base: base,
+                  opacity: opacity,
+                  zoom: zoom,
+                  focusSlide: zoomT,
+                  restFade: restFade,
+                  frameFade: frameFade,
+                  surface: sheet,
                 ),
-              ),
-            ],
+              );
+            },
           );
         },
       ),
@@ -133,9 +131,6 @@ class _SplashScreenState extends State<SplashScreen>
 const Offset slotGridFocus = Offset(0.732, 0.268);
 
 /// 选中格的白色内部边长占格阵边长的比例（格阵 66% / 3 列，扣掉一格蓝框）。
-///
-/// 格阵边长 = 0.66s，格间距 = 0.055×0.66s，单格 ≈ 0.196s；
-/// 蓝框线宽 0.026s（两侧各一半压进格内），剩下能看的白色内部 ≈ 0.144s。
 const double slotGridInnerRatio = 0.144;
 
 /// 要让「选中格内部」铺满 [screen]，需要放大多少倍。
@@ -156,6 +151,8 @@ class SlotGridMark extends StatelessWidget {
     this.opacity = 1,
     this.zoom = 1,
     this.focusSlide = 0,
+    this.restFade = 1,
+    this.frameFade = 1,
     this.surface,
   });
 
@@ -174,6 +171,12 @@ class SlotGridMark extends StatelessWidget {
   /// 选中格从原位滑动到画布中心：0 = 原位，1 = 居中。
   final double focusSlide;
 
+  /// 选中格以外那些格子的不透明度（推进时先淡掉）。
+  final double restFade;
+
+  /// 选中格蓝框的不透明度（推进时先淡掉，别在屏幕边上留下蓝带）。
+  final double frameFade;
+
   /// 底板颜色（桌面图标用）。
   final Color? surface;
 
@@ -190,6 +193,8 @@ class SlotGridMark extends StatelessWidget {
           opacity: opacity,
           zoom: zoom,
           focusSlide: focusSlide,
+          restFade: restFade,
+          frameFade: frameFade,
         ),
       ),
     );
@@ -204,6 +209,8 @@ class _SlotGridPainter extends CustomPainter {
     required this.opacity,
     required this.zoom,
     required this.focusSlide,
+    required this.restFade,
+    required this.frameFade,
   });
 
   final ApplePalette palette;
@@ -222,6 +229,12 @@ class _SlotGridPainter extends CustomPainter {
 
   /// 选中格滑向画布中心的进度 0..1。
   final double focusSlide;
+
+  /// 选中格以外那些格子的不透明度。
+  final double restFade;
+
+  /// 选中格蓝框的不透明度。
+  final double frameFade;
 
   /// 行优先：1 = 有货的库位，0 = 空格位，2 = 选中（蓝框）。
   static const List<int> _layout = [
@@ -265,11 +278,9 @@ class _SlotGridPainter extends CustomPainter {
     final cell = (side - gap * 2) / 3;
     final radius = Radius.circular(cell * 0.16);
     final hair = s * 0.010;
-    // 推进到格子里时，其它格子和蓝框要比格子内部更快溶掉：
-    // 它们的边横穿屏幕时会看起来像一条蓝带，所以按三次方衰减。
-    final rest = (1 - focusSlide).clamp(0.0, 1.0);
-    final restFade = rest * rest * rest;
-    final frameFade = (1 - focusSlide * 3).clamp(0.0, 1.0);
+    // 推进时其它格子和蓝框先溶掉：放大后它们的边会横穿屏幕，看起来像蓝带。
+    final rest = restFade.clamp(0.0, 1.0);
+    final frame = frameFade.clamp(0.0, 1.0);
 
     for (var r = 0; r < 3; r++) {
       for (var c = 0; c < 3; c++) {
@@ -292,26 +303,24 @@ class _SlotGridPainter extends CustomPainter {
               ..style = PaintingStyle.stroke
               ..strokeWidth = s * 0.026
               ..color = palette.accent.withValues(
-                alpha: palette.accent.a * opacity * frameFade,
+                alpha: palette.accent.a * opacity * frame,
               ),
           );
         } else {
-          final a = opacity * restFade;
+          final a = opacity * rest;
           canvas.drawRRect(
             box,
             Paint()
-              ..color = (v == 1 ? filled : empty).withValues(
-                alpha: (v == 1 ? filled : empty).a * a,
-              ),
+              ..color = (v == 1 ? filled : empty)
+                  .withValues(alpha: (v == 1 ? filled : empty).a * a),
           );
           canvas.drawRRect(
             box,
             Paint()
               ..style = PaintingStyle.stroke
               ..strokeWidth = hair
-              ..color = (v == 1 ? filledLine : emptyLine).withValues(
-                alpha: (v == 1 ? filledLine : emptyLine).a * a,
-              ),
+              ..color = (v == 1 ? filledLine : emptyLine)
+                  .withValues(alpha: (v == 1 ? filledLine : emptyLine).a * a),
           );
         }
       }
@@ -328,5 +337,7 @@ class _SlotGridPainter extends CustomPainter {
       old.base != base ||
       old.opacity != opacity ||
       old.zoom != zoom ||
-      old.focusSlide != focusSlide;
+      old.focusSlide != focusSlide ||
+      old.restFade != restFade ||
+      old.frameFade != frameFade;
 }
