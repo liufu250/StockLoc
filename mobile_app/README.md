@@ -23,7 +23,10 @@ Flutter 手机 App：本地 SQLite 优先（电脑不在线也能查、能改）
 
 - 启动动画在 `lib/splash.dart`：库位格子阵列（3×3，有货浅蓝 / 空格白 / 右上角蓝框=选中）
   静止 0.45s → 镜头推进右上角那格 → 化成一整片底色（总长 1.8s，**不显示文字**）。
-  播完由 `SplashScreen.onDone` 回调通知 `_RootSwitch` 切页面，不再按固定时长切。
+  播完由 `SplashScreen.onDone` 回调通知 `_RootSwitch`，不再按固定时长切。
+- 启动页放完后**不直接替换页面**：`_RootSwitch` 把它当覆盖层，主界面先在下面排好版、
+  画过一帧（`addPostFrameCallback` 里置 `_pageReady`），再用 `AnimatedOpacity` 420ms
+  淡出白色。直接 `AnimatedSwitcher` 换页是「白闪 → 直接出主页」，很生硬。
 - 动画要等引擎**真的画出 3 帧**再起表（`_waitFrames`）：冷启动第一帧很晚，
   按时间起表会让动画在 1~2 帧里跑完，看起来就是「闪一下再放大」甚至看不到 logo。
   logo 第一帧就是完全不透明（不做淡入），同理。
