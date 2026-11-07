@@ -19,6 +19,17 @@ Flutter 手机 App：本地 SQLite 优先（电脑不在线也能查、能改）
 真服务验收：`flutter test test/offline_e2e_test.dart`（会起 `tool/mobile_test_server.py`，
 用临时库副本走「快照 → 断网改一格 → 重启 → 回网同步」，并断言 `ops` / `stock_log` 增加）。
 
+## 启动页与图标
+
+- 启动动画在 `lib/splash.dart`：库位格子阵列（3×3，有货浅蓝 / 空格白 / 右上角蓝框=选中）
+  淡入 → 镜头推进右上角那格 → 化成一整片底色 → 名字淡入。最短停留 1.5s（`_RootSwitch`）。
+- 缩放用 painter 里的 `canvas.scale`，**不要**用 `Transform.scale` 放大几十倍：
+  后者先光栅化再放大，圆角会糊成团（1.1.14 前踩过）。
+- 桌面图标 / Android 12 系统启动图是同一个图形：`android/app/src/main/res/mipmap-*`
+  （旧版 `ic_launcher.png` + 自适应 `mipmap-anydpi-v26/ic_launcher.xml` + `ic_launcher_foreground.png`），
+  由 `C:\Users\OMEN\AppData\Local\Temp\opencode\gen_icons.py` 批量生成，改图形要两边一起改。
+- 冷启动窗口底色 `@color/splash_bg` 与启动页第一帧一致（浅色白 / 深色卡片色），避免闪一下。
+
 ## 构建
 
 ```powershell

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -5,6 +7,7 @@ import 'cloud/cloud_session.dart';
 import 'pages/home_page.dart';
 import 'pages/login_page.dart';
 import 'session.dart';
+import 'splash.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -86,33 +89,58 @@ class _StockLocAppState extends State<StockLocApp> with WidgetsBindingObserver {
 
 /// 选过使用方式就进主界面：本地库先给数据，网络在后台同步。
 /// 什么都没选（或退出登录）才回登录页。
-class _RootSwitch extends StatelessWidget {
+///
+/// 启动页至少播完整套动画（1.15s）再切走：数据早就就绪时也不会只闪一下 logo。
+class _RootSwitch extends StatefulWidget {
   const _RootSwitch();
+
+  @override
+  State<_RootSwitch> createState() => _RootSwitchState();
+}
+
+class _RootSwitchState extends State<_RootSwitch> {
+  /// 动画放完再停 250ms，名字才看得见。
+  static const Duration _splashMin = Duration(milliseconds: 1500);
+  bool _minElapsed = false;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(_splashMin, () {
+      if (mounted) setState(() => _minElapsed = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    if (app.booting) return const _Splash();
-    if (app.mode == SyncMode.none) return const LoginPage();
-    if (app.mode == SyncMode.lan && app.session == null) {
-      return const LoginPage();
+    final splash = app.booting || !_minElapsed;
+
+    final Widget page;
+    if (splash) {
+      page = const SplashScreen();
+    } else if (app.mode == SyncMode.none) {
+      page = const LoginPage();
+    } else if (app.mode == SyncMode.lan && app.session == null) {
+      page = const LoginPage();
+    } else {
+      page = const HomeShell();
     }
-    return const HomeShell();
-  }
-}
 
-class _Splash extends StatelessWidget {
-  const _Splash();
-
-  @override
-  Widget build(BuildContext context) {
-    return const Scaffold(
-      body: Center(
-        child: SizedBox(
-          width: 22,
-          height: 22,
-          child: CircularProgressIndicator(strokeWidth: 2),
-        ),
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 260),
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      child: KeyedSubtree(
+        key: ValueKey<bool>(splash),
+        child: page,
       ),
     );
   }

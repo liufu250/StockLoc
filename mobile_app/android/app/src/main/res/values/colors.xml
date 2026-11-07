@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 桌面图标底色：和启动页 logo 的浅色底一致 -->
+    <color name="launcher_bg">#F4F8FE</color>
+    <!-- 冷启动时系统窗口的底色：和 Flutter 启动页第一帧一致（白），切换时不闪 -->
+    <color name="splash_bg">#FFFFFF</color>
+</resources>
