@@ -59,20 +59,36 @@ void main() {
       // 4 个采样点里 1 个黑：平均 191.25 → 白
       final one = whiteRgba(2, 2);
       blacken(one, 2, 0, 0);
-      expect(monoFromRgba(one, 1, 1).isBlack(0, 0), isFalse);
+      expect(monoFromRgba(one, 1, 1, scale: 2).isBlack(0, 0), isFalse);
 
       // 一半黑：127.5 → 仍然是黑（<128）
       final half = whiteRgba(2, 2);
       blacken(half, 2, 0, 0);
       blacken(half, 2, 1, 0);
-      expect(monoFromRgba(half, 1, 1).isBlack(0, 0), isTrue);
+      expect(monoFromRgba(half, 1, 1, scale: 2).isBlack(0, 0), isTrue);
 
       // 3/4 黑：63.75 → 黑
       final most = whiteRgba(2, 2);
       blacken(most, 2, 0, 0);
       blacken(most, 2, 1, 0);
       blacken(most, 2, 0, 1);
-      expect(monoFromRgba(most, 1, 1).isBlack(0, 0), isTrue);
+      expect(monoFromRgba(most, 1, 1, scale: 2).isBlack(0, 0), isTrue);
+    });
+
+    test('默认 4×4 平均：16 个采样点里 7 个黑仍是白，8 个黑才记黑', () {
+      final seven = whiteRgba(4, 4);
+      for (var i = 0; i < 7; i++) {
+        blacken(seven, 4, i, 0);
+      }
+      // 7/16 黑 → 平均 143.4 → 白
+      expect(monoFromRgba(seven, 1, 1).isBlack(0, 0), isFalse);
+
+      final eight = whiteRgba(4, 4);
+      for (var i = 0; i < 8; i++) {
+        blacken(eight, 4, i, 0);
+      }
+      // 8/16 黑 → 平均 127.5 → 黑
+      expect(monoFromRgba(eight, 1, 1).isBlack(0, 0), isTrue);
     });
 
     test('灰度阈值 128', () {

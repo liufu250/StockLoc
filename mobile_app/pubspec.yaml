@@ -2,7 +2,7 @@ name: stockloc_mobile
 description: "库位管家 StockLoc 手机端（可离线查询与修改）"
 publish_to: 'none'
 
-version: 1.1.16+27
+version: 1.1.17+28
 
 environment:
   sdk: ^3.13.7
@@ -27,6 +27,7 @@ dependencies:
   webview_flutter: ^4.14.1 # 焊接辅助：内嵌立创导出的离线 HTML（3D/简图是页面自带的 WebGL）
   webview_flutter_android: ^4.14.1 # 焊接辅助：Android WebView 的硬件加速/媒体策略（直接用到就显式声明）
   file_selector: ^1.1.0 # 焊接辅助：系统文件选择器导入 InteractiveBOM HTML
+  image_picker: ^1.2.4
 
 dev_dependencies:
   flutter_test:

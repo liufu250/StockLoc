@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..printing import printer_online
+from .label import DEFAULT_HALFTONE, HALFTONE_CHOICES, halftone_key
 from .printer_ble import (
     BLE_PROFILE_CHOICES,
     BleTask,
@@ -30,6 +31,13 @@ from .printer_ble import (
 )
 
 _BLE_TASKS: set = set()
+
+_HALFTONE_HINTS = {
+    "auto": "USB 交给打印机驱动做半色调；蓝牙用清晰阈值。",
+    "threshold": "超采样后按 128 灰度切黑白，边缘最锐利。",
+    "floyd": "误差扩散，斜边更柔和；小字可能略有噪点。",
+    "bayer": "有序抖动，灰度过渡均匀；小字可能发花。",
+}
 
 
 def _looks_like_printer(name: str) -> bool:
@@ -104,6 +112,21 @@ class PrintSettingsDialog(QDialog):
             max(0, self.dpi.findData(int(self.settings.value("dpi", 203) or 203)))
         )
 
+        # 打印时的抗锯齿（灰度 → 黑白）算法；两路打印机都吃这个设置。
+        self.halftone = QComboBox()
+        self.halftone.setMinimumWidth(250)
+        for key, label in HALFTONE_CHOICES:
+            self.halftone.addItem(label, key)
+        self.halftone.setCurrentIndex(
+            max(
+                0,
+                self.halftone.findData(
+                    halftone_key(self.settings.value("halftone", DEFAULT_HALFTONE))
+                ),
+            )
+        )
+        self.halftone.currentIndexChanged.connect(self._sync_halftone_hint)
+
         self.offset_x = QDoubleSpinBox()
         self.offset_y = QDoubleSpinBox()
         for box, key in ((self.offset_x, "offset_x"), (self.offset_y, "offset_y")):
@@ -144,6 +167,10 @@ class PrintSettingsDialog(QDialog):
             max(0, self.ble_profile.findData(saved_profile))
         )
 
+        self.halftone_hint = QLabel("")
+        self.halftone_hint.setObjectName("hint")
+        self.halftone_hint.setWordWrap(True)
+
         self.hint = QLabel("")
         self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
@@ -155,6 +182,8 @@ class PrintSettingsDialog(QDialog):
         form.addRow("USB 打印机", self.usb_box)
         form.addRow("状态", status_row)
         form.addRow("分辨率", self.dpi)
+        form.addRow("抗锯齿", self.halftone)
+        form.addRow("", self.halftone_hint)
         form.addRow("偏移", offset_row)
         form.addRow("间隙", self.gap)
         form.addRow("份数", self.copies)
@@ -176,6 +205,7 @@ class PrintSettingsDialog(QDialog):
 
         self.reload_bt()
         self.reload_usb()
+        self._sync_halftone_hint()
         self._sync_transport()
 
     # ---------------- 设备列表 ----------------
@@ -269,6 +299,10 @@ class PrintSettingsDialog(QDialog):
         )
         self._unchecked()
 
+    def _sync_halftone_hint(self, *_args) -> None:
+        key = str(self.halftone.currentData() or DEFAULT_HALFTONE)
+        self.halftone_hint.setText(_HALFTONE_HINTS.get(key, ""))
+
     def _unchecked(self, *_args) -> None:
         if self.transport_bt.isChecked():
             text = "未检测" if self.bt_printer.currentData() else "没有找到蓝牙打印机"
@@ -347,6 +381,9 @@ class PrintSettingsDialog(QDialog):
             self.settings.setValue("printer", name)
         self.settings.setValue("transport", "bt" if self.transport_bt.isChecked() else "usb")
         self.settings.setValue("dpi", int(self.dpi.currentData() or 203))
+        self.settings.setValue(
+            "halftone", halftone_key(self.halftone.currentData())
+        )
         self.settings.setValue("offset_x", self.offset_x.value())
         self.settings.setValue("offset_y", self.offset_y.value())
         self.settings.setValue("gap", self.gap.value())

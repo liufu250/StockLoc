@@ -162,7 +162,9 @@ class PcModesTest(unittest.TestCase):
 
         panel._cell_clicked(0, 0)
         QTest.qWait(220)
-        self.assertEqual(len(calls), 1, "第二次点击不应再调用 3D")
+        # 第二次点击仍要重新发一次 3D 聚焦；同时按普通行为展开。
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[-1], self.token)
         self.assertEqual(panel._expanded_shown, 0)
         self.assertEqual(panel.table.rowCount(), 3)
         inline = panel._inline_table
@@ -187,7 +189,8 @@ class PcModesTest(unittest.TestCase):
             (self.boxes["温度计 19"], 0, 0),
         )
         self.assertEqual(panel._expanded_shown, 0)
-        self.assertEqual(len(calls), 1)
+        # 主行第二次点击已经再聚焦一次；展开表里的库位行切换不再发 3D。
+        self.assertEqual(len(calls), 2)
         inline = panel._inline_table
         self.assertEqual(inline.item(2, 0).data(Qt.ItemDataRole.UserRole), "active")
 
@@ -676,21 +679,23 @@ store.conn.close()
         self.assertEqual(state["qty"], before - self.row.usage)
         self.assertIn(self.token, self.page._welded)
         self.assertIsNone(panel._inline)
+        self.assertEqual(panel.welded.count(), 1)
+        self.assertNotIn(self.token, [tok for _row, tok in panel._shown])
 
-        row_index = next(
-            i for i, (_row, tok) in enumerate(panel._shown) if tok == self.token
-        )
-        panel._click_token = ""
-        panel._cell_clicked(row_index, 0)
-        panel._cell_clicked(row_index, 0)
-        QTest.qWait(220)
-        button = panel._inline.findChild(wp.QPushButton, "weldInlineConfirm")
+        panel.welded.set_expanded(True)
+        panel.welded.table.cellClicked.emit(0, 0)
+        panel.welded.table.cellClicked.emit(0, 0)
+        QTest.qWait(150)
+        button = panel.welded._inline_confirm
+        self.assertIsNotNone(button)
         self.assertEqual(button.text(), "取消已焊并恢复库存")
         button.click()
-        QTest.qWait(220)
+        QTest.qWait(150)
         state = self.store.slot_state(slot.box_id, slot.row, slot.col)
         self.assertEqual(state["qty"], before)
         self.assertNotIn(self.token, self.page._welded)
+        self.assertEqual(panel.welded.count(), 0)
+        self.assertEqual(panel.table.rowCount(), 2)
 
     def test_inline_candidate_only_disables_confirm(self) -> None:
         panel = self.page.panel
@@ -743,23 +748,58 @@ store.conn.close()
         self.assertIn(self.token, self.page._welded)
         self.assertIn(self.token, self.page._pending_welds)
         self.assertIsNone(panel._inline)
+        self.assertEqual(panel.welded.count(), 1)
 
-        row_index = next(
-            i for i, (_row, tok) in enumerate(panel._shown) if tok == self.token
-        )
-        panel._click_token = ""
-        panel._cell_clicked(row_index, 0)
-        panel._cell_clicked(row_index, 0)
-        QTest.qWait(220)
-        inline = panel._inline_table
+        panel.welded.set_expanded(True)
+        panel.welded.table.cellClicked.emit(0, 0)
+        panel.welded.table.cellClicked.emit(0, 0)
+        QTest.qWait(150)
+        inline = panel.welded._inline_table
         inline.cellClicked.emit(4, 0)
         _app.processEvents()
-        button = panel._inline.findChild(wp.QPushButton, "weldInlineConfirm")
+        button = panel.welded._inline_confirm
         self.assertEqual(button.text(), "取消已焊并恢复库存")
         button.click()
-        QTest.qWait(220)
+        QTest.qWait(150)
         self.assertEqual(self.store.pending_qtys()["13K-0603"], 10)
         self.assertNotIn(self.token, self.page._welded)
+
+    def test_pending_and_candidate_cell_widgets_are_clickable(self) -> None:
+        self.store.create_pending_batch(
+            "第一批", "入库页", [("13K-0603", 10)]
+        )
+        self.page._refresh_panel()
+        panel = self.page.panel
+        panel.set_mode("search")
+        _app.processEvents()
+
+        # 4K7：没有匹配库位，只有候选行；点候选格应选中它
+        panel._cell_clicked(1, 0)
+        panel._cell_clicked(1, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        self.assertIsNotNone(inline)
+        candidate = inline.cellWidget(1, 0)
+        self.assertIsNotNone(candidate)
+        QTest.mouseClick(candidate, Qt.MouseButton.LeftButton)
+        _app.processEvents()
+        self.assertEqual(inline.selected_kind(), "candidate")
+
+        # 13K：点待入库格应像普通库位行一样选中，确认按钮可用
+        panel._collapse_inline(animate=False)
+        panel._cell_clicked(0, 0)
+        panel._cell_clicked(0, 0)
+        QTest.qWait(220)
+        inline = panel._inline_table
+        self.assertIsNotNone(inline)
+        pending_row = inline.rowCount() - 1
+        pending = inline.cellWidget(pending_row, 0)
+        self.assertIsNotNone(pending)
+        QTest.mouseClick(pending, Qt.MouseButton.LeftButton)
+        _app.processEvents()
+        self.assertEqual(inline.selected_kind(), "pending")
+        button = panel._inline.findChild(wp.QPushButton, "weldInlineConfirm")
+        self.assertTrue(button.isEnabled())
 
     # ---- 9. 推荐模式点空白不清高亮；搜索模式清一次 ----
     def test_recommend_blank_keeps_highlight_and_search_blank_clears(self) -> None:

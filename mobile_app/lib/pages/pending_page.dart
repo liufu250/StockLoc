@@ -6,6 +6,7 @@ import '../models.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'photo_pending_page.dart';
 
 /// 待入库：读本地库；改数量 / 增删都先落本机，回网自动同步。
 class PendingPage extends StatefulWidget {
@@ -200,6 +201,16 @@ class _PendingPageState extends State<PendingPage> {
                 ),
               ),
               const SizedBox(width: 8),
+              IconButton.filledTonal(
+                tooltip: '拍照入待入库',
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const PhotoPendingPage(),
+                  ),
+                ),
+                icon: const Icon(Icons.photo_camera_outlined, size: 20),
+              ),
+              const SizedBox(width: 6),
               FilledButton.tonalIcon(
                 onPressed: _add,
                 icon: const Icon(Icons.add_rounded, size: 18),
@@ -230,7 +241,8 @@ class _PendingPageState extends State<PendingPage> {
                       if (!_loading && _error == null)
                         const EmptyHint(
                           icon: Icons.inbox_rounded,
-                          text: '待入库是空的。\n电脑上或这里新增的待入库都会出现在这里。',
+                          text: '待入库是空的。\n电脑上或这里新增的待入库都会出现在这里；'
+                              '也可以点右上相机拍照加入。',
                         ),
                     ],
                   )

@@ -422,6 +422,37 @@ class WeldRow:
         return fmt_qty(total) + suffix
 
 
+def row_passive(row: WeldRow) -> tuple[str, float] | None:
+    """一行 BOM 的阻容值和类型；「0」按封装是 R 开头的当 0Ω。"""
+    passive = parse_passive_text(row.value)
+    if passive is None and plain(row.value) in {"0", "0R", "0Ω", "0Ω"}:
+        if re.match(r"^\s*R", row.footprint, re.IGNORECASE):
+            passive = ("R", 0.0)
+    if passive is None:
+        passive = parse_passive_text(row.model)
+    return passive
+
+
+def row_package(row: WeldRow) -> str:
+    """一行的封装组键：0603 / 0603S / R0603 / 1608 都归到 0603。"""
+    return (
+        pkg_key(row.footprint)
+        or pkg_from_pn(row.value)
+        or pkg_from_pn(row.model)
+    )
+
+
+def row_value_key(row: WeldRow) -> tuple:
+    """同封装里再按「值」分组：100nF 与 0.1uF 算同一个值，挨在一起。"""
+    passive = row_passive(row)
+    if passive is not None:
+        kind, value = passive
+        # 12 位有效数字：去掉解析时的浮点尾差，1e-7 与 0.1uF 仍然相等
+        return (0, kind, float(f"{value:.12g}"))
+    text = plain(row.value) or plain(row.model)
+    return (1, text.upper())
+
+
 @dataclass
 class PartEntry:
     pn: str
@@ -470,14 +501,7 @@ class InventoryIndex:
 
     @staticmethod
     def _row_passive(row: WeldRow) -> tuple[str, float] | None:
-        """一行 BOM 的阻容值和类型；「0」按封装是 R 开头的当 0Ω。"""
-        passive = parse_passive_text(row.value)
-        if passive is None and plain(row.value) in {"0", "0R", "0Ω", "0Ω"}:
-            if re.match(r"^\s*R", row.footprint, re.IGNORECASE):
-                passive = ("R", 0.0)
-        if passive is None:
-            passive = parse_passive_text(row.model)
-        return passive
+        return row_passive(row)
 
     @staticmethod
     def _same_value(left: float, right: float) -> bool:
@@ -893,22 +917,64 @@ _RANK_13 = (
     "PWRM", "WROOM", "模组", "TFT", "LCD", "OLED", "HDMI", "RJ45", "SIM",
     "USBC", "TYPEC", "DCJACK", "SDCARD",
 )
-# 插件 / 通孔 / 端子
+# 插件 / 通孔 / 端子。注意：不能写裸 "SW"/"FPC"/"CAPSMD"，它们常出现在贴片封装名里
+# （SW-SMD_4P / FPC-SMD_6P / CAP-SMD_BD6.3），会把贴片误判成直插。
 _RANK_12 = (
-    "DIP", "TO220", "TO247", "CONNTH", "CONN", "HDR", "HEADER", "PWRMTH",
-    "CAPTH", "RESTH", "CAPSMD", "TERMINAL", "SCREW", "端子", "排针", "直插",
-    "THT", "RELAY", "BUZZER", "SW", "FPC", "BAT",
+    "DIP", "SIP", "TO220", "TO247", "TO92", "CONNTH", "CONN", "HDR", "HEADER",
+    "PWRMTH", "CAPTH", "RESTH", "TERMINAL", "SCREW", "端子", "排针", "直插",
+    "THT", "RELAY", "BUZZER", "SWTH", "DIPSW", "FPCTH", "BAT",
 )
 _RANK_11 = ("LQFP", "TQFP", "PQFP", "MQFP", "QFP", "TO252", "TO263", "DPAK", "D2PAK")
 _RANK_10 = (
     "MSOP", "TSSOP", "VSSOP", "ESSOP", "HSOP", "QSOP", "LFCSP",
-    "SOT89", "SOT223", "SOT227", "SIP",
+    "SOT89", "SOT223", "SOT227",
 )
 _RANK_9 = (
     "SOT23", "SOT323", "SOT523", "SOT363", "SOT416", "SOT563", "SOD123",
     "SOD323", "SOD523", "SOD923", "SMA", "SMB", "SMC", "DO214", "LL34",
     "MELF", "SC70", "SC88", "SC75", "MINIMELF",
 )
+# 判贴片 / 直插只看「能不能上回流焊台」：能回流的封装族一律算贴片，
+# 明确的通孔/直插封装才算直插，认不出的交给直插关键词兜底。
+_REFLOW_FAMILIES = (
+    "SMD", "SMT", "SMTD", "SMDT",
+    "SOT", "SOD", "SC70", "SC88", "SC75", "MELF", "LL34",
+    "SMA", "SMB", "SMC", "DO214",
+    "SOIC", "SOP", "SSOP", "MSOP", "TSSOP", "VSSOP", "ESSOP", "HSOP", "QSOP",
+    "LFCSP", "QFN", "DFN", "VQFN", "WQFN", "TDFN",
+    "QFP", "LQFP", "TQFP", "PQFP", "MQFP",
+    "BGA", "WLCSP", "CSP", "LGA",
+    "TO252", "TO263", "DPAK", "D2PAK",
+)
+_REFLOW_TEXT = ("贴片", "表面贴装", "表面安装", "片式")
+_SMD_SEGMENTS = {"SMD", "SMT", "SMTD", "SMDT"}
+_TH_SEGMENTS = {"TH", "THT", "PTH"}
+_TH_HINTS_TEXT = ("直插", "插件", "通孔")
+
+
+def _footprint_segments(raw: str) -> set[str]:
+    """按 - _ / 空格 切段并大写；`SMD_4P` → {"SMD", "4P"}。"""
+    return {
+        segment
+        for segment in re.split(r"[^A-Za-z0-9]+", raw.upper())
+        if segment
+    }
+
+
+def _reflow_capable(raw: str) -> bool | None:
+    """能不能上回流焊台：True 能 / False 不能 / None 认不出。"""
+    upper = raw.upper()
+    if _footprint_segments(raw) & _SMD_SEGMENTS:
+        return True
+    if any(hint in upper for hint in _REFLOW_TEXT):
+        return True
+    if _has_any(_compact(raw), _REFLOW_FAMILIES):
+        return True
+    if _footprint_segments(raw) & _TH_SEGMENTS:
+        return False
+    if any(hint in upper for hint in _TH_HINTS_TEXT):
+        return False
+    return None
 
 
 def _compact(text: object) -> str:
@@ -945,9 +1011,14 @@ def package_rank(footprint: object) -> int:
     head = _METRIC_TO_IMPERIAL.get(head, head)
     if head in _SIZE_ORDER:
         return _SIZE_ORDER.index(head)
+    # 最后焊的模组优先：WIRELM-SMD / USB-C_SMD 这类虽然是贴片，仍排在最后
     if _has_any(full, _RANK_13):
         return 13
-    if _has_any(full, _RANK_12):
+    # 能上回流焊台的封装族一律按贴片；明确通孔/直插的才排 12
+    reflow = _reflow_capable(raw)
+    if reflow is False:
+        return 12
+    if reflow is None and _has_any(full, _RANK_12):
         return 12
     if _has_any(full, _RANK_11):
         return 11
@@ -964,34 +1035,119 @@ def package_rank(footprint: object) -> int:
     return 11
 
 
-def compare_recommended(left: WeldRow, right: WeldRow) -> int:
-    """小封装先，同封装用量多的先，再按位号自然序。"""
-    rank_left = package_rank(left.footprint)
-    rank_right = package_rank(right.footprint)
-    if rank_left != rank_right:
-        return -1 if rank_left < rank_right else 1
-    if left.usage != right.usage:
-        return -1 if left.usage > right.usage else 1
-    key_left = left.refs[0] if left.refs else left.value
-    key_right = right.refs[0] if right.refs else right.value
-    a = natural_key(key_left)
-    b = natural_key(key_right)
-    return (a > b) - (a < b)
+def is_through_hole(row: WeldRow) -> bool:
+    """这一行能不能上回流焊台：不能回流的（真直插/通孔）返回 True。
+
+    直插必须排在所有贴片之后焊；推荐卡遇到第一行直插时先让用户确认贴片已焊完。
+    """
+    reflow = _reflow_capable(
+        re.sub(r"[（(][^）)]*[）)]", " ", str(row.footprint or "")).strip()
+    )
+    if reflow is not None:
+        return not reflow
+    return package_rank(row.footprint) == 12
 
 
-def recommend_sorted(rows) -> list[WeldRow]:
-    return sorted(rows, key=_RecommendKey())
+SIDE_TOP = "top"
+SIDE_BOTTOM = "bottom"
+SIDE_BOTH = "both"
+PHASE_FIRST = 0
+PHASE_SECOND = 1
+PHASE_THROUGH = 2
 
 
-class _RecommendKey:
-    """给 sorted(key=...) 用：把比较函数转成可比较的排序键。"""
+def row_side(row: WeldRow) -> str:
+    """这一行的位号在哪一面：top / bottom / both / 空（没有位号）。"""
+    top = bool(row.top_refs)
+    bottom = bool(row.bottom_refs)
+    if top and bottom:
+        return SIDE_BOTH
+    if bottom:
+        return SIDE_BOTTOM
+    if top:
+        return SIDE_TOP
+    return ""
 
-    def __call__(self, row: WeldRow):
+
+def side_label(row: WeldRow) -> str:
+    """卡片上显示的贴装面：正面 / 反面 / 正反面 / 直插。"""
+    if is_through_hole(row):
+        return "直插"
+    return {
+        SIDE_TOP: "正面",
+        SIDE_BOTTOM: "反面",
+        SIDE_BOTH: "正反面",
+    }.get(row_side(row), "")
+
+
+def row_phase(row: WeldRow, first_side: str = SIDE_TOP) -> int:
+    """推荐阶段：0 先贴的面 / 1 另一面 / 2 直插。
+
+    正反两面都有位号的行放在第二面做（第一面做完再翻板）。
+    """
+    if is_through_hole(row):
+        return PHASE_THROUGH
+    side = row_side(row)
+    if side == SIDE_BOTH:
+        return PHASE_SECOND
+    first = SIDE_BOTTOM if first_side == SIDE_BOTTOM else SIDE_TOP
+    if not side or side == first:
+        return PHASE_FIRST
+    return PHASE_SECOND
+
+
+def recommend_sorted(rows, first_side: str = SIDE_TOP) -> list[WeldRow]:
+    """推荐焊接顺序：先贴一面，再贴另一面，最后焊直插。
+
+    - 第一段：先贴的那一面（正面/反面由用户选），阻容小件按「整组用量」从多到少，
+      其余按封装档位；组内同值相邻，值组也按用量从多到少；
+    - 第二段：另一面的贴片，规则同上；
+    - 第三段：不能回流的直插/通孔件，保持原来的工艺顺序。
+    """
+    items = list(rows)
+    families = {id(row): row_package(row) for row in items}
+    values = {id(row): row_value_key(row) for row in items}
+    totals: dict[str, int] = {}
+    value_totals: dict[tuple[str, tuple], int] = {}
+    for row in items:
+        family = families[id(row)]
+        value_key = values[id(row)]
+        if family in _SIZE_ORDER:
+            totals[family] = totals.get(family, 0) + row.usage
+        group = (family, value_key)
+        value_totals[group] = value_totals.get(group, 0) + row.usage
+
+    def key(row: WeldRow):
+        family = families[id(row)]
+        value_key = values[id(row)]
+        ref = row.refs[0] if row.refs else row.value
+        value_total = -value_totals.get((family, value_key), 0)
+        # 先按「先贴面 / 另一面 / 直插」分三段。
+        phase = row_phase(row, first_side)
+        if family in _SIZE_ORDER:
+            return (
+                phase,
+                0,
+                -totals.get(family, 0),
+                _SIZE_ORDER.index(family),
+                family,
+                value_total,
+                value_key,
+                -row.usage,
+                natural_key(ref),
+            )
         return (
+            phase,
+            1,
             package_rank(row.footprint),
+            family,
+            value_total,
+            value_key,
             -row.usage,
-            natural_key(row.refs[0] if row.refs else row.value),
+            natural_key(ref),
         )
+
+    return sorted(items, key=key)
 
 
 def tolerance_text(*texts: object) -> str:

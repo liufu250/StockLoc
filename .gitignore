@@ -5,8 +5,11 @@ __pycache__/
 .venv/
 venv/
 
-# 打包产物（PyInstaller）
-build/
+# 打包产物（PyInstaller）；只放行 macOS 打包脚本，dist/work/setup 和环境相关文件不入库
+build/*
+!build/build_macos.sh
+!build/macos.spec
+!build/entitlements.plist
 dist/
 
 # 运行时数据：真实库存库、盒子照片、导出的立创焊接 HTML

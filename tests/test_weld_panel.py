@@ -192,6 +192,10 @@ class PanelTest(unittest.TestCase):
             scraped_row("4K7", "R0805", "R2"),
         )
         panel = self.page.panel
+        self.assertEqual(
+            [chip.text() for chip in panel.chips],
+            ["全部", "未焊接", "未匹配", "已焊", "候选"],
+        )
         panel.search.setText("4K7")
         self.assertEqual(self._table().rowCount(), 1)
         panel.search.clear()
@@ -205,8 +209,16 @@ class PanelTest(unittest.TestCase):
         token = self._token_at(0)
         self.page.set_slot_pick(token, self.box, 0, 0, True, 1)
         panel.chip_welded.click()
+        # 已焊行只在底部分组；主清单永远不再放它们。
+        self.assertEqual(self._table().rowCount(), 0)
+        self.assertEqual(panel.welded.count(), 1)
+        self.assertTrue(panel.welded.is_expanded())
+        self.assertEqual(panel.welded.table.item(0, 0).text(), "R1")
+
+        panel.chip_unwelded.click()
         self.assertEqual(self._table().rowCount(), 1)
-        self.assertEqual(self._table().item(0, 0).text(), "R1")
+        self.assertFalse(panel.welded.is_expanded())
+        self.assertFalse(panel.welded.isVisibleTo(panel))
 
     def test_panel_row_focus_sends_page_script(self):
         rows = self._load(scraped_row("13K", "R0603", "R1"))

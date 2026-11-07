@@ -167,7 +167,10 @@ def ensure_library(client: DavClient, library: str) -> LibraryInfo:
     created = False
     try:
         client.propfind(root, 0)
-    except DavNotFound:
+    except (DavNotFound, DavConflict):
+        # 目标还不存在时两种服务端答法都要当「没建过」：RFC 的 404，以及坚果云
+        # 在父目录 ``stockloc/`` 也缺失时回的 409（AncestorsNotFound）。逐级 MKCOL
+        # 会先补上父目录，再建库目录。
         client.ensure_collection(root)
         created = True
     manifest_rel = f"{root}/manifest.json"

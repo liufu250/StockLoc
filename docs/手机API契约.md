@@ -806,6 +806,10 @@ App 必须能在「PC 不在」时查本地缓存。所以客户端要有一份*
 
 ## 5. 拍照识图（阶段 4）
 
+> 现状（1.1.15+26 起）：Flutter App 改成**手机自己直连视觉模型**（设置 → AI 识图，OpenAI 兼容
+> `/chat/completions`），识图结果只写本地库、走发件箱同步，因此下面这组 PC 端 OCR 接口
+> **App 不再调用**；保留契约给以后「手机只上传、电脑识图」的模式或网页端用。
+
 全部计算在 PC：`rectify.rectify_photo` → `ocr.recognize_cells`（本地）或 `ai_client.analyze_photo`（AI）→ `geometry.crop_cells`。App 只做三件事：压缩、上传、显示并确认。
 
 ### 5.1 `POST /api/ocr/jobs`（T+W，`multipart/form-data`）

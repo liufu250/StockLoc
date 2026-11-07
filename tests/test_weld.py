@@ -8,11 +8,20 @@ import unittest
 from stockloc.store import Slot
 from stockloc.weld import (
     InventoryIndex,
+    SIDE_BOTTOM,
+    SIDE_TOP,
     WeldRow,
+    is_through_hole,
+    package_rank,
     parse_passive_text,
     pkg_key,
+    recommend_sorted,
+    row_package,
+    row_phase,
+    row_side,
     rows_from_pcbdata,
     rows_from_scraped,
+    side_label,
     split_refs,
 )
 
@@ -240,6 +249,132 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(rows[0].refs, ["R1", "R2"])
         self.assertEqual(rows[0].value, "2.7K")
         self.assertEqual(rows[0].footprint, "R0603")
+
+
+class RecommendOrderTest(unittest.TestCase):
+    @staticmethod
+    def row(refs, footprint, value=""):
+        return WeldRow(
+            top_refs=refs.split(","), value=value, footprint=footprint
+        )
+
+    def test_big_passive_group_first_and_same_package_adjacent(self):
+        rows = [
+            self.row("R1", "0603", "10K"),
+            self.row("C1", "0603S", "100nF"),
+            self.row("C2", "0603S", "1uF"),
+            self.row("R2", "0805", "1K"),
+            self.row("U1", "LQFP-48"),
+        ]
+        ordered = recommend_sorted(rows)
+        self.assertEqual(
+            [row.refs[0] for row in ordered], ["C1", "C2", "R1", "R2", "U1"]
+        )
+        # 0603 与 0603S 归到同一个封装组，不会被拆开
+        self.assertEqual(row_package(ordered[0]), row_package(ordered[2]))
+
+    def test_same_package_same_value_adjacent_even_with_different_usage(self):
+        rows = [
+            self.row("C19,C21", "C0603", "100nF"),  # 2 颗
+            self.row("C1,C2,C3", "C0603", "10uF"),  # 3 颗
+            self.row("C37,C40,C41,C42", "C0603_NEW", "100nF"),  # 4 颗
+        ]
+        ordered = recommend_sorted(rows)
+        self.assertEqual(
+            [row.refs[0] for row in ordered], ["C37", "C19", "C1"]
+        )
+        # 100nF / 0.1uF 这种同值不同写法也按一个值组排
+        rows = [
+            self.row("C1", "C0603", "100nF"),
+            self.row("C2", "C0603", "10uF"),
+            self.row("C3", "C0603_NEW", "0.1uF"),
+        ]
+        ordered = recommend_sorted(rows)
+        self.assertEqual([row.refs[0] for row in ordered], ["C1", "C3", "C2"])
+
+    def test_reflow_parts_always_sort_before_through_hole(self):
+        # 贴片连接器 / FPC 软排即便排在「大 IC」档，也必须排在所有直插之前
+        rows = [
+            self.row("J1", "HDR-TH_1P-V-M"),
+            self.row("U1", "LQFP-48"),
+            self.row("CN1", "CONN-SMD_1.0T-4P-WT"),
+            self.row("R3", "RES-TH_L16.5-W3.5"),
+            self.row("FPC1", "FPC_P1.00-10P_软排"),
+            self.row("U2", "PWRM-TH_B0505S-1WR3"),
+            self.row("C1", "0603", "100nF"),
+        ]
+        ordered = [row.refs[0] for row in recommend_sorted(rows)]
+        self.assertEqual(ordered[-1], "U2")  # 直插电源模块最后
+        through = {"J1", "R3", "U2"}
+        last_reflow = max(
+            index for index, ref in enumerate(ordered) if ref not in through
+        )
+        first_through = min(
+            index for index, ref in enumerate(ordered) if ref in through
+        )
+        self.assertLess(last_reflow, first_through, ordered)
+
+    def test_row_side_and_phase_split_front_back_through_hole(self):
+        top = WeldRow(top_refs=["R1"], value="10K", footprint="0603")
+        bottom = WeldRow(bottom_refs=["R9"], value="4K7", footprint="0603")
+        both = WeldRow(
+            top_refs=["R2"], bottom_refs=["R3"], value="1K",
+            footprint="0603",
+        )
+        through = WeldRow(top_refs=["J1"], footprint="HDR-2.54-4P")
+        self.assertEqual(row_side(top), SIDE_TOP)
+        self.assertEqual(row_side(bottom), SIDE_BOTTOM)
+        self.assertEqual(row_side(both), "both")
+        self.assertEqual(side_label(top), "正面")
+        self.assertEqual(side_label(bottom), "反面")
+        self.assertEqual(side_label(both), "正反面")
+        self.assertEqual(side_label(through), "直插")
+
+        self.assertEqual(row_phase(top, SIDE_TOP), 0)
+        self.assertEqual(row_phase(bottom, SIDE_TOP), 1)
+        self.assertEqual(row_phase(bottom, SIDE_BOTTOM), 0)
+        self.assertEqual(row_phase(top, SIDE_BOTTOM), 1)
+        self.assertEqual(row_phase(both, SIDE_TOP), 1)
+        self.assertEqual(row_phase(through, SIDE_TOP), 2)
+
+        ordered = recommend_sorted([through, bottom, top], SIDE_TOP)
+        self.assertEqual([row.refs[0] for row in ordered], ["R1", "R9", "J1"])
+        ordered = recommend_sorted([through, bottom, top], SIDE_BOTTOM)
+        self.assertEqual([row.refs[0] for row in ordered], ["R9", "R1", "J1"])
+
+    def test_smd_footprints_with_sw_fpc_cap_are_not_through_hole(self):
+        # 判据是「能不能上回流焊台」：能回流的一律算贴片
+        for footprint in (
+            "CAP-SMD_BD6.3-L6.6-W6.6-FD",
+            "FPC-SMD_6P-P0.50_XUNPU_FPC-05F-6PH20",
+            "SW-SMD_4P-L4.2-W3.2-P2.15-LS4.6-1",
+            "SW-4.5x4.5",
+            "SMTD-CONN-2P",
+            "CONN-表面贴装-2P",
+            "CONN-SMD_1.0T-4P-WT",
+            "FPC_P1.00-10P_软排",
+            "SOT-89-3",
+            "SOIC-8_L5.3",
+            "QFN-32_L4.0",
+            "USB-C_SMD-TYPE-C",
+        ):
+            row = WeldRow(top_refs=["X1"], footprint=footprint)
+            self.assertFalse(is_through_hole(row), footprint)
+        for footprint in (
+            "CAP-TH_L6.5-W2.5-P7.50-D0.6",
+            "RES-TH_L16.5-W3.5-P7.50-D0.8-S2.10",
+            "CONN-TH_2P-P5.08_WJ2EDGRC-5.08-2P",
+            "DIP-8",
+            "SW-TH_4.5",
+            "HDR-TH_1P-V-M",
+            "PWRM-TH_B0505S-1WR3",
+            "TO-220",
+            "SIP-3",
+        ):
+            row = WeldRow(top_refs=["X2"], footprint=footprint)
+            self.assertTrue(is_through_hole(row), footprint)
+        # 直插电源模块仍按「最后焊」排（13），只影响门禁不影响档位
+        self.assertEqual(package_rank("PWRM-TH_B0505S-1WR3"), 13)
 
 
 if __name__ == "__main__":

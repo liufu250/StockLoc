@@ -47,9 +47,9 @@ from stockloc.ui.login_dialog import (
 )
 
 try:
-    from tests.test_dav_transport import FakeDav, _FakeDavHandler
+    from tests.test_dav_transport import FakeDav, JianguoFakeDav, _FakeDavHandler
 except ImportError:
-    from test_dav_transport import FakeDav, _FakeDavHandler
+    from test_dav_transport import FakeDav, JianguoFakeDav, _FakeDavHandler
 
 _app = QApplication.instance() or QApplication([])
 
@@ -556,6 +556,21 @@ class LoginDialogTest(LoginTestBase):
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertTrue(
             (server.root / "stockloc" / "lib2" / "manifest.json").is_file()
+        )
+
+    def test_ancestors_not_found_409_still_creates_library(self):
+        """坚果云父目录缺失时 PROPFIND 回 409（不是 404），首次建库也要能进。"""
+        server = JianguoFakeDav(self.dir / "jianguodav")
+        self.servers.append(server)
+
+        dialog = self.run_login(
+            LoginDialog(self.settings(url=server.base_url, library="lib1"))
+        )
+        self.assertEqual(
+            dialog.result(), QDialog.DialogCode.Accepted, dialog.status.text()
+        )
+        self.assertTrue(
+            (server.root / "stockloc" / "lib1" / "manifest.json").is_file()
         )
 
     def test_second_login_reuses_existing_manifest(self):

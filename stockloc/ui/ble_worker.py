@@ -31,6 +31,8 @@ MAX_CHUNK = 180       # 汉印模块的接收缓冲按这个粒度最稳，再�
 PROBE_TIMEOUT = 2.5   # 一次探活 ATT 往返的上限
 WRITE_TIMEOUT = 3.0   # 单片带应答写入的上限，超时按掉线处理
 RECONNECT_TIMEOUT = 10.0  # 重连单次尝试的超时
+SCAN_TIMEOUT = 3.0    # Windows 下建链前的短扫；避免 WinRT 按整个 timeout 扫
+NOTIFY_TIMEOUT = 3.0  # 绑 finish 通知的上限，失败就按估算收尾
 # 没有 finish 通知时按走纸吞吐估算收尾时间：203 dpi、每秒 25 mm 走纸、
 # 每行 40 字节左右 ≈ 8 KB/s，钳在 0.3–3 秒。
 DRAIN_BYTES_PER_SEC = 8000.0
@@ -194,11 +196,50 @@ async def send_payload(
 
 
 async def _bleak_connect(address: str, timeout: float, on_disconnect):
-    from bleak import BleakClient
+    import sys
+
+    from bleak import BleakClient, BleakScanner
+
+    target = address
+    if sys.platform == "win32":
+        # WinRT 后端拿到字符串地址时，会先按整个 timeout 扫一遍再连；
+        # 打印机被别处占用、广播变稀时，实测光这一步就要 17 秒。
+        # 先自己短扫拿设备对象；扫不到就构造只带地址的 BLEDevice，
+        # 跳过第二次扫描直接按地址建链。
+        from bleak.backends.device import BLEDevice
+
+        scan_started = time.perf_counter()
+        try:
+            device = await BleakScanner.find_device_by_address(
+                address, timeout=min(SCAN_TIMEOUT, timeout)
+            )
+        except Exception:  # noqa: BLE001 - 扫不到就按地址直连
+            device = None
+        _diag(
+            f"SCAN {'found' if device else 'missing'} in {_ms(scan_started)}ms"
+        )
+        target = device or BLEDevice(address, "", None)
 
     # bleak 3.x 的断线回调只能从构造函数挂（set_disconnected_callback 已移除）。
-    client = BleakClient(address, disconnected_callback=on_disconnect, timeout=timeout)
-    await client.connect()
+    client = BleakClient(
+        target,
+        disconnected_callback=on_disconnect,
+        timeout=timeout,
+    )
+    try:
+        await asyncio.wait_for(client.connect(), timeout=timeout)
+    except TimeoutError as exc:
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001 - 已经超时了，清理失败不再掩盖原因
+            pass
+        raise TimeoutError("蓝牙连接超时") from exc
+    except BaseException:
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     return client
 
 
@@ -241,6 +282,7 @@ class BlePrinter:
         """建链、读 MTU、绑通知。重连也走这里，所以通知一定会重新挂上。"""
         started = time.perf_counter()
         client = await self._connect(self.address, self.timeout, self._on_disconnect)
+        link_ms = _ms(started)
         if not _connected(client):
             raise RuntimeError("BLE 连接失败")
         self.client = client
@@ -257,7 +299,8 @@ class BlePrinter:
         self._diag(
             f"CONNECT ok mtu={self.mtu} chunk={self.chunk} "
             f"ack_every={self.ack_every} fast={int(self.can_write_fast)} "
-            f"notify={int(self.has_notify)} in {_ms(started)}ms"
+            f"notify={int(self.has_notify)} in {_ms(started)}ms "
+            f"(link={link_ms}ms setup={_ms(started) - link_ms}ms)"
         )
 
     async def close(self) -> None:
@@ -267,16 +310,25 @@ class BlePrinter:
             return
         try:
             if self._notify_handler is not None:
-                await client.stop_notify(NOTIFY_UUID)
+                await asyncio.wait_for(
+                    client.stop_notify(NOTIFY_UUID), timeout=NOTIFY_TIMEOUT
+                )
         except Exception:  # noqa: BLE001 - 已经断了就没什么可停的
             pass
         self._notify_handler = None
         try:
-            await client.disconnect()
+            await asyncio.wait_for(client.disconnect(), timeout=NOTIFY_TIMEOUT)
         except Exception:  # noqa: BLE001
             pass
 
-    async def print_job(self, payload: bytes, *, index: int = 1, on_retry=None) -> None:
+    async def print_job(
+        self,
+        payload: bytes,
+        *,
+        index: int = 1,
+        on_retry=None,
+        on_sent=None,
+    ) -> None:
         """写一张（或一整包 copies）。中途掉线：重连 + 整张重发，不续传字节偏移。"""
         if not payload:
             raise ValueError("空打印数据")
@@ -299,6 +351,8 @@ class BlePrinter:
                     ack_every=self.ack_every,
                     diag=self._diag,
                 )
+                if on_sent is not None:
+                    on_sent()
                 drain = await self._drain(payload)
                 self._diag(
                     f"DONE n={index} elapsed={_ms(started)}ms chunks={stats.chunks} "
@@ -330,7 +384,10 @@ class BlePrinter:
     async def _bind_notify(self, client) -> None:
         self._notify_handler = self._on_notify
         try:
-            await client.start_notify(NOTIFY_UUID, self._notify_handler)
+            await asyncio.wait_for(
+                client.start_notify(NOTIFY_UUID, self._notify_handler),
+                timeout=NOTIFY_TIMEOUT,
+            )
             self.has_notify = True
         except Exception as exc:  # noqa: BLE001 - 没有通知也能打印，只是收尾靠估算
             self.has_notify = False
@@ -460,11 +517,15 @@ async def serve(address: str, timeout: float, profile: str = "balanced") -> None
                     on_retry=lambda attempt, _exc: print(
                         f"RETRY {attempt}", flush=True
                     ),
+                    # 数据发完、打印机开始走纸：UI 可以先显示「已发送」，
+                    # 不用一直停在「正在打印…」等 dithering_finish。
+                    on_sent=lambda: print("SENT", flush=True),
                 )
             except Exception as exc:  # noqa: BLE001 - 交给父进程显示
                 print(f"ERROR {type(exc).__name__}: {exc}".replace("\n", " "), flush=True)
                 return
-            print("OK", flush=True)
+            # 不在这里再发 OK：数据发完时 print_job 已经通过 on_sent 发过 SENT，
+            # 上层以 SENT 为准解锁界面；这里的 drain 只负责串行化下一张。
     finally:
         await printer.close()
 

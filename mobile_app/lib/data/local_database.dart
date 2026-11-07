@@ -506,6 +506,20 @@ class LocalDatabase {
     );
   }
 
+  /// 拍照重排用：这一盒所有有料格位的完整内容（含规格/耐压/备注和档案里的名称）。
+  ///
+  /// 与 [boxGrid] 的区别：这里带 `spec` / `voltage` / `name`，移动格位时要用它们
+  /// 把整格内容搬到新位置。
+  Future<List<Map<String, Object?>>> boxSlots(String uid) async {
+    return db.rawQuery('''
+      SELECT s.row, s.col, s.pn, s.qty, s.note, s.spec, s.voltage,
+             s.label, p.name AS part_name
+      FROM slots s LEFT JOIN parts p ON p.pn = s.pn
+      WHERE s.box_uid = ? AND s.pn <> ''
+      ORDER BY s.row, s.col
+    ''', [uid]);
+  }
+
   Future<SlotDetail?> slotDetail(String boxUid, int row, int col) async {
     final boxRows = await db.query('boxes', where: 'uid = ? AND deleted = 0', whereArgs: [boxUid]);
     if (boxRows.isEmpty) return null;

@@ -85,7 +85,12 @@ from ..store import Slot as StockSlot
 from ..store import Store, fmt_qty
 from ..weld import (
     InventoryIndex,
+    PHASE_FIRST,
+    PHASE_SECOND,
+    SIDE_BOTTOM,
+    SIDE_TOP,
     WeldRow,
+    is_through_hole,
     norm_token,
     parse_passive_text,
     passive_from_pn,
@@ -93,9 +98,11 @@ from ..weld import (
     plain,
     recommend_sorted,
     refs_summary,
+    row_phase,
     rows_from_pcbdata,
     rows_from_scraped,
     search_hit,
+    side_label,
     spec_line,
     tolerance_text,
     value_column,
@@ -696,6 +703,61 @@ WELDED_REFS_JS = (
     }
     return marked;
   }
+  window.__stocklocWeldedRefs = refs || [];
+  // 已焊元件不再在 3D 里染成绿色；把旧版本染过的颜色清回来。
+  try {
+    var windows = [window];
+    var frames = document.querySelectorAll("iframe");
+    for (var i = 0; i < frames.length; i++) {
+      try {
+        if (frames[i].contentWindow) windows.push(frames[i].contentWindow);
+      } catch (e) {}
+    }
+    for (var w = 0; w < windows.length; w++) {
+      var win = windows[w];
+      var bus = win._MSG_BUS_;
+      var previous = win.__stocklocGreenIds || [];
+      if (bus && bus.rpcCall) {
+        for (var p = 0; p < previous.length; p++) {
+          bus.rpcCall("/engine/model/setModelChecked", [previous[p], false]);
+        }
+      }
+      win.__stocklocGreenIds = [];
+    }
+  } catch (e) {}
+  var marked = applyAll();
+  try {
+    if (window.__stocklocWeldObserver) window.__stocklocWeldObserver.disconnect();
+    var observer = new MutationObserver(function () { applyAll(); });
+    observer.observe(document.body || document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+    window.__stocklocWeldObserver = observer;
+  } catch (e) {}
+  return marked;
+})(__REFS__)
+"""
+)
+
+
+def welded_refs_js(refs: list[str] | tuple[str, ...]) -> str:
+    """整组位号一次注入；CSS / refs 都用 json 转义。"""
+    return WELDED_REFS_JS.replace("__CSS__", json.dumps(WELDED_CSS)).replace(
+        "__REFS__", json.dumps(list(refs))
+    )
+
+
+# 悬停「顶面/底面/直插」分类时在 3D 里临时高亮这一类的位号；传空数组清掉。
+# 复用立创引擎的 setModelChecked；高亮 ID 存在 window.__stocklocSideIds。
+SIDE_PREVIEW_JS = (
+    "(function (refs) {"
+    + r"""
+  var wanted = {};
+  for (var i = 0; i < refs.length; i++) {
+    var name = String(refs[i] || "").trim().toUpperCase();
+    if (name) wanted[name] = true;
+  }
   function windows() {
     var list = [window];
     var frames = document.querySelectorAll("iframe");
@@ -733,101 +795,40 @@ WELDED_REFS_JS = (
     }
     return map;
   }
-  function activeRefs(doc) {
-    var out = {};
-    var body = doc && doc.getElementById ? doc.getElementById("founded") : null;
-    if (!body) return out;
-    var trs = body.querySelectorAll("tbody tr");
-    for (var r = 0; r < trs.length; r++) {
-      var tr = trs[r];
-      var style = tr.getAttribute("style") || "";
-      var cls = tr.className || "";
-      var selected = /e6f7ff|rgb\(\s*230\s*,\s*247\s*,\s*255\s*\)/i.test(style)
-        || /(^|\s)(selected|active)(\s|$)/.test(cls)
-        || tr.getAttribute("aria-selected") === "true";
-      if (!selected) continue;
-      for (var c = 1; c < tr.children.length && c < 3; c++) {
-        var words = textOf(tr.children[c]).toUpperCase().split(/[\s,，;；、/]+/);
-        for (var w = 0; w < words.length; w++) if (words[w]) out[words[w]] = true;
-      }
+  var all = windows();
+  for (var i = 0; i < all.length; i++) {
+    var w = all[i];
+    var bus = w._MSG_BUS_;
+    if (!bus || !bus.rpcCall) continue;
+    var map = uniqueIds(w);
+    var previous = w.__stocklocSideIds || [];
+    var nextIds = {};
+    for (var name in wanted) {
+      var uid = map[name];
+      if (uid) nextIds[uid] = true;
     }
-    return out;
-  }
-  function paintAll() {
-    var all = windows();
-    var active = {};
-    for (var a = 0; a < all.length; a++) {
-      try {
-        var hits = activeRefs(all[a].document);
-        for (var key in hits) active[key] = true;
-      } catch (e) {}
-    }
-    var painted = 0;
-    for (var i = 0; i < all.length; i++) {
-      var w = all[i];
-      var bus = w._MSG_BUS_;
-      if (!bus || !bus.rpcCall) continue;
-      var map = uniqueIds(w);
-      if (!map) continue;
-      var nextIds = {};
-      var previous = w.__stocklocGreenIds || [];
-      for (var n = 0; n < refs.length; n++) {
-        var name = String(refs[n] || "").trim();
-        if (!name) continue;
-        var upper = name.toUpperCase();
-        var uid = map[upper];
-        if (!uid) continue;
-        if (active[upper]) { nextIds[uid] = true; continue; }
-        nextIds[uid] = true;
-        // 引擎颜色是 0..1 归一化值；只染色，不改模型本身。
+    for (var uid2 in nextIds) {
+      if (previous.indexOf(uid2) < 0) {
         bus.rpcCall("/engine/model/setModelChecked", [
-          uid, true, { r: 0.02, g: 0.95, b: 0.05 }, true
+          uid2, true, { r: 0.16, g: 0.55, b: 1.0 }, true
         ]);
-        painted++;
       }
-      for (var p = 0; p < previous.length; p++) {
-        if (!nextIds[previous[p]]) {
-          bus.rpcCall("/engine/model/setModelChecked", [previous[p], false]);
-        }
-      }
-      w.__stocklocGreenIds = Object.keys(nextIds);
     }
-    return painted;
+    for (var p = 0; p < previous.length; p++) {
+      if (!nextIds[previous[p]]) {
+        bus.rpcCall("/engine/model/setModelChecked", [previous[p], false]);
+      }
+    }
+    w.__stocklocSideIds = Object.keys(nextIds);
   }
-  window.__stocklocWeldedRefs = refs || [];
-  var marked = applyAll();
-  try {
-    if (window.__stocklocGreenTimers) {
-      for (var t = 0; t < window.__stocklocGreenTimers.length; t++) {
-        clearTimeout(window.__stocklocGreenTimers[t]);
-      }
-    }
-    // 页面刚打开时引擎可能还没起完：几拍后重试，仍然是同一次 Python 注入。
-    window.__stocklocGreenTimers = [900, 2200, 4800].map(function (ms) {
-      return setTimeout(paintAll, ms);
-    });
-    paintAll();
-  } catch (e) {}
-  try {
-    if (window.__stocklocWeldObserver) window.__stocklocWeldObserver.disconnect();
-    var observer = new MutationObserver(function () { applyAll(); });
-    observer.observe(document.body || document.documentElement, {
-      childList: true,
-      subtree: true
-    });
-    window.__stocklocWeldObserver = observer;
-  } catch (e) {}
-  return marked;
+  return true;
 })(__REFS__)
 """
 )
 
 
-def welded_refs_js(refs: list[str] | tuple[str, ...]) -> str:
-    """整组位号一次注入；CSS / refs 都用 json 转义。"""
-    return WELDED_REFS_JS.replace("__CSS__", json.dumps(WELDED_CSS)).replace(
-        "__REFS__", json.dumps(list(refs))
-    )
+def side_preview_js(refs: list[str] | tuple[str, ...]) -> str:
+    return SIDE_PREVIEW_JS.replace("__REFS__", json.dumps(list(refs)))
 
 
 
@@ -1260,6 +1261,17 @@ def _red_reasons(reasons: list[str]) -> list[str]:
     ] or list(reasons)
 
 
+class _ClickCell(QWidget):
+    """带标签的库位/候选/待入库单元格：点整格都当选中这一行。"""
+
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
 class _SlotTable(QTableWidget):
     """卡片/二级展开共用的 6 列库位表：需求 + 每个匹配库位一行。"""
 
@@ -1551,7 +1563,8 @@ class _SlotTable(QTableWidget):
     def _set_candidate_cell(
         self, row: int, slot: StockSlot, why: str, level: str = ORANGE
     ) -> None:
-        cell = QWidget(self)
+        cell = _ClickCell(self)
+        cell.clicked.connect(lambda r=row: self._clicked(r, 0))
         green = level == GREEN
         red = level == RED
         cell.setObjectName("weldAltCell" if green else "weldCandidateCell")
@@ -1560,9 +1573,11 @@ class _SlotTable(QTableWidget):
         line.setSpacing(5)
         label = QLabel(f"{slot.box} · {slot.label}", cell)
         label.setObjectName("weldSlotText")
+        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         line.addWidget(label, 0)
         tag = QLabel("替代料" if green else "候选", cell)
         tag.setObjectName("weldAltTag" if green else "weldCandidateTag")
+        tag.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         if red:
             tag.setStyleSheet(
                 "color:#c0392b;background:#fdecea;border-radius:3px;"
@@ -1576,6 +1591,9 @@ class _SlotTable(QTableWidget):
             )
             reason.setWordWrap(False)
             reason.setToolTip(why)
+            reason.setAttribute(
+                Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+            )
             line.addWidget(reason, 1)
         else:
             line.addStretch(1)
@@ -1600,7 +1618,8 @@ class _SlotTable(QTableWidget):
         return text, detail
 
     def _set_pending_cell(self, row: int, part: dict) -> None:
-        cell = QWidget(self)
+        cell = _ClickCell(self)
+        cell.clicked.connect(lambda r=row: self._clicked(r, 0))
         cell.setObjectName("weldPendingCell")
         line = QHBoxLayout(cell)
         line.setContentsMargins(4, 0, 2, 0)
@@ -1609,6 +1628,7 @@ class _SlotTable(QTableWidget):
         tag_text = f"待入库 · {group}" if group else "待入库"
         tag = QLabel(tag_text, cell)
         tag.setObjectName("weldPendingTag")
+        tag.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         tag.setToolTip(
             f"{tag_text}\n{part.get('pn') or ''}"
         )
@@ -1721,6 +1741,8 @@ class _SlotTable(QTableWidget):
             return self._slots[index]
         if kind == "alt" and index < len(self._alts):
             return self._alts[index][0]
+        if kind == "candidate" and index < len(self._candidate_rows):
+            return self._candidate_rows[index][0]
         return None
 
     def selected_pending(self) -> dict | None:
@@ -1854,8 +1876,11 @@ class _RecommendCard(QFrame):
         self.count.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
+        self.side = QLabel("")
+        self.side.setObjectName("weldCardSide")
         title_row.addWidget(self.value)
         title_row.addStretch(1)
+        title_row.addWidget(self.side)
         title_row.addWidget(self.count)
 
         self.spec = QLabel("")
@@ -1962,12 +1987,22 @@ class _RecommendCard(QFrame):
         self.prev_btn.setEnabled(has_prev)
         self.next_btn.setEnabled(has_next)
 
-    def set_group(self, row: WeldRow, token: str, active_key) -> None:
+    def set_group(
+        self,
+        row: WeldRow,
+        token: str,
+        active_key,
+        pending: list[dict] | None = None,
+        readonly: bool = False,
+    ) -> None:
         self._row = row
         self._token = token
         self._refs_full = False
         self.value.setText(row.value.strip() or row.model.strip() or "（无位号）")
         self.count.setText(f"{row.usage} 颗")
+        side = side_label(row)
+        self.side.setText(side)
+        self.side.setVisible(bool(side))
         self.spec.setText(spec_line(row) or "—")
         self._render_refs()
         self.table.set_group(
@@ -1975,10 +2010,18 @@ class _RecommendCard(QFrame):
             row.slots,
             active_key,
             [(slot, why) for slot, _score, why in row.suggestions],
+            pending,
         )
+        # 没有匹配库位时，优先把第一个候选库位选中：卡片上的主按钮才有扣减目标。
+        if not row.slots and not self.table._alts and self.table._candidate_rows:
+            self.table.setCurrentCell(1, 0)
         self.red_summary.update_from(self.table)
         alt_count = len(self.table._alts)
-        has_choice = bool(row.slots) or alt_count > 0
+        candidate_count = len(self.table._candidate_rows)
+        pending_count = len(self.table._pending)
+        has_choice = bool(row.slots) or bool(
+            alt_count or candidate_count or pending_count
+        )
         self.hint.setVisible(not row.slots)
         if not row.slots:
             if alt_count:
@@ -1986,22 +2029,248 @@ class _RecommendCard(QFrame):
                     f"没有匹配库位，下面有 {alt_count} 个绿色替代料；"
                     "选中后点「确认焊接」扣库存。"
                 )
-            elif row.suggestions:
+            elif candidate_count:
                 self.hint.setText(
-                    f"没有匹配库位，下面有 {len(row.suggestions)} 个候选；"
-                    "点候选行确认后就能扣。"
+                    f"没有匹配库位，下面有 {candidate_count} 个候选；"
+                    "已选中第一个，点「确认焊接」就从它扣库存。"
+                )
+            elif pending_count:
+                self.hint.setText(
+                    f"没有匹配库位，下面有 {pending_count} 个待入库；"
+                    "点「确认焊接」就从待入库扣。"
                 )
             else:
-                self.hint.setText("没有匹配库位，也没有候选；只能跳过这一组。")
-        self.primary.setEnabled(has_choice)
+                self.hint.setText(
+                    "没有匹配库位，也没有候选；点下面按钮只记「已焊」，不扣库存。"
+                )
+        self.skip_btn.setEnabled(True)
+        self.skip_btn.setToolTip("")
+        self.primary.setEnabled(True)
         self.primary.setText(
             f"扣 {row.usage} 个并标记这组已焊"
             if has_choice
-            else "没有可扣的库位"
+            else "标记这组已焊（不扣库存）"
         )
         self.primary.setToolTip(
-            "" if has_choice else "先到搜索里确认候选库位，或跳过着这一组"
+            ""
+            if has_choice
+            else "找不到这个元件也能点：只记录这一组已焊，库存不变"
         )
+        if readonly:
+            self.hint.setVisible(True)
+            self.hint.setText(
+                "这组已经焊过，只能回来查看，不能跳过或重复扣库存。"
+            )
+            self.primary.setText("已焊接（仅查看）")
+            self.primary.setEnabled(False)
+            self.primary.setToolTip("已焊组不能重复扣库存；要取消请到搜索页")
+            self.skip_btn.setEnabled(False)
+            self.skip_btn.setToolTip("已焊组不能跳过")
+
+
+class _SideButton(QPushButton):
+    """侧面选择按钮：悬停时让右边 3D 预览这一面。"""
+
+    entered = Signal()
+    left = Signal()
+
+    def enterEvent(self, event) -> None:
+        self.entered.emit()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.left.emit()
+        super().leaveEvent(event)
+
+
+class _RecommendNotice(QFrame):
+    """推荐页顶部的换段提示：确认上一段焊完再继续，不弹窗。"""
+
+    continueRequested = Signal()
+    reviewRequested = Signal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("weldNotice")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
+        self.title = QLabel("")
+        self.title.setObjectName("weldNoticeTitle")
+        self.text = QLabel("")
+        self.text.setObjectName("weldNoticeText")
+        self.text.setWordWrap(True)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 2, 0, 0)
+        actions.setSpacing(8)
+        self.review_btn = QPushButton("先核对")
+        self.review_btn.setObjectName("weldNoticeGhost")
+        self.review_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.review_btn.setMinimumHeight(32)
+        self.review_btn.clicked.connect(self.reviewRequested)
+        self.continue_btn = QPushButton("继续")
+        self.continue_btn.setObjectName("weldNoticePrimary")
+        self.continue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.continue_btn.setMinimumHeight(32)
+        self.continue_btn.clicked.connect(self.continueRequested)
+        actions.addStretch(1)
+        actions.addWidget(self.review_btn)
+        actions.addWidget(self.continue_btn)
+
+        layout.addWidget(self.title)
+        layout.addWidget(self.text)
+        layout.addLayout(actions)
+
+    def show_phase(self, title: str, text: str, ok: str, review: str) -> None:
+        self.title.setText(title)
+        self.text.setText(text)
+        self.continue_btn.setText(ok)
+        self.review_btn.setText(review)
+        self.show()
+
+
+class _RecommendBoard(QFrame):
+    """推荐页三选一：顶面 / 底面 / 直插，选一类按推荐顺序焊，焊完打勾。"""
+
+    categoryPicked = Signal(str)
+    categoryHovered = Signal(str)
+    groupPicked = Signal(str)
+    CATEGORIES = (("top", "顶面"), ("bottom", "底面"), ("through", "直插"))
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("weldBoard")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
+        self.buttons: dict[str, _SideButton] = {}
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._sig: tuple = ()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+
+        bar = QFrame()
+        bar.setObjectName("weldCatBar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(3, 3, 3, 3)
+        row.setSpacing(3)
+        for key, text in self.CATEGORIES:
+            button = _SideButton(text)
+            button.setObjectName("weldCatButton")
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setMinimumHeight(34)
+            button.clicked.connect(
+                lambda _c=False, k=key: self.categoryPicked.emit(k)
+            )
+            button.entered.connect(
+                lambda k=key: self.categoryHovered.emit(k)
+            )
+            button.left.connect(lambda: self.categoryHovered.emit(""))
+            self._group.addButton(button)
+            row.addWidget(button, 1)
+            self.buttons[key] = button
+
+        self.hint = QLabel("选一类开始推荐焊接：顶面、底面、直插。")
+        self.hint.setObjectName("weldBoardHint")
+        self.hint.setWordWrap(True)
+
+        self.listw = QListWidget()
+        self.listw.setObjectName("weldBoardList")
+        self.listw.setFrameShape(QFrame.Shape.NoFrame)
+        self.listw.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.listw.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.listw.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.listw.setUniformItemSizes(True)
+        self.listw.itemClicked.connect(self._item_clicked)
+
+        self.footer = QLabel("")
+        self.footer.setObjectName("weldBoardFooter")
+        self.footer.setWordWrap(True)
+        self.footer.hide()
+
+        outer.addWidget(bar)
+        outer.addWidget(self.hint)
+        outer.addWidget(self.listw)
+        outer.addWidget(self.footer)
+        self.listw.hide()
+
+    def _item_clicked(self, item: QListWidgetItem) -> None:
+        token = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        if token:
+            self.groupPicked.emit(token)
+
+    def set_categories(
+        self,
+        counts: dict[str, tuple[int, int]],
+        selected: str = "",
+    ) -> None:
+        """每类已完成/总数，选中哪一类。"""
+        names = dict(self.CATEGORIES)
+        for key, button in self.buttons.items():
+            done, total = counts.get(key, (0, 0))
+            if total:
+                mark = "✓ " if done >= total else ""
+                button.setText(f"{mark}{names[key]} {done}/{total}")
+            else:
+                button.setText(f"{names[key]} 0")
+            button.setEnabled(total > 0)
+            button.setChecked(key == selected)
+
+    def set_groups(
+        self,
+        entries: list[tuple[str, str, bool, str]],
+        selected: str = "",
+        note: str = "",
+    ) -> None:
+        """当前分类的组：(token, 文本, 是否已完成, 提示)；已完成打勾。"""
+        self.listw.setVisible(bool(selected))
+        self.hint.setVisible(not selected)
+        self.listw.setFixedHeight(
+            max(60, min(150, 24 + 26 * len(entries)))
+        )
+        sig = tuple((token, text, done) for token, text, done, _tip in entries)
+        if sig != self._sig:
+            self._sig = sig
+            scroll = self.listw.verticalScrollBar().value()
+            self.listw.clear()
+            for token, text, done, tip in entries:
+                item = QListWidgetItem(f"{'✓' if done else '○'} {text}")
+                item.setData(Qt.ItemDataRole.UserRole, token)
+                item.setToolTip(tip)
+                item.setForeground(
+                    QColor("#2e7d55" if done else "#3d4657")
+                )
+                self.listw.addItem(item)
+            self.listw.verticalScrollBar().setValue(scroll)
+        self.footer.setText(note)
+        self.footer.setVisible(bool(note))
+
+    def set_current(self, token: str) -> None:
+        self.listw.setCurrentRow(-1)
+        if not token:
+            return
+        for index in range(self.listw.count()):
+            item = self.listw.item(index)
+            if str(item.data(Qt.ItemDataRole.UserRole) or "") == token:
+                self.listw.setCurrentRow(index)
+                self.listw.scrollToItem(
+                    item, QAbstractItemView.ScrollHint.PositionAtCenter
+                )
+                break
 
 
 class _WeldedSection(QWidget):
@@ -2695,6 +2964,7 @@ class WeldPanel(QWidget):
     locateRequested = Signal(int, int, int)
     clearFocusRequested = Signal()
     inlineConfirm = Signal(str, str, object)
+    sidePreview = Signal(object)
 
 
     def __init__(self, store: Store, parent: QWidget | None = None):
@@ -2735,6 +3005,11 @@ class WeldPanel(QWidget):
         self._skipped: set[str] = set()
         self._recommend_token = ""
         self._recommend_last = ""
+        self._recommend_viewing_welded = False
+        self._category = ""
+        self._first_side = SIDE_TOP
+        self._confirmed_phase = -1
+        self._phase_notice: tuple[int, str, str, str, str, str] | None = None
         self._recent_tokens: list[str] = []
         self._board_title = "焊接面板"
         self._settings = QSettings("stockloc", "weld")
@@ -2774,7 +3049,7 @@ class WeldPanel(QWidget):
         self.chip_group = QButtonGroup(self)
         self.chip_group.setExclusive(True)
         self.chips: list[QPushButton] = []
-        for index, text in enumerate(("全部", "未匹配", "已焊", "候选")):
+        for index, text in enumerate(("全部", "未焊接", "未匹配", "已焊", "候选")):
             chip = QPushButton(text)
             chip.setObjectName("weldChip")
             chip.setCheckable(True)
@@ -2782,9 +3057,13 @@ class WeldPanel(QWidget):
             chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.chip_group.addButton(chip, index)
             self.chips.append(chip)
-        self.chip_all, self.chip_unmatched, self.chip_welded, self.chip_candidate = (
-            self.chips
-        )
+        (
+            self.chip_all,
+            self.chip_unwelded,
+            self.chip_unmatched,
+            self.chip_welded,
+            self.chip_candidate,
+        ) = self.chips
         self.chip_all.setChecked(True)
         self.chip_group.idClicked.connect(lambda _id: self._filters_changed())
 
@@ -2856,10 +3135,30 @@ class WeldPanel(QWidget):
         self.recommend.nextRequested.connect(lambda: self._nav_recommend(1))
         self.recommend.titleClicked.connect(self._show_recent_menu)
         self.recommend.slotChosen.connect(self._choose_slot)
-        self.recommend.candidatePicked.connect(self.candidatePicked)
+        self.recommend.candidatePicked.connect(self._candidate_from_card)
         self.recommend.locateRequested.connect(self.locateRequested)
         self.recommend.table.slotHovered.connect(self._show_slotmap)
         self.recommend.table.hoverLeft.connect(self._maybe_hide_slotmap)
+
+        self.notice = _RecommendNotice(self)
+        self.notice.continueRequested.connect(self._confirm_phase_notice)
+        self.notice.reviewRequested.connect(self._review_pending_phase)
+        self.board = _RecommendBoard(self)
+        self.board.categoryPicked.connect(self._select_category)
+        self.board.categoryHovered.connect(self._preview_category)
+        self.board.groupPicked.connect(self._pick_board_group)
+        recommend_inner = QWidget()
+        inner = QVBoxLayout(recommend_inner)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.setSpacing(10)
+        inner.addWidget(self.notice)
+        inner.setAlignment(self.notice, Qt.AlignmentFlag.AlignTop)
+        inner.addWidget(self.board)
+        inner.setAlignment(self.board, Qt.AlignmentFlag.AlignTop)
+        inner.addWidget(self.recommend, 1)
+        self.notice.hide()
+        self.board.hide()
+
         recommend_scroll = QScrollArea()
         recommend_scroll.setObjectName("weldRecommendScroll")
         recommend_scroll.setWidgetResizable(True)
@@ -2867,7 +3166,7 @@ class WeldPanel(QWidget):
         recommend_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        recommend_scroll.setWidget(self.recommend)
+        recommend_scroll.setWidget(recommend_inner)
         self.recommend_page = recommend_scroll
 
         self.stack = QStackedWidget()
@@ -2887,6 +3186,8 @@ class WeldPanel(QWidget):
         self.welded.locateRequested.connect(self.locateRequested)
         self.welded.leaveToMain.connect(self._focus_main_last)
         self.welded.columnResized.connect(self._on_welded_section_resized)
+        # 推荐模式只看还没焊的组；已焊接分组只在搜索模式出现。
+        self._sync_welded_visibility()
 
         footer = QLabel(
             "推荐：Enter 完成当前组，Space 勾选；搜索：单击选中、再点展开，"
@@ -2986,6 +3287,33 @@ class WeldPanel(QWidget):
             "#weldCard{background:#ffffff;border:1px solid #e3e8f0;border-radius:12px;}"
             "#weldCardTitle{color:#1b2331;font-weight:700;}"
             "#weldCardCount{color:#5b6577;}"
+            "#weldCardSide{color:#2f6fed;background:#eef4ff;border-radius:8px;"
+            "padding:1px 8px;}"
+            "#weldNotice{background:#f3f7ff;border:1px solid #dbe6fb;"
+            "border-radius:12px;}"
+            "#weldNoticeTitle{color:#1b2331;font-weight:700;}"
+            "#weldNoticeText{color:#5b6577;}"
+            "#weldNoticePrimary{background:#2f6fed;color:#ffffff;border:0;"
+            "border-radius:8px;padding:6px 18px;font-weight:600;}"
+            "#weldNoticePrimary:hover{background:#255ec9;}"
+            "#weldNoticeGhost{background:#ffffff;color:#2f6fed;"
+            "border:1px solid #c9daf7;border-radius:8px;padding:6px 16px;}"
+            "#weldNoticeGhost:hover{background:#e8f0ff;border-color:#2f6fed;}"
+            "#weldBoard{background:transparent;border:0;}"
+            "#weldCatBar{background:#f1f4f9;border-radius:8px;}"
+            "#weldCatButton{border:0;border-radius:6px;padding:5px 8px;"
+            "color:#5b6577;background:transparent;}"
+            "#weldCatButton:hover{background:#e9eef7;}"
+            "#weldCatButton:checked{background:#ffffff;color:#1b2331;"
+            "font-weight:600;}"
+            "#weldCatButton:disabled{color:#c2cad8;background:transparent;}"
+            "#weldBoardHint{color:#8b95a7;padding:2px 4px;}"
+            "#weldBoardList{background:transparent;border:0;outline:0;}"
+            "#weldBoardList::item{padding:3px 6px;border-radius:6px;"
+            "color:#3d4657;}"
+            "#weldBoardList::item:hover{background:#f2f6fd;}"
+            "#weldBoardList::item:selected{background:#e8f0ff;color:#1b2331;}"
+            "#weldBoardFooter{color:#8b95a7;}"
             "#weldCardSpec{color:#7a8497;}"
             "#weldCardRefs{color:#3d4657;}"
             "#weldCardMore{color:#2f6fed;font-weight:600;background:transparent;}"
@@ -3190,8 +3518,18 @@ class WeldPanel(QWidget):
         self._collapse_inline(animate=False)
         self._click_token = ""
         self._rebuild()
+        self._sync_welded_visibility()
         if self.chip_welded.isChecked():
             self._set_welded_auto(True)
+        elif self.chip_unwelded.isChecked():
+            self._welded_auto = False
+            self.welded.set_expanded(False)
+
+    def _sync_welded_visibility(self) -> None:
+        """推荐模式不显示已焊分组；搜索模式选「未焊接」时也整体收起。"""
+        self.welded.setVisible(
+            self._mode == "search" and not self.chip_unwelded.isChecked()
+        )
 
     def set_mode(self, mode: str) -> None:
         if mode not in ("recommend", "search"):
@@ -3200,6 +3538,7 @@ class WeldPanel(QWidget):
             return
         self._mode = mode
         self.segment.set_mode(mode)
+        self._sync_welded_visibility()
         self._collapse_inline(animate=False)
         self._click_token = ""
         self._clear_hover()
@@ -3239,21 +3578,169 @@ class WeldPanel(QWidget):
         except RuntimeError:
             pass
 
-    def _recommend_queue(self) -> list[tuple[WeldRow, str]]:
-        """按推荐顺序排列的未焊组（跳过也还在队列里，方便前后翻/最近跳回）。"""
-        rows = recommend_sorted([row for row, _token in self._items])
+    def _recommend_order_all(self) -> list[tuple[WeldRow, str]]:
+        """按推荐顺序排列的全部组（含已焊，供「上一组/下一组」回看）。"""
+        rows = recommend_sorted(
+            [row for row, _token in self._items], self._first_side
+        )
         by_id = {id(row): token for row, token in self._items}
+        return [
+            (row, by_id[id(row)]) for row in rows if id(row) in by_id
+        ]
+
+    def _category_order(self, category: str) -> list[tuple[WeldRow, str]]:
+        """某一类（顶面 / 底面 / 直插）按推荐顺序排列的全部组。"""
         out: list[tuple[WeldRow, str]] = []
-        for row in rows:
-            token = by_id.get(id(row), "")
-            if token and token not in self._welded:
-                out.append((row, token))
+        for row, token in self._recommend_order_all():
+            if category == "through":
+                if is_through_hole(row):
+                    out.append((row, token))
+            elif not is_through_hole(row):
+                if category == SIDE_TOP and row.top_refs:
+                    out.append((row, token))
+                elif category == SIDE_BOTTOM and row.bottom_refs:
+                    out.append((row, token))
         return out
 
+    def _category_counts(self) -> dict[str, tuple[int, int]]:
+        """每类 (已焊, 总数)；没有位号 / 0 用量的组不算。"""
+        counts = {"top": [0, 0], "bottom": [0, 0], "through": [0, 0]}
+        for row, token in self._recommend_order_all():
+            if not row.refs or row.usage <= 0:
+                continue
+            done = token in self._welded
+            for key in self._categories_of(row):
+                counts[key][1] += 1
+                if done:
+                    counts[key][0] += 1
+        return {key: (value[0], value[1]) for key, value in counts.items()}
+
+    @staticmethod
+    def _categories_of(row: WeldRow) -> tuple[str, ...]:
+        """一组会出现在哪些分类里；正反都有的组顶面、底面都算。"""
+        if is_through_hole(row):
+            return ("through",)
+        keys: list[str] = []
+        if row.top_refs:
+            keys.append("top")
+        if row.bottom_refs:
+            keys.append("bottom")
+        return tuple(keys)
+
+    def _no_need_names(self) -> list[str]:
+        return [
+            row.value.strip() or row.model.strip() or "（无位号）"
+            for row, _token in self._recommend_order_all()
+            if not row.refs or row.usage <= 0
+        ]
+
+    def _select_category(self, category: str) -> None:
+        """三选一：顶面 / 底面 / 直插，按这一类的推荐顺序开始焊。"""
+        if category not in ("top", "bottom", "through"):
+            return
+        if category == self._category:
+            return
+        first = not self._category
+        self._category = category
+        if first and category in (SIDE_TOP, SIDE_BOTTOM):
+            # 先点哪一面就从哪一面开始；正反都有的组排在第二面做。
+            self._first_side = category
+        self._recommend_token = ""
+        self._recommend_last = ""
+        self._phase_notice = None
+        self.sidePreview.emit(())
+        self._update_recommend(force_next=True)
+        self._sync_stack()
+        self._update_stats()
+
+    def _preview_category(self, category: str) -> None:
+        """悬停分类按钮时在 3D 里预览这一类要焊的位号。"""
+        if category != "through":
+            self._preview_side(category)
+            return
+        refs: list[str] = []
+        for row, _token in self._items:
+            if is_through_hole(row):
+                refs.extend(row.refs)
+        self.sidePreview.emit(tuple(refs))
+
+    def _preview_side(self, side: str) -> None:
+        """悬停顶面 / 底面时在 3D 里预览这一面的位号。"""
+        refs: list[str] = []
+        for row, _token in self._items:
+            if is_through_hole(row):
+                continue
+            if side == SIDE_TOP:
+                refs.extend(row.top_refs)
+            elif side == SIDE_BOTTOM:
+                refs.extend(row.bottom_refs)
+        self.sidePreview.emit(tuple(refs))
+
+    def _pick_board_group(self, token: str) -> None:
+        """点看板上的组：切到这一组的详情卡。"""
+        if not token:
+            return
+        if token in self._welded:
+            self._set_recommend(token, allow_welded=True)
+        else:
+            self._skipped.discard(token)
+            self._set_recommend(token)
+        self._update_stats()
+
+    def _sync_board(self) -> None:
+        """分类按钮显示进度；当前类的组打勾，焊完或无需焊接的都勾上。"""
+        counts = self._category_counts()
+        entries: list[tuple[str, str, bool, str]] = []
+        if self._category:
+            for row, token in self._category_order(self._category):
+                name = row.value.strip() or row.model.strip() or "（无位号）"
+                if not row.refs or row.usage <= 0:
+                    continue
+                done = token in self._welded
+                text = f"{name} · {row.usage} 颗"
+                tip = "\n".join(
+                    part
+                    for part in (spec_line(row), refs_summary(row, 18))
+                    if part
+                )
+                entries.append((token, text, done, tip or name))
+        notes: list[str] = []
+        no_need = self._no_need_names()
+        if no_need:
+            line = f"✓ 无需焊接 {len(no_need)} 组：" + "、".join(no_need[:6])
+            if len(no_need) > 6:
+                line += "…"
+            notes.append(line)
+        if self._category and all(
+            done for _t, _x, done, _tip in entries
+        ) and entries:
+            left = any(
+                done < total
+                for key, (done, total) in counts.items()
+                if key != self._category
+            )
+            notes.append(
+                "这一类的都焊完了，"
+                + ("点其他分类继续。" if left else "整块板都处理完了。")
+            )
+        self.board.set_categories(counts, self._category)
+        self.board.set_groups(entries, self._category, "\n".join(notes))
+        self.board.set_current(self._recommend_token)
+
+    def _recommend_queue(self) -> list[tuple[WeldRow, str]]:
+        """当前分类按推荐顺序排列的未焊组；没选分类时为空。"""
+        if not self._category:
+            return []
+        return [
+            (row, token)
+            for row, token in self._category_order(self._category)
+            if token not in self._welded
+        ]
+
     def _full_recommend_order(self) -> list[str]:
-        rows = recommend_sorted([row for row, _token in self._items])
-        by_id = {id(row): token for row, token in self._items}
-        return [by_id[id(row)] for row in rows if id(row) in by_id]
+        if not self._category:
+            return []
+        return [token for _row, token in self._category_order(self._category)]
 
     def _recommend_successor(self, last_token: str, prefer_unskipped: bool = True) -> str:
         order = self._full_recommend_order()
@@ -3276,22 +3763,175 @@ class WeldPanel(QWidget):
                 return token
         return ""
 
-    def _set_recommend(self, token: str, remember: bool = True) -> None:
-        if not token or token in self._welded:
+    def _set_recommend(
+        self, token: str, remember: bool = True, allow_welded: bool = False
+    ) -> None:
+        if not token:
+            return
+        viewing_welded = token in self._welded
+        if viewing_welded and not allow_welded:
             return
         row = next((item for item, _tok in self._items if _tok == token), None)
         if row is None:
             return
+        phase = row_phase(row, self._first_side)
+        if self._phase_notice is not None and (
+            viewing_welded or self._phase_notice[0] != phase
+        ):
+            self._phase_notice = None
+        if not viewing_welded and self._needs_phase_gate(row):
+            # 换段确认放在推荐页顶部；先把新一段的组显示出来，不拦操作。
+            self._confirmed_phase = phase
+            self._phase_notice = self._phase_notice_payload(row, token)
         changed = token != self._recommend_token
         self._recommend_token = token
         self._recommend_last = token
+        self._recommend_viewing_welded = viewing_welded
         self.recommend.show()
-        self.recommend.set_group(row, token, self._active_slots.get(token))
+        self.recommend.set_group(
+            row,
+            token,
+            self._active_slots.get(token),
+            self._pending_by_token.get(token, []),
+            readonly=viewing_welded,
+        )
         self._update_recommend_nav()
-        if remember:
+        self._refresh_recommend_notice()
+        self.board.set_current(token)
+        if remember and not viewing_welded:
             self._remember_recommend(token)
         if self._mode == "recommend":
             self._sync_recommend_focus(force=changed)
+
+    def _has_smd(self) -> bool:
+        return any(
+            not is_through_hole(row) for row, _token in self._items
+        )
+
+    def _needs_phase_gate(self, row: WeldRow) -> bool:
+        """进入新一段（翻面 / 直插）前确认上一段已经焊完。"""
+        if self._mode != "recommend" or not self._has_smd():
+            return False
+        phase = row_phase(row, self._first_side)
+        # 每切换一段只确认一次；第一段不用确认。
+        return phase > 0 and phase > self._confirmed_phase
+
+    def _phase_parts(self, phase: int) -> int:
+        """某一段里还没焊的贴片有多少颗（按位号数）。"""
+        return sum(
+            len(row.top_refs) + len(row.bottom_refs)
+            for row, token in self._items
+            if token not in self._welded
+            and row_phase(row, self._first_side) == phase
+        )
+
+    @staticmethod
+    def _left_text(left: int, what: str) -> str:
+        if left <= 0:
+            return f"{what}已经全部标记焊接完成。"
+        return f"{what}还剩 {left} 颗没标记焊接。"
+
+    def _phase_notice_payload(
+        self, row: WeldRow, token: str
+    ) -> tuple[int, str, str, str, str, str]:
+        """换段提示条的内容：(段号, 标题, 说明, 继续按钮, 核对按钮, token)。"""
+        phase = row_phase(row, self._first_side)
+        if phase == PHASE_SECOND:
+            first = "顶面" if self._first_side == SIDE_TOP else "底面"
+            second = "底面" if self._first_side == SIDE_TOP else "顶面"
+            title = f"接下来焊{second}贴片"
+            text = (
+                f"{self._left_text(self._phase_parts(PHASE_FIRST), first)}"
+                f"想先检查就点右边「先核对{first}」，切到搜索逐项看。"
+            )
+            return (
+                phase,
+                title,
+                text,
+                f"继续焊{second}",
+                f"先核对{first}",
+                token,
+            )
+        left = sum(
+            self._phase_parts(each)
+            for each in (PHASE_FIRST, PHASE_SECOND)
+        )
+        title = "接下来焊直插 / 通孔件"
+        text = (
+            f"{self._left_text(left, '顶面 + 底面贴片')}"
+            "想先检查就点右边「先核对贴片」，切到搜索逐项看。"
+        )
+        return phase, title, text, "继续焊直插", "先核对贴片", token
+
+    def _confirm_phase_notice(self) -> None:
+        self._phase_notice = None
+        self._refresh_recommend_notice()
+
+    def _review_pending_phase(self) -> None:
+        notice = self._phase_notice
+        self._phase_notice = None
+        self._refresh_recommend_notice()
+        if notice is None:
+            return
+        token = notice[5]
+        row = next((item for item, tok in self._items if tok == token), None)
+        if row is not None:
+            self._search_for_pending_phase(row)
+
+    def _refresh_recommend_notice(self) -> None:
+        """提示条留在推荐页里：换段确认不弹窗。"""
+        if self._mode != "recommend" or not self._items:
+            self.notice.hide()
+            self.board.hide()
+            self.recommend.show()
+            return
+        self.board.show()
+        self.recommend.setVisible(bool(self._recommend_token))
+        if self._phase_notice is None:
+            self.notice.hide()
+            return
+        _phase, title, text, ok, review, _token = self._phase_notice
+        self.notice.show_phase(title, text, ok, review)
+
+    def _search_for_pending_phase(self, row: WeldRow) -> None:
+        """点「先核对」：切到搜索并选中上一段里还没焊的第一行。"""
+        phase = row_phase(row, self._first_side)
+        # 上一段其实已经全焊完：留在推荐页，别让用户无缘无故跳走。
+        if not any(
+            token not in self._welded
+            and row_phase(item, self._first_side) < phase
+            for item, token in self._items
+        ):
+            return
+        self.set_mode("search")
+        pending = [
+            (index, item, token)
+            for index, (item, token) in enumerate(self._shown)
+            if token not in self._welded
+            and row_phase(item, self._first_side) < phase
+        ]
+        if not pending:
+            return
+        # 先回到离当前最近的上一段（第二面 → 第一面），而不是一路退到更早。
+        nearest = max(
+            row_phase(item, self._first_side) for _index, item, _token in pending
+        )
+        for index, item, token in pending:
+            if row_phase(item, self._first_side) != nearest:
+                continue
+            self._select_row(index)
+            self._scroll_to_center(index)
+            self.rowFocus.emit(token)
+            break
+
+    def reset_smd_confirmation(self) -> None:
+        """换板 / 开始下一块板时，分类和换段确认重新来一次。"""
+        self._confirmed_phase = -1
+        self._phase_notice = None
+        self._category = ""
+        self._first_side = SIDE_TOP
+        self.notice.hide()
+        self.sidePreview.emit(())
 
     def _remember_recommend(self, token: str) -> None:
         if not token:
@@ -3302,24 +3942,55 @@ class WeldPanel(QWidget):
         del self._recent_tokens[10:]
 
     def _update_recommend_nav(self) -> None:
-        tokens = [token for _row, token in self._recommend_queue()]
-        if self._recommend_token in tokens:
-            index = tokens.index(self._recommend_token)
-            self.recommend.set_nav(index > 0, index < len(tokens) - 1)
-        else:
+        order = self._full_recommend_order()
+        if self._recommend_token not in order:
             self.recommend.set_nav(False, False)
+            return
+        index = order.index(self._recommend_token)
+        has_prev = index > 0
+        has_next = any(
+            token not in self._welded for token in order[index + 1:]
+        )
+        self.recommend.set_nav(has_prev, has_next)
 
     def _update_recommend(
         self, *, force_next: bool = False, last_token: str = ""
     ) -> None:
+        # 只有一类要焊时不用让用户再点一下；多类时等用户三选一。
+        if not self._category:
+            available = [
+                key
+                for key, (_done, total) in self._category_counts().items()
+                if total
+            ]
+            if len(available) == 1:
+                self._category = available[0]
+                if self._category in (SIDE_TOP, SIDE_BOTTOM):
+                    self._first_side = self._category
         queue = self._recommend_queue()
-        if not queue:
+        tokens = [token for _row, token in queue]
+        # 用户点「上一组」回到已焊组查看时，刷新/轮询不要把他踢走。
+        if not force_next and self._recommend_viewing_welded:
+            if (
+                self._recommend_token in self._welded
+                and self._recommend_token in self._full_recommend_order()
+            ):
+                self._set_recommend(
+                    self._recommend_token, allow_welded=True
+                )
+                self._sync_board()
+                return
+            self._recommend_viewing_welded = False
+        if not tokens:
             self.recommend.hide()
+            self._phase_notice = None
+            self.notice.hide()
             self._recommend_token = ""
             self._recommend_last = ""
             self._recommend_focused = ""
+            self._recommend_viewing_welded = False
+            self._sync_board()
             return
-        tokens = [token for _row, token in queue]
         if not force_next and self._recommend_token in tokens:
             token = self._recommend_token
         else:
@@ -3328,20 +3999,39 @@ class WeldPanel(QWidget):
             if not token:
                 token = tokens[0]
         self._set_recommend(token)
+        self._sync_board()
 
     def _nav_recommend(self, delta: int) -> None:
-        tokens = [token for _row, token in self._recommend_queue()]
-        if not tokens:
+        order = self._full_recommend_order()
+        if not order:
             return
-        if self._recommend_token in tokens:
-            index = tokens.index(self._recommend_token)
+        if self._recommend_token in order:
+            index = order.index(self._recommend_token)
         else:
-            index = 0 if delta > 0 else len(tokens) - 1
-        target = index + delta
-        if 0 <= target < len(tokens):
-            self._set_recommend(tokens[target])
-        else:
+            index = 0 if delta > 0 else len(order) - 1
+        target = -1
+        if delta > 0:
+            # 向前只去没焊的组；已焊组只在往回看时出现。
+            target = next(
+                (
+                    i
+                    for i in range(index + 1, len(order))
+                    if order[i] not in self._welded
+                ),
+                -1,
+            )
+        elif index > 0:
+            target = index - 1
+        if target < 0:
             self._update_recommend_nav()
+            return
+        token = order[target]
+        if token in self._welded:
+            self._set_recommend(token, allow_welded=True)
+        else:
+            self._skipped.discard(token)
+            self._set_recommend(token)
+        self._update_stats()
 
     def _jump_recommend(self, token: str) -> None:
         tokens = [tok for _row, tok in self._recommend_queue()]
@@ -3387,16 +4077,28 @@ class WeldPanel(QWidget):
         )
 
     def _complete_group(self, token: str) -> None:
+        if token in self._welded:
+            return  # 回看已焊组时不能重复扣
         row = next((item for item, _tok in self._items if _tok == token), None)
         if row is None:
             return
+        if self._phase_notice is not None:
+            # 已经在这段里动手焊了，提示条就算看过。
+            self._phase_notice = None
+            self._refresh_recommend_notice()
         card_table = self.recommend.table
-        if card_table.selected_kind() == "alt":
+        kind = card_table.selected_kind()
+        if kind in ("alt", "candidate"):
             alt = card_table.selected_slot()
             if alt is not None:
                 self.inlineConfirm.emit(
                     token, "alt", (alt.box_id, alt.row, alt.col)
                 )
+                return
+        if kind == "pending":
+            part = card_table.selected_pending()
+            if part is not None:
+                self.inlineConfirm.emit(token, "pending", part.get("pn"))
                 return
         slot = None
         active = self._active_slots.get(token)
@@ -3411,12 +4113,14 @@ class WeldPanel(QWidget):
             )
         if slot is None and row.slots:
             slot = row.slots[0]
-        if slot is None:
+        if slot is not None:
+            self._queue_pick(token, slot, True)
             return
-        self._queue_pick(token, slot, True)
+        # 库里完全找不到这个元件：不显示位置，但「焊接完成」只记已焊、不扣库存。
+        self._queue_mark(token, True)
 
     def _skip_group(self, token: str) -> None:
-        if not token:
+        if not token or token in self._welded:
             return
         self._skipped.add(token)
         self._update_recommend(force_next=True, last_token=token)
@@ -3479,7 +4183,12 @@ class WeldPanel(QWidget):
         )
         self._set_welded_auto(
             self.chip_welded.isChecked()
-            or bool(self.search.text().strip() and not rows and matches)
+            or bool(
+                not self.chip_unwelded.isChecked()
+                and self.search.text().strip()
+                and not rows
+                and matches
+            )
         )
         self._sync_stack()
 
@@ -3538,18 +4247,20 @@ class WeldPanel(QWidget):
         by_id = {id(row): token for row, token in self._items}
         ordered = [
             (row, by_id[id(row)])
-            for row in recommend_sorted([row for row, _token in self._items])
+            for row in recommend_sorted(
+                [row for row, _token in self._items], self._first_side
+            )
         ]
         out = []
         for row, token in ordered:
             # 已焊的组只出现在底部折叠分组，主清单一行都不留。
             if token in self._welded:
                 continue
-            if chip == 2:
+            if chip == 3:
                 continue
-            if chip == 1 and row.slots:
+            if chip == 2 and row.slots:
                 continue
-            if chip == 3 and (row.slots or not row.suggestions):
+            if chip == 4 and (row.slots or not row.suggestions):
                 continue
             if keyword and not search_hit(row, keyword):
                 continue
@@ -3557,15 +4268,12 @@ class WeldPanel(QWidget):
         return out
 
     def _sync_stack(self) -> None:
+        self._refresh_recommend_notice()
         if not self._items:
             self.empty.setText(self._empty_text)
             self.stack.setCurrentWidget(self.empty)
         elif self._mode == "recommend":
-            if self._recommend_token:
-                self.stack.setCurrentWidget(self.recommend_page)
-            else:
-                self.empty.setText("要焊的都处理完了。下面可以展开「已焊接」回看。")
-                self.stack.setCurrentWidget(self.empty)
+            self.stack.setCurrentWidget(self.recommend_page)
         elif not self._shown:
             self.empty.setText("没有符合筛选条件的行。")
             self.stack.setCurrentWidget(self.empty)
@@ -3637,7 +4345,12 @@ class WeldPanel(QWidget):
         )
         self._set_welded_auto(
             self.chip_welded.isChecked()
-            or bool(self.search.text().strip() and not rows and matches)
+            or bool(
+                not self.chip_unwelded.isChecked()
+                and self.search.text().strip()
+                and not rows
+                and matches
+            )
         )
         self._sync_stack()
         self._builds += 1
@@ -3900,12 +4613,32 @@ class WeldPanel(QWidget):
         return self._recommend_token
 
     def _choose_slot(self, token: str, box_id: int, row: int, col: int) -> None:
+        if self._recommend_viewing_welded:
+            return  # 回看已焊组：只查看，不改活动库位/库存
         row_obj = next((item for item, tok in self._items if tok == token), None)
         if row_obj is None:
             return
         slot = self._find_slot(row_obj, box_id, row, col)
         if slot is not None:
             self._queue_active(token, slot)
+
+    def _candidate_from_card(
+        self, token: str, box_id: int, row: int, col: int
+    ) -> None:
+        if self._recommend_viewing_welded:
+            return
+        # 点候选会重画推荐卡（格子里的控件正在发信号）：隔一拍再回写，避免删掉自己。
+        QTimer.singleShot(
+            0,
+            partial(
+                self._emit_signal,
+                "candidatePicked",
+                token,
+                box_id,
+                row,
+                col,
+            ),
+        )
 
     @staticmethod
     def _find_slot(row: WeldRow, box_id: int, r: int, c: int):
@@ -4582,6 +5315,7 @@ class WeldPage(QWidget):
         self.panel.locateRequested.connect(self.locateRequested)
         self.panel.clearFocusRequested.connect(self._on_panel_blank)
         self.panel.inlineConfirm.connect(self._confirm_inline_action)
+        self.panel.sidePreview.connect(self._preview_side_3d)
 
         self.open_btn = QPushButton("打开立创焊接 HTML…")
         self.open_btn.setObjectName("accent")
@@ -4935,6 +5669,7 @@ class WeldPage(QWidget):
         self._welded_refs_sent = ()
         self._welded_inject_last = ()
         self.view_btn.setEnabled(False)
+        self.panel.reset_smd_confirmation()
         self.panel.set_data([], {}, set())
         self._sync_welded_refs(force=True)
 
@@ -5334,6 +6069,10 @@ class WeldPage(QWidget):
             welded_at=self._welded_at,
         )
         self._sync_welded_refs()
+
+    def _preview_side_3d(self, refs) -> None:
+        """悬停顶面/底面/直插分类时在 3D 里高亮这一类的位号。"""
+        self._run_js(side_preview_js(tuple(refs or ())))
 
     def _welded_refs(self) -> tuple[str, ...]:
         """当前所有已焊组展开后的位号集合（去重排序，一次注入整组）。"""
@@ -5815,6 +6554,7 @@ class WeldPage(QWidget):
         self._active_reported.clear()
         self._load_note = ""
         self._state.drop(self._board_key)
+        self.panel.reset_smd_confirmation()
         self._native_ready = True  # 刚清空的板子不需要再跑恢复
         self._restore_scheduled = False
         if welded_keys:

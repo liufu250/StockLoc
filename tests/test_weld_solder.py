@@ -84,6 +84,11 @@ class WeldSolderTest(unittest.TestCase):
             item = table.item(index, 0)
             if item is not None and item.data(Qt.ItemDataRole.UserRole) == token:
                 return table.item(index, 4).text()
+        group = page.panel.welded.table
+        for index in range(group.rowCount()):
+            item = group.item(index, 0)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == token:
+                return group.item(index, 4).text()
         return ""
 
     def test_row_matches_all_slots_and_need(self):

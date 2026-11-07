@@ -6,6 +6,8 @@ import '../models.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'photo_import_page.dart';
+import 'photo_reorder_page.dart';
 import 'slot_page.dart';
 
 /// 库位图：读本地库（空格位按 rows×cols 现补）。下拉刷新拉增量。
@@ -104,6 +106,29 @@ class _BoxGridPageState extends State<BoxGridPage> {
       appBar: AppBar(
         title: Text(box.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
+          PopupMenuButton<String>(
+            tooltip: 'AI 识图',
+            icon: const Icon(Icons.auto_awesome_rounded, size: 20),
+            onSelected: (value) {
+              final target = _box ?? widget.box;
+              final page = value == 'reorder'
+                  ? PhotoReorderPage(box: target)
+                  : PhotoImportPage(box: target);
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => page),
+              );
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'import',
+                child: Text('拍照识图入库'),
+              ),
+              PopupMenuItem(
+                value: 'reorder',
+                child: Text('拍照重排位置'),
+              ),
+            ],
+          ),
           IconButton(
             tooltip: '刷新',
             onPressed: _refresh,

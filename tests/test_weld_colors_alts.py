@@ -167,6 +167,13 @@ class WeldedColorInjectionTest(unittest.TestCase):
         self.assertEqual(len(self.page._welded_inject_last), 82)
         self.assertEqual(len(self._injections()), 1)
 
+    def test_no_green_paint_in_3d(self) -> None:
+        self._weld("13K")
+        js = self._injections()[-1]
+        # 已焊元件不再在 3D 里染色；只保留把旧颜色清回默认状态。
+        self.assertNotIn("g: 0.95", js)
+        self.assertIn("__stocklocGreenIds = []", js)
+        self.assertIn("setModelChecked", js)
 
 class AlternativeAndRedTest(unittest.TestCase):
     def setUp(self) -> None:
