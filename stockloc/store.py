@@ -1462,6 +1462,135 @@ class Store(OplogMixin):
             )
         return len(merged), skipped
 
+    def undo_stock_rows(self, ids: Iterable[int]) -> tuple[int, int]:
+        """按变动记录行撤销整批，返回 (已恢复, 跳过)。
+
+        和 ``undo_stock_batches`` 的区别：整批只写**一条**合并撤销记录（带自己的
+        batch）；被撤销的原记录标成 ``undone=1``，同一批再撤一次返回 ``(0, 0)``。
+        格位回滚仍走 ``_write_slot``，op 归到撤销记录那个 batch，库存数字不直接
+        UPDATE。只有格位还是变动后的样子（料号、数量都没再动过）才回滚；
+        单格批次写成普通记录，多格批次写成一条汇总记录（影响处数放在 label）。
+        """
+        wanted = list(dict.fromkeys(int(i) for i in ids))
+        if not wanted:
+            return 0, 0
+        marks = ",".join("?" * len(wanted))
+        rows = self.conn.execute(
+            f"SELECT * FROM stock_log WHERE id IN ({marks}) AND undone=0"
+            " ORDER BY id DESC",
+            wanted,
+        ).fetchall()
+        if not rows:
+            return 0, 0
+
+        merged: dict[tuple[int, int, int], tuple[dict | None, dict | None]] = {}
+        skipped = 0
+        action = "撤销「" + (rows[0]["action"] or "库存变动") + "」"
+        for r in rows:
+            if not r["before_json"] and not r["after_json"]:
+                skipped += 1
+                continue
+            before = json.loads(r["before_json"]) if r["before_json"] else None
+            after = json.loads(r["after_json"]) if r["after_json"] else None
+            current = self.slot_state(r["box_id"], r["row"], r["col"])
+            if stock_key(current) != stock_key(after):
+                skipped += 1
+                continue
+            self._write_slot(r["box_id"], r["row"], r["col"], before, "撤销")
+            slot = (r["box_id"], r["row"], r["col"])
+            merged[slot] = (
+                merged[slot][0] if slot in merged else current,
+                before,
+            )
+        self.conn.execute(
+            f"UPDATE stock_log SET undone=1 WHERE id IN ({marks})", wanted
+        )
+        if not merged:
+            self.conn.commit()
+            return 0, skipped
+
+        undo_batch = uuid4().hex
+        # _write_slot 写下的 op 归到这条撤销记录上（和 log_stock 的做法一致）
+        for cell in merged:
+            pending = self._pending_slots.pop(cell, [])
+            if not pending:
+                continue
+            cell_marks = ",".join("?" * len(pending))
+            self.conn.execute(
+                f"UPDATE ops SET batch=?, action=? WHERE op_id IN ({cell_marks})"
+                " AND published=0",
+                [undo_batch, action, *[op_id for op_id, _field in pending]],
+            )
+
+        def qty(state: dict | None) -> float:
+            return 0.0 if state is None or state.get("qty") is None else float(
+                state["qty"]
+            )
+
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if len(merged) == 1:
+            (box_id, row, col), (current, before) = next(iter(merged.items()))
+            box = self.box(box_id)
+            if box is not None:
+                pn = (stock_key(before)[0] or stock_key(current)[0]).strip()
+                self.conn.execute(
+                    "INSERT INTO stock_log(ts, action, batch, box_id, box, row, col,"
+                    " label, pn, name, old_qty, new_qty, before_json, after_json,"
+                    " op_id, device)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        ts,
+                        action,
+                        undo_batch,
+                        int(box_id),
+                        box.name,
+                        int(row),
+                        int(col),
+                        cell_label(int(row), int(col), box.cols, box.blocks),
+                        pn,
+                        (self.part(pn) or {}).get("name", "") if pn else "",
+                        None if current is None else current.get("qty"),
+                        None if before is None else before.get("qty"),
+                        "" if current is None else json.dumps(current, ensure_ascii=False),
+                        "" if before is None else json.dumps(before, ensure_ascii=False),
+                        "",
+                        "",
+                    ),
+                )
+        else:
+            first = rows[0]
+            box = self.box(first["box_id"])
+            net = sum(
+                qty(before) - qty(current)
+                for current, before in merged.values()
+            )
+            self.conn.execute(
+                "INSERT INTO stock_log(ts, action, batch, box_id, box, row, col,"
+                " label, pn, name, old_qty, new_qty, before_json, after_json,"
+                " op_id, device)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    ts,
+                    action,
+                    undo_batch,
+                    int(first["box_id"]),
+                    box.name if box is not None else first["box"],
+                    int(first["row"]),
+                    int(first["col"]),
+                    f"{len(merged)} 处",
+                    "",
+                    "",
+                    None,
+                    net,
+                    "",
+                    "",
+                    "",
+                    "",
+                ),
+            )
+        self.conn.commit()
+        return len(merged), skipped
+
     # ---------------- 统计 ----------------
     def stats(self) -> dict[str, int]:
         boxes = int(self.conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0])
