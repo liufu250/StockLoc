@@ -167,13 +167,16 @@ class WeldedColorInjectionTest(unittest.TestCase):
         self.assertEqual(len(self.page._welded_inject_last), 82)
         self.assertEqual(len(self._injections()), 1)
 
-    def test_no_green_paint_in_3d(self) -> None:
+    def test_green_model_check_for_welded_refs(self) -> None:
         self._weld("13K")
         js = self._injections()[-1]
-        # 已焊元件不再在 3D 里染色；只保留把旧颜色清回默认状态。
-        self.assertNotIn("g: 0.95", js)
-        self.assertIn("__stocklocGreenIds = []", js)
+        # 已焊组在 3D 里按组批量 setModelChecked 成绿色；换板/取消时清旧 ID。
         self.assertIn("setModelChecked", js)
+        self.assertIn("__stocklocGreenIds", js)
+        self.assertIn("WELD_GREEN", js)
+        self.assertIn("g: 0.63", js)
+        self.assertNotIn("__stocklocGreenIds = []", js)
+        self.assertIn("/engine/model/setModelChecked", js)
 
 class AlternativeAndRedTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -316,6 +319,89 @@ class AlternativeAndRedTest(unittest.TestCase):
         label = widget.findChild(QLabel, name) if widget else None
         return "" if label is None else label.text()
 
+
+
+class JlcAlternativeMatchTest(unittest.TestCase):
+    """真实 _match_rows：JLC 参数从 parts 表来，绿色替代料/不足候选分档。"""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "jlc_alt.db")
+        self.good_box = self.store.add_box("JLC-GOOD", 1, 2, "", 1)
+        self.bad_box = self.store.add_box("JLC-BAD", 1, 2, "", 1)
+        # 只把参数放进 parts 表，Slot.voltage/note 故意留空，验证由 jlc 档案补全。
+        self.store.upsert_part(
+            "100nF-0603-G", name="100nF", spec="C0603",
+            voltage="50V", tolerance="1%",
+        )
+        self.store.upsert_part(
+            "100nF-0603-B", name="100nF", spec="C0603",
+            voltage="10V", tolerance="5%",
+        )
+        self.store.set_slot(self.good_box, 0, 0, "100nF-0603-G", 5, spec="C0603")
+        self.store.set_slot(self.bad_box, 0, 0, "100nF-0603-B", 5, spec="C0603")
+        self.page = WeldPage(self.store)
+        self.page.resize(1366, 768)
+        self.row = WeldRow(
+            top_refs=["C1"],
+            value="100nF",
+            model="100nF 25V ±5%",
+            footprint="C0603",
+            bom_qty=1,
+        )
+        self.page._rows = [self.row]
+        self.page._match_rows()
+        self.page._ensure_board()
+        self.page._refresh_panel()
+        self.token = WeldPage._row_token(self.row)
+        self.panel = self.page.panel
+        self.panel.set_mode("search")
+        self.page.panel._cell_clicked(0, 0)
+        self.page.panel._cell_clicked(0, 0)
+        QTest.qWait(220)
+        self.inline = self.panel._inline_table
+        self.assertIsNotNone(self.inline)
+
+    def tearDown(self) -> None:
+        self.page.close()
+        self.page.deleteLater()
+        _app.processEvents()
+        self.store.conn.close()
+        self.tmp.cleanup()
+
+    def _reason(self, row: int, name: str) -> str:
+        widget = self.inline.cellWidget(row, 0)
+        label = widget.findChild(QLabel, name) if widget else None
+        return "" if label is None else label.text()
+
+    def test_jlc_params_make_green_and_insufficient_is_candidate(self) -> None:
+        good = self.store.slot_state(self.good_box, 0, 0)
+        bad = self.store.slot_state(self.bad_box, 0, 0)
+        self.assertIsNotNone(good)
+        self.assertIsNotNone(bad)
+        # 绿色替代料排在候选前，两条理由都来自 electrical_check。
+        self.assertEqual(self.inline._row_kind(1), ("alt", 0))
+        alt = self._reason(1, "weldAltWhy")
+        self.assertIn("耐压 50V ≥ 25V", alt)
+        self.assertIn("精度 1% ≤ 5%", alt)
+        # 耐压不足的料只能留在候选（红/橙档），不能进绿色替代料。
+        kinds = [self.inline._row_kind(i) for i in range(1, self.inline.rowCount())]
+        self.assertIn(("candidate", 0), kinds)
+        self.assertNotEqual(self.inline._row_kind(2), ("alt", 1))
+        self.assertIn("耐压 10V < 25V", self._reason(2, "weldCandidateWhy"))
+        self.assertNotEqual(self.inline.item(2, 0).data(wp.LEVEL_ROLE), GREEN)
+
+    def test_jlc_green_row_deducts_selected_alt_slot(self) -> None:
+        before = self.store.slot_state(self.good_box, 0, 0)["qty"]
+        self.inline.cellClicked.emit(1, 0)
+        _app.processEvents()
+        button = self.panel._inline_confirm
+        self.assertTrue(button.isEnabled())
+        button.click()
+        QTest.qWait(220)
+        after = self.store.slot_state(self.good_box, 0, 0)["qty"]
+        self.assertEqual(after, before - 1)
+        self.assertIn(self.token, self.page._welded)
 
 if __name__ == "__main__":
     unittest.main()
