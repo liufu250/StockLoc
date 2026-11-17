@@ -93,23 +93,26 @@ class SmdPhaseTest(unittest.TestCase):
         self.assertTrue(panel.board.isVisibleTo(panel))
         self.assertFalse(panel.recommend.isVisibleTo(panel))
         self.assertTrue(panel.board.hint.isVisibleTo(panel))
-        self.assertFalse(panel.board.listw.isVisibleTo(panel))
+        self.assertFalse(panel.board.table.isVisibleTo(panel))
         self.assertEqual(panel.board.buttons["top"].text(), "顶面 0/1")
         self.assertEqual(panel.board.buttons["bottom"].text(), "底面 0/1")
         self.assertEqual(panel.board.buttons["through"].text(), "直插 0/1")
         self.assertIs(panel.stack.currentWidget(), panel.recommend_page)
 
-        # 悬停分类：3D 预览这一类的位号
+        # 悬停分类：3D 预览这一类的位号，顶面 / 底面分开给（两层颜色不同）
         seen = []
-        panel.sidePreview.connect(lambda refs: seen.append(tuple(refs)))
+        panel.sidePreview.connect(lambda payload: seen.append(payload))
         panel._preview_category("bottom")
-        self.assertEqual(seen[-1], ("R10",))
+        # 悬停「底面」：只给这一面的位号，并让 3D 转到那一面（side="bottom"）
+        self.assertEqual(
+            seen[-1], {"top": (), "bottom": ("R10",), "side": "bottom"}
+        )
         panel._preview_category("top")
-        self.assertEqual(seen[-1], ("R1",))
+        self.assertEqual(seen[-1], {"top": ("R1",), "bottom": (), "side": "top"})
         panel._preview_category("through")
-        self.assertEqual(seen[-1], ("J1",))
+        self.assertEqual(seen[-1], {"top": ("J1",), "bottom": (), "side": ""})
         panel._preview_category("")
-        self.assertEqual(seen[-1], ())
+        self.assertEqual(seen[-1], {"top": (), "bottom": (), "side": ""})
 
         # 选顶面：只推荐顶面的组
         panel.board.buttons["top"].click()
@@ -119,7 +122,7 @@ class SmdPhaseTest(unittest.TestCase):
         self.assertEqual(panel._recommend_token, self._token("13K"))
         self.assertEqual(panel.recommend.value.text(), "13K")
         self.assertFalse(panel.notice.isVisibleTo(panel))
-        self.assertEqual(panel.board.listw.count(), 1)
+        self.assertEqual(panel.board.table.rowCount(), 1)
 
         # 选底面：卡片切到底面组，换段提示出现在页面里
         panel.board.buttons["bottom"].click()
@@ -166,7 +169,7 @@ class SmdPhaseTest(unittest.TestCase):
         self.assertFalse(panel.notice.isVisibleTo(panel))
         self.assertEqual(panel._recommend_token, self._token("排针"))
 
-    def test_board_lists_groups_with_checkmarks(self):
+    def test_board_lists_groups_in_table(self):
         self.store.set_slot(self.box, 0, 1, "4K7", 5, spec="0603")
         self._load(
             scraped("13K", "R0603", "R1"),
@@ -180,32 +183,38 @@ class SmdPhaseTest(unittest.TestCase):
         panel.board.buttons["top"].click()
         QTest.qWait(30)
 
-        def list_tokens() -> list[str]:
-            listw = panel.board.listw
-            return [
-                str(listw.item(i).data(Qt.ItemDataRole.UserRole))
-                for i in range(listw.count())
-            ]
+        table = panel.board.table
+        self.assertEqual(
+            [
+                str(table.item(i, 0).data(Qt.ItemDataRole.UserRole))
+                for i in range(table.rowCount())
+            ],
+            [self._token("13K")],
+        )
+        self.assertEqual(
+            [table.item(0, col).text() for col in range(5)],
+            ["R1", "13K", "R0603", "1 个", "待焊"],
+        )
 
-        self.assertEqual(list_tokens(), [self._token("13K")])
-        self.assertEqual(panel.board.listw.item(0).text(), "○ 13K · 1 颗")
-
-        # 点清单里的组：切到这一组的详情卡
+        # 点表格里的组：切到这一组的详情卡，并把这一组推给 3D
         panel.board.buttons["through"].click()
         QTest.qWait(30)
         panel.notice.continue_btn.click()
-        panel.board._item_clicked(panel.board.listw.item(0))
+        focused: list[str] = []
+        panel.rowFocus.connect(focused.append)
+        panel.board._cell_clicked(0, 0)
         QTest.qWait(30)
         self.assertEqual(panel._recommend_token, self._token("排针"))
+        self.assertEqual(focused[-1], self._token("排针"))
 
-        # 焊完的组打勾，分类按钮显示进度
+        # 焊完的组状态列显示已焊，分类按钮显示进度
         panel.board.buttons["top"].click()
         QTest.qWait(30)
         self.assertEqual(panel._recommend_token, self._token("13K"))
         panel.recommend.primary.click()
         QTest.qWait(300)
         self.assertIn(self._token("13K"), self.page._welded)
-        self.assertTrue(panel.board.listw.item(0).text().startswith("✓"))
+        self.assertEqual(panel.board.table.item(0, 4).text(), "已焊")
         self.assertEqual(panel.board.buttons["top"].text(), "✓ 顶面 1/1")
 
     def test_phase_notice_shows_once_when_switching_back(self):
@@ -227,7 +236,7 @@ class SmdPhaseTest(unittest.TestCase):
         QTest.qWait(30)
         self.assertFalse(panel.notice.isVisibleTo(panel))
 
-    def test_candidate_row_deducts_and_shows_in_search_welded_group(self):
+    def test_candidate_row_deducts_and_stays_in_search_list(self):
         # 库存同值不同封装：自动匹配不上，但推荐卡要显示候选并能直接扣
         self.store.set_slot(self.box, 0, 1, "4K7", 5, spec="0603")
         self._load(scraped("4K7", "R0805", "R9"))
@@ -247,10 +256,11 @@ class SmdPhaseTest(unittest.TestCase):
 
         panel.set_mode("search")
         QTest.qWait(30)
-        self.assertEqual(panel.welded.count(), 1)
-        self.assertEqual(panel.welded.table.item(0, 0).text(), "R9")
+        self.assertEqual(panel.table.rowCount(), 1)
+        self.assertEqual(panel.table.item(0, 0).text(), "R9")
+        self.assertEqual(panel.table.item(0, 4).text(), "已焊")
 
-    def test_missing_part_can_complete_without_stock_and_shows_in_group(self):
+    def test_missing_part_can_complete_without_stock_and_stays_in_list(self):
         self._load(scraped("1M", "R0603", "R5"))
         panel = self.page.panel
         token = self._token("1M")
@@ -270,10 +280,11 @@ class SmdPhaseTest(unittest.TestCase):
 
         panel.set_mode("search")
         QTest.qWait(30)
-        self.assertEqual(panel.welded.count(), 1)
-        self.assertEqual(panel.welded.table.item(0, 0).text(), "R5")
+        self.assertEqual(panel.table.rowCount(), 1)
+        self.assertEqual(panel.table.item(0, 0).text(), "R5")
+        self.assertEqual(panel.table.item(0, 4).text(), "已焊")
 
-    def test_pending_row_deducts_and_shows_in_search_welded_group(self):
+    def test_pending_row_deducts_and_stays_in_search_list(self):
         self.store.create_pending_batch("第一批", "入库页", [("4K7-0603", 10)])
         self._load(scraped("4K7", "R0603", "R9"))
         panel = self.page.panel
@@ -292,10 +303,11 @@ class SmdPhaseTest(unittest.TestCase):
 
         panel.set_mode("search")
         QTest.qWait(30)
-        self.assertEqual(panel.welded.count(), 1)
-        self.assertEqual(panel.welded.table.item(0, 0).text(), "R9")
+        self.assertEqual(panel.table.rowCount(), 1)
+        self.assertEqual(panel.table.item(0, 0).text(), "R9")
+        self.assertEqual(panel.table.item(0, 4).text(), "已焊")
 
-    def test_welded_group_hidden_in_recommend_and_only_reviewable(self):
+    def test_welded_recommend_only_reviewable(self):
         self.store.set_slot(self.box, 0, 1, "4K7", 5, spec="0603")
         self._load(
             scraped("13K", "R0603", "R1"),
@@ -303,13 +315,11 @@ class SmdPhaseTest(unittest.TestCase):
         )
         panel = self.page.panel
         done = panel._recommend_token
-        self.assertFalse(panel.welded.isVisibleTo(panel))
 
         panel.recommend.primary.click()
         QTest.qWait(300)
         self.assertIn(done, self.page._welded)
         self.assertNotEqual(panel._recommend_token, done)
-        self.assertFalse(panel.welded.isVisibleTo(panel))
 
         # 上一组可以回到已焊组查看，但跳过和扣库存按钮都不可用
         panel.recommend.prev_btn.click()
@@ -343,7 +353,7 @@ class SmdPhaseTest(unittest.TestCase):
 
         panel.set_mode("search")
         QTest.qWait(30)
-        self.assertTrue(panel.welded.isVisibleTo(panel))
+        self.assertEqual(panel.table.rowCount(), 2)
 
 
 if __name__ == "__main__":

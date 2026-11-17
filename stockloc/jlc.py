@@ -129,7 +129,14 @@ def classify(
 
 @dataclass
 class JlcPart:
-    """嘉立创返回的一颗料；attrs 已按 ATTR_ZH 中文化，顺序保持接口原序。"""
+    """嘉立创返回的一颗料；attrs 已按 ATTR_ZH 中文化，顺序保持接口原序。
+
+    ``cny_price`` 是接口里的 ``shopCostPrice``（国际站/SMT 参考价，人民币），
+    **不能当成交价用**：它和立创商城中文站的价差 3 倍多（C25900：0.00401
+    vs 中文站 100+ ￥0.0102），也不带起订量。这里只留着做粗排和人工参考；
+    待购买页的钱一律由 ``ui/lcsc_fetch.py`` 读中文站阶梯价后按实买数量算。
+    ``usd_ladder`` 是国际站阶梯价（美元，同样只作参考）。
+    """
 
     code: str
     model: str = ""
@@ -144,10 +151,15 @@ class JlcPart:
     fetched_at: str = ""
     # "code"：按 LCSC 编号查到的；"keyword"：按型号搜到的，可能不是同一颗
     matched_by: str = "code"
+    cny_price: float | None = None
+    usd_ladder: list[tuple[int, float]] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         data = asdict(self)
         data["attrs"] = [list(pair) for pair in self.attrs]
+        data["usd_ladder"] = [
+            [int(start), float(price)] for start, price in self.usd_ladder
+        ]
         return data
 
     @classmethod
@@ -161,6 +173,18 @@ class JlcPart:
             stock = int(data.get("stock") or 0)
         except (TypeError, ValueError):
             stock = 0
+        try:
+            cny_price = float(data["cny_price"]) if data.get("cny_price") else None
+        except (TypeError, ValueError):
+            cny_price = None
+        if cny_price is not None and cny_price <= 0:
+            cny_price = None
+        ladder: list[tuple[int, float]] = []
+        for pair in data.get("usd_ladder") or []:
+            try:
+                ladder.append((int(pair[0]), float(pair[1])))
+            except (TypeError, ValueError, IndexError):
+                continue
         return cls(
             code=str(data.get("code") or ""),
             model=str(data.get("model") or ""),
@@ -174,6 +198,8 @@ class JlcPart:
             stock=stock,
             fetched_at=str(data.get("fetched_at") or ""),
             matched_by=str(data.get("matched_by") or "code"),
+            cny_price=cny_price,
+            usd_ladder=ladder,
         )
 
 
@@ -312,7 +338,48 @@ def _parse_part(item: Mapping, matched_by: str) -> JlcPart | None:
         stock=stock,
         fetched_at=_now_utc(),
         matched_by=matched_by,
+        cny_price=_cny_price(item),
+        usd_ladder=_ladder(item.get("componentPrices")),
     )
+
+
+def _positive(value: object) -> float | None:
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _cny_price(item: Mapping) -> float | None:
+    """人民币参考价：``shopCostPrice`` 是嘉立创商城价，国际站阶梯价是美元。
+
+    接口只给美元时退回阶梯价首档（页面会标注「美元参考」由 UI 处理），
+    这里不做汇率换算——汇率是会漂的，显示出来就得负责。
+    """
+    price = _positive(item.get("shopCostPrice"))
+    if price is None:
+        price = _positive(item.get("initialPrice"))
+    return price
+
+
+def _ladder(raw: object) -> list[tuple[int, float]]:
+    """阶梯价 ``[(起订量, 单价), ...]``，按起订量升序；坏数据跳过。"""
+    if not isinstance(raw, list):
+        return []
+    ladder: list[tuple[int, float]] = []
+    for row in raw:
+        if not isinstance(row, Mapping):
+            continue
+        try:
+            start = int(row.get("startNumber") or 0)
+            price = float(row.get("productPrice") or 0)
+        except (TypeError, ValueError):
+            continue
+        if price > 0:
+            ladder.append((start, price))
+    ladder.sort(key=lambda pair: pair[0])
+    return ladder
 
 
 class JlcLookup:

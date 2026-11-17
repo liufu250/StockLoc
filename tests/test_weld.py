@@ -58,6 +58,19 @@ class ValueParseTest(unittest.TestCase):
         self.assertEqual(kind, "C")
         self.assertAlmostEqual(value, 22e-12, places=15)
 
+    def test_milli_ohm_is_not_mega_ohm(self):
+        # 20mΩ / 20mR 是毫欧（0.02），不能因为统一大写读成 20MΩ。
+        self.assertAlmostEqual(parse_passive_text("20mR")[1], 0.02, places=12)
+        self.assertAlmostEqual(parse_passive_text("20mΩ")[1], 0.02, places=12)
+        self.assertAlmostEqual(parse_passive_text("0.02R")[1], 0.02, places=12)
+        self.assertEqual(parse_passive_text("20M")[1], 20e6)
+
+    def test_frequency_is_not_a_resistor(self):
+        self.assertIsNone(parse_passive_text("24MHz"))
+        self.assertIsNone(parse_passive_text("32.768KHz"))
+        self.assertIsNone(parse_passive_text("4.7uH"))
+        self.assertIsNone(parse_passive_text("1mH"))
+
     def test_model_is_not_a_passive_value(self):
         self.assertIsNone(parse_passive_text("FPC_1.0_10P"))
         self.assertIsNone(parse_passive_text("TS3320A"))

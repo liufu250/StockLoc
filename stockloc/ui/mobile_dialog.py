@@ -49,24 +49,26 @@ from ..mobile.app import (
 from ..mobile.certs import DEFAULT_HOST, normalize_host
 from ..mobile.ota import read_apk_version
 from ..store import Store
+from . import theme
 
-CARD_QSS = """
-QFrame#card { background: #ffffff; border: 1px solid #e2e7ef; border-radius: 12px; }
-QLabel#mobileTitle { font-size: 16pt; font-weight: 600; color: #1b2331; }
-QLabel#cardTitle { font-weight: 600; font-size: 10.5pt; color: #1b2331; }
-QLabel#primaryAddr {
+CARD_QSS = f"""
+QFrame#card {{ background: {theme.SURFACE}; border: 1px solid {theme.BORDER};
+    border-radius: {theme.RADIUS}px; }}
+QLabel#mobileTitle {{ font-size: 16pt; font-weight: 600; color: {theme.TEXT}; }}
+QLabel#cardTitle {{ font-weight: 600; font-size: 10.5pt; color: {theme.TEXT}; }}
+QLabel#primaryAddr {{
     font-family: "Cascadia Mono", "SF Mono", "Menlo", "Consolas", monospace;
-    font-size: 13.5pt; font-weight: 600; color: #1b2331;
-}
-QLabel#code {
+    font-size: 13.5pt; font-weight: 600; color: {theme.TEXT};
+}}
+QLabel#code {{
     font-family: "Cascadia Mono", "SF Mono", "Menlo", "Consolas", monospace;
-    font-size: 28pt; font-weight: 600; letter-spacing: 4px; color: #1b2331;
-}
-QLabel#appVersion {
+    font-size: 28pt; font-weight: 600; letter-spacing: 4px; color: {theme.TEXT};
+}}
+QLabel#appVersion {{
     font-family: "Cascadia Mono", "SF Mono", "Menlo", "Consolas", monospace;
-    font-size: 11.5pt; font-weight: 600; color: #1b2331;
-}
-QCheckBox#power { font-size: 10.5pt; font-weight: 600; }
+    font-size: 11.5pt; font-weight: 600; color: {theme.TEXT};
+}}
+QCheckBox#power {{ font-size: 10.5pt; font-weight: 600; }}
 """
 
 try:  # 二维码是可选的：没装 segno 时面板降级成只显示文字，不影响其它功能
@@ -214,6 +216,22 @@ def mobile_service(store: Store) -> MobileApp:
     return _SERVICE
 
 
+def stop_mobile_service() -> bool:
+    """停掉正在监听的手机访问服务（退出登录回登录窗时用），返回是否真在监听。
+
+    退出登录是「换人用这台电脑」：连接页继续开着，上一个人还能读库存，所以先停。
+    停在连接页后手机端立刻掉线；登录成功后按保存的开关状态重新监听。
+    """
+    service = _SERVICE
+    if service is None or not service.running:
+        return False
+    try:
+        service.stop()
+    except Exception:  # 停不下来也不该拦住登录流程
+        return False
+    return True
+
+
 def _replace_service(store: Store, *, tls: bool, port: int) -> MobileApp:
     """换一个传输方式不同的实例；调用方负责先停掉旧实例。"""
     global _SERVICE
@@ -239,7 +257,7 @@ def autostart_mobile(store: Store) -> tuple[str, bool]:
         service.start()
     except Exception as exc:  # 自动启动失败不能影响主程序
         return (
-            f"{prefix}手机访问自动启动失败：{exc}（设置 → 手机访问 里可重试）",
+            f"{prefix}手机访问自动启动失败：{exc}（「设置」页 →「手机访问设置…」里可重试）",
             True,
         )
 

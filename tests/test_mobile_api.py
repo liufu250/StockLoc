@@ -26,6 +26,7 @@ from PySide6.QtWidgets import QApplication
 from stockloc.mobile.api_read import ApiError, check_uid
 from stockloc.mobile.app import MobileApp
 from stockloc.mobile.auth import AuthStore
+from stockloc.ops import OP_SCHEMA_VERSION
 from stockloc.store import Store, cell_label
 
 _app = QApplication.instance() or QApplication([])
@@ -733,7 +734,8 @@ class ChangesTest(ApiTestBase):
             self.assertEqual(
                 item["op_id"], f"{item['dev']}-{item['seq']:08d}"
             )
-            self.assertEqual(item["v"], 1)
+            # op 线格式版本：2 = 多了板子库 / 焊接进度两张表（ops.OP_SCHEMA_VERSION）
+            self.assertEqual(item["v"], OP_SCHEMA_VERSION)
             self.assertEqual(item["tbl"], "slots")
             self.assertEqual(item["key"], {"box": self.uid_b, "row": 1, "col": 1})
             # 新建整行是 field="" 的 create op；改字段才是 set + 字段名

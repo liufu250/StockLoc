@@ -2,8 +2,37 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QSettings, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QWidget
+from PySide6.QtCore import QObject, QSettings, Qt, Signal
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import (
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QWidget,
+)
+
+
+class StatusDot(QWidget):
+    """打印机状态圆点：自己画圆，不靠 QSS 的 border-radius（8px 小图上会画成方块）。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(8, 8)
+        self._color = "#8b95a7"
+
+    def set_color(self, color: str) -> None:
+        self._color = color
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self._color))
+        painter.drawEllipse(0, 0, 8, 8)
+        painter.end()
 
 from ..printing import printer_online
 from .printer_ble import get_ble_session
@@ -184,14 +213,13 @@ class PrinterLink(QObject):
 
 
 class PrinterLinkWidget(QWidget):
-    """放在 QTabWidget 右上角（截图红框）的小连接控件。"""
+    """顶栏里的打印机连接胶囊：左边「蓝牙 / USB」，右边状态点和连接按钮。"""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.link = get_printer_link()
 
-        self.dot = QLabel()
-        self.dot.setFixedSize(8, 8)
+        self.dot = StatusDot()
         self.text = QLabel("")
         self.text.setObjectName("hint")
         self.transport = QComboBox()
@@ -201,19 +229,36 @@ class PrinterLinkWidget(QWidget):
         self.transport.setToolTip("选择蓝牙或 USB 连接")
         self.transport.currentIndexChanged.connect(self._transport_changed)
         self.btn = QPushButton("连接")
+        self.btn.setObjectName("ghost")
         self.btn.setFixedWidth(56)
+        self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.clicked.connect(self._toggle)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 0, 8, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         layout.addWidget(self.transport)
         layout.addWidget(self.dot)
         layout.addWidget(self.text)
         layout.addWidget(self.btn)
 
+        # 状态文字长度会变（未连接 / 连接中… / 连接失败），给它固定一段宽度，
+        # 免得顶栏右边的东西跟着左右抖。
+        self.text.setMinimumWidth(58)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._compact = False
+
         self.link.changed.connect(self.refresh)
         self.refresh()
+
+    def set_compact(self, compact: bool) -> None:
+        """窄窗口时只留状态点：字省了，颜色还看得出连没连。"""
+        if compact == self._compact:
+            return
+        self._compact = compact
+        self.text.setVisible(not compact)
+        self.dot.setToolTip(self.text.toolTip())
+        self.adjustSize()
 
     def _transport_changed(self, _index: int) -> None:
         self.link.set_transport(str(self.transport.currentData() or "bt"))
@@ -288,7 +333,7 @@ class PrinterLinkWidget(QWidget):
                 enabled = True
                 tip = "USB：点击连接，重新检查 USB 打印机"
 
-        self.dot.setStyleSheet(f"border-radius: 4px; background: {color};")
+        self.dot.set_color(color)
         self.text.setText(text)
         self.text.setStyleSheet(f"color: {color};")
         self.btn.setText(button)

@@ -2,6 +2,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 
 import '../api.dart';
 import '../ai/ai_client.dart';
@@ -10,6 +11,7 @@ import '../cloud/config.dart';
 import '../data/sync_engine.dart';
 import '../install.dart';
 import '../models.dart';
+import '../online_update.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../update.dart';
@@ -197,40 +199,69 @@ class _SettingsPageState extends State<SettingsPage>
     return '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
   }
 
+  /// 查更新：先问电脑（局域网快），再读公网统一清单，谁新用谁。
+  ///
+  /// 两路都失败才报错；只有一路失败就把另一路的结果用上——手机在外面
+  /// 连不上电脑时，靠公网清单也能升级。
   Future<void> _checkUpdate() async {
     final app = AppScope.read(context);
     final api = app.api;
-    if (api == null) return;
     setState(() {
       _checking = true;
       _error = null;
       _hint = null;
     });
-    try {
-      final release = await api.latestAppRelease();
-      if (!mounted) return;
-      setState(() => _checking = false);
-      if (!release.hasUpdateMeta) {
-        setState(() => _hint = '电脑上还没有发布安装包。');
-        return;
+
+    AppRelease? lan;
+    String? lanIssue;
+    if (api != null) {
+      try {
+        lan = await api.latestAppRelease();
+      } on ApiException catch (error) {
+        lanIssue = friendlyError(error);
       }
-      if (!release.isNewerThan(app.versionCode)) {
-        await _discardInstalledPending(app.versionCode);
-        if (!mounted) return;
-        setState(() => _hint = '已是最新版本（${release.versionName}）。');
-        return;
-      }
-      setState(() => _release = release);
-      // 本地已经下过同一个包（sha256 对得上）就直接复用，不再下载。
-      if (await _reusePending(release) && mounted) return;
-      if (await _confirmUpdate(release) && mounted) await _download(release);
-    } on ApiException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _checking = false;
-        _error = friendlyError(error);
-      });
     }
+
+    AppRelease? online;
+    String? onlineIssue;
+    try {
+      online = await fetchOnlineAndroidRelease();
+    } on UpdateException catch (error) {
+      onlineIssue = error.message;
+    }
+
+    if (!mounted) return;
+    setState(() => _checking = false);
+    final release = pickNewerRelease(lan, online);
+    if (release == null) {
+      setState(() {
+        // 电脑那边没发布安装包不算错误，只是还没发包
+        if (lan != null && !lan.hasUpdateMeta && onlineIssue == null) {
+          _hint = '电脑上还没有发布安装包。';
+        } else if (lanIssue != null && onlineIssue != null) {
+          _error = '$lanIssue\n$onlineIssue';
+        } else if (onlineIssue != null) {
+          _error = onlineIssue;
+        } else {
+          _hint = '还没发布新版本。';
+        }
+      });
+      return;
+    }
+    if (!release.hasUpdateMeta) {
+      setState(() => _hint = '电脑上还没有发布安装包。');
+      return;
+    }
+    if (!release.isNewerThan(app.versionCode)) {
+      await _discardInstalledPending(app.versionCode);
+      if (!mounted) return;
+      setState(() => _hint = '已是最新版本（${release.versionName}）。');
+      return;
+    }
+    setState(() => _release = release);
+    // 本地已经下过同一个包（sha256 对得上）就直接复用，不再下载。
+    if (await _reusePending(release) && mounted) return;
+    if (await _confirmUpdate(release) && mounted) await _download(release);
   }
 
   /// 已经装上这一版时，把过期的待安装记录清掉。
@@ -311,16 +342,26 @@ class _SettingsPageState extends State<SettingsPage>
 
   Future<void> _download(AppRelease release) async {
     final api = AppScope.read(context).api;
-    if (api == null) return;
+    // 公网清单给的是绝对 https 地址：单独开一个 http.Client，不带配对 token。
+    final online = release.downloadUrl.startsWith('https://') ||
+        release.downloadUrl.startsWith('http://');
+    if (!online && api == null) {
+      setState(() => _error = '没有连上电脑，无法下载安装包。');
+      return;
+    }
     setState(() {
       _downloading = true;
       _error = null;
       _hint = null;
       _progress = null;
     });
+    final client = online ? http.Client() : null;
     try {
+      final downloader = client == null
+          ? ApkDownloader(api)
+          : ApkDownloader(api, opener: httpDownloadOpener(client));
       // 进度回调在下载器里已经按 200ms / 1MB 节流，不会每个分片都重建整页。
-      final apk = await ApkDownloader(api).download(
+      final apk = await downloader.download(
         release,
         onProgress: (progress) {
           if (mounted) setState(() => _progress = progress);
@@ -365,6 +406,8 @@ class _SettingsPageState extends State<SettingsPage>
         _downloading = false;
         _error = '下载失败（$error）。';
       });
+    } finally {
+      client?.close();
     }
   }
 

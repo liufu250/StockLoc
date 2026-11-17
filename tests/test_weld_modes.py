@@ -245,6 +245,7 @@ class PcModesTest(unittest.TestCase):
         )
 
     def test_main_menu_bar_is_untouched(self) -> None:
+        from stockloc.dav.config import DavSettings
         from stockloc.main_window import MainWindow
 
         settings = QSettings("stockloc", "weld")
@@ -254,19 +255,33 @@ class PcModesTest(unittest.TestCase):
         old_mobile = mobile_settings.value("enabled", None)
         mobile_settings.setValue("enabled", False)
         mobile_settings.sync()
-        win = MainWindow(self.store)
+        # local_only：别让延迟到 processEvents 才跑的自动同步起后台线程，
+        # 那条线程自己开一条 sqlite 连接，临时目录就删不掉了。
+        win = MainWindow(self.store, DavSettings(local_only=True))
         try:
             win.show()
-            # 菜单栏在窗口显示后就应该在；这里不跑事件循环，避免触发会自动开手机服务
+            # 顶栏改成胶囊导航后，老的「文件 盒子 设置 帮助」菜单栏收起来了：
+            # 菜单项一条没少，全在右上角「⋯」里；菜单栏本身留着但不再挂菜单。
             bar = win.menuBar()
             self.assertIsNotNone(bar)
-            self.assertTrue(bar.isVisible())
+            self.assertFalse(bar.isVisible())
+            self.assertEqual([action.text() for action in bar.actions()], [])
+            more = win.more_btn.menu()
+            self.assertIsNotNone(more)
             self.assertEqual(
-                [action.text() for action in bar.actions()],
-                ["文件", "盒子", "设置", "帮助"],
+                [action.text() for action in more.actions() if action.text()],
+                [
+                    "新建盒子…",
+                    "打开数据文件夹",
+                    "导出库存 CSV…",
+                    "打开设置",
+                    "使用说明",
+                    "引导教程（按操作顺序）",
+                    "退出",
+                ],
             )
             # 焊接页自己的工具条在页面里，不在菜单栏上
-            self.assertIs(win.weld, win.tabs.widget(5))
+            self.assertIs(win.weld, win.tabs.widget(win.tabs.indexOf(win.weld)))
             self.assertNotIn(win.weld.panel, bar.findChildren(type(win.weld.panel)))
         finally:
             win.close()
@@ -674,28 +689,32 @@ store.conn.close()
         state = self.store.slot_state(slot.box_id, slot.row, slot.col)
         before = state["qty"]
         button.click()
-        QTest.qWait(220)
+        QTest.qWait(500)
         state = self.store.slot_state(slot.box_id, slot.row, slot.col)
         self.assertEqual(state["qty"], before - self.row.usage)
         self.assertIn(self.token, self.page._welded)
         self.assertIsNone(panel._inline)
-        self.assertEqual(panel.welded.count(), 1)
-        self.assertNotIn(self.token, [tok for _row, tok in panel._shown])
+        self.assertIn(self.token, [tok for _row, tok in panel._shown])
+        self.assertEqual(
+            panel.table.item(0, wp.STATUS_COL).text(), "已焊"
+        )
 
-        panel.welded.set_expanded(True)
-        panel.welded.table.cellClicked.emit(0, 0)
-        panel.welded.table.cellClicked.emit(0, 0)
+        panel._click_token = ""
+        panel._cell_clicked(0, 0)
+        panel._cell_clicked(0, 0)
         QTest.qWait(150)
-        button = panel.welded._inline_confirm
+        button = panel._inline_confirm
         self.assertIsNotNone(button)
         self.assertEqual(button.text(), "取消已焊并恢复库存")
         button.click()
-        QTest.qWait(150)
+        QTest.qWait(500)
         state = self.store.slot_state(slot.box_id, slot.row, slot.col)
         self.assertEqual(state["qty"], before)
         self.assertNotIn(self.token, self.page._welded)
-        self.assertEqual(panel.welded.count(), 0)
         self.assertEqual(panel.table.rowCount(), 2)
+        self.assertNotEqual(
+            panel.table.item(0, wp.STATUS_COL).text(), "已焊"
+        )
 
     def test_inline_candidate_only_disables_confirm(self) -> None:
         panel = self.page.panel
@@ -743,24 +762,24 @@ store.conn.close()
         button = panel._inline.findChild(wp.QPushButton, "weldInlineConfirm")
         self.assertTrue(button.isEnabled())
         button.click()
-        QTest.qWait(220)
+        QTest.qWait(500)
         self.assertEqual(self.store.pending_qtys()["13K-0603"], 7)
         self.assertIn(self.token, self.page._welded)
         self.assertIn(self.token, self.page._pending_welds)
         self.assertIsNone(panel._inline)
-        self.assertEqual(panel.welded.count(), 1)
+        self.assertIn(self.token, [tok for _row, tok in panel._shown])
 
-        panel.welded.set_expanded(True)
-        panel.welded.table.cellClicked.emit(0, 0)
-        panel.welded.table.cellClicked.emit(0, 0)
+        panel._click_token = ""
+        panel._cell_clicked(0, 0)
+        panel._cell_clicked(0, 0)
         QTest.qWait(150)
-        inline = panel.welded._inline_table
+        inline = panel._inline_table
         inline.cellClicked.emit(4, 0)
         _app.processEvents()
-        button = panel.welded._inline_confirm
+        button = panel._inline_confirm
         self.assertEqual(button.text(), "取消已焊并恢复库存")
         button.click()
-        QTest.qWait(150)
+        QTest.qWait(500)
         self.assertEqual(self.store.pending_qtys()["13K-0603"], 10)
         self.assertNotIn(self.token, self.page._welded)
 

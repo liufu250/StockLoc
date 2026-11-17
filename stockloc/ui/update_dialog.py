@@ -69,10 +69,23 @@ def _eta_text(seconds: float) -> str:
     return f"{minutes} 分 {rest} 秒"
 
 
+def _platform() -> str:
+    return update.platform_key()
+
+
+def _package(manifest: Manifest) -> update.Package | None:
+    """当前平台的包；没有就返回 None（界面据此提示「这个平台还没发包」）。"""
+    return manifest.package_for(_platform())
+
+
 def _installer_name(manifest: Manifest) -> str:
-    name = Path(urllib.parse.unquote(urllib.parse.urlsplit(manifest.url).path)).name
-    if not name or not name.lower().endswith((".exe", ".msi", ".pkg", ".dmg")):
-        name = f"StockLoc-Setup-{manifest.version}.exe"
+    package = _package(manifest)
+    url = package.url if package is not None else manifest.url
+    name = Path(urllib.parse.unquote(urllib.parse.urlsplit(url).path)).name
+    suffixes = update.PLATFORM_SUFFIXES.get(_platform(), (".exe", ".msi", ".pkg", ".dmg"))
+    if not name or not name.lower().endswith(suffixes):
+        fallback = suffixes[0]
+        name = f"StockLoc-{manifest.version}{fallback}"
     return name
 
 
@@ -108,6 +121,7 @@ class DownloadWorker(QThread):
     def __init__(self, manifest: Manifest, dest: Path, parent=None):
         super().__init__(parent)
         self.manifest = manifest
+        self.package = _package(manifest)
         self.dest = Path(dest)
         self._cancel = threading.Event()
 
@@ -119,9 +133,10 @@ class DownloadWorker(QThread):
         return self._cancel
 
     def run(self) -> None:
+        url = self.package.url if self.package is not None else self.manifest.url
         try:
             update.download(
-                self.manifest.url,
+                url,
                 self.dest,
                 on_progress=self.progress.emit,
                 cancel=self._cancel,
@@ -151,9 +166,15 @@ class UpdateDialog(QDialog):
         self.current_label.setObjectName("summary")
         self.latest_label = QLabel("—")
         self.latest_label.setObjectName("summary")
+        self.platform_label = QLabel(update.platform_label(_platform()))
+        self.platform_label.setObjectName("summary")
         version_row = QHBoxLayout()
         version_row.setSpacing(24)
-        for title, value in (("当前版本", self.current_label), ("最新版本", self.latest_label)):
+        for title, value in (
+            ("当前版本", self.current_label),
+            ("最新版本", self.latest_label),
+            ("系统", self.platform_label),
+        ):
             column = QVBoxLayout()
             column.setSpacing(2)
             caption = QLabel(title)
@@ -166,6 +187,7 @@ class UpdateDialog(QDialog):
         self.notes = QPlainTextEdit()
         self.notes.setReadOnly(True)
         self.notes.setMinimumHeight(96)
+        self.notes.setMaximumHeight(180)
         self.notes.setPlaceholderText("（这次没有写更新说明）")
 
         self.meta_label = QLabel("")
@@ -179,6 +201,7 @@ class UpdateDialog(QDialog):
         self.progress.hide()
         self.speed_label = QLabel("")
         self.speed_label.setObjectName("hint")
+        self.speed_label.hide()  # 没在下载时不占位，窗口可以更紧凑
 
         self.status = QLabel("")
         self.status.setObjectName("hint")
@@ -251,6 +274,9 @@ class UpdateDialog(QDialog):
         layout.addWidget(self.repo_hint)
         layout.addLayout(buttons)
 
+        # 更新说明是只读的，别让它抢到焦点（否则默认焦点落在它身上，边框发蓝像输入框）
+        self.check_btn.setFocus()
+
         if auto_check:
             QTimer.singleShot(0, self.check_now)
 
@@ -289,34 +315,42 @@ class UpdateDialog(QDialog):
         self.latest_label.setText(manifest.version)
         self.notes.setPlainText(manifest.notes or "（这次没有写更新说明）")
         repo = update.load_repo()
-        if manifest.published:
+        package = _package(manifest)
+        label = update.platform_label(_platform())
+        if package is not None:
             self.meta_label.setText(
-                f"安装包 {_size_text(manifest.size)} · 来源 gitee.com/{repo}"
+                f"{label} 安装包 {_size_text(package.size)} · 来源 gitee.com/{repo}"
             )
         else:
             self.meta_label.setText(
-                f"来源 gitee.com/{repo} · 清单里还没有安装包信息"
+                f"来源 gitee.com/{repo} · 清单里还没有 {label} 安装包"
             )
-        newer = update.compare_version(update.current_version(), manifest.version) < 0
-        if not newer:
-            self._set_status("已经是最新版本。", ok=True)
-            self.download_btn.setEnabled(False)
-            return
-        if not manifest.published:
+        newer = (
+            manifest.has_update(_platform())
+            if package is not None
+            else False
+        )
+        if package is None:
             self._set_status(
-                "清单里还没有填 url / size / sha256（发布时补上），"
-                "可以打开发布页手动下载。",
+                f"清单里还没有 {label} 安装包（发布时补上 platforms."
+                f"{_platform()}），可以打开发布页手动下载。",
                 error=True,
             )
             self.download_btn.setEnabled(False)
             return
-        self._set_status(f"发现新版本 {manifest.version}，可以下载。", ok=True)
+        if not newer:
+            self._set_status("已经是最新版本。", ok=True)
+            self.download_btn.setEnabled(False)
+            return
+        self._set_status(
+            f"发现新版本 {manifest.version}（{label}），可以下载。", ok=True
+        )
         self.download_btn.setEnabled(True)
         existing = download_dir() / _installer_name(manifest)
         self.installer = existing if existing.is_file() else None
         if self.installer is not None:
-            ok, reason = update.verify(
-                self.installer, manifest.size, manifest.sha256
+            ok, _reason = update.verify(
+                self.installer, package.size, package.sha256
             )
             if ok:
                 self._on_downloaded(str(self.installer), verified=True)
@@ -332,7 +366,7 @@ class UpdateDialog(QDialog):
 
     # ---------------- 下载 ----------------
     def start_download(self) -> None:
-        if self.manifest is None or not self.manifest.published:
+        if self.manifest is None or _package(self.manifest) is None:
             return
         if self._download_worker is not None:
             return
@@ -375,14 +409,18 @@ class UpdateDialog(QDialog):
         if total > done and speed > 0:
             text += f" · 剩余 {_eta_text((total - done) / speed)}"
         self.speed_label.setText(text)
+        self.speed_label.show()
 
     def _on_downloaded(self, path: str, verified: bool = False) -> None:
         if self.manifest is None:
             return
         target = Path(path)
+        package = _package(self.manifest)
         if not verified:
             ok, reason = update.verify(
-                target, self.manifest.size, self.manifest.sha256
+                target,
+                package.size if package is not None else self.manifest.size,
+                package.sha256 if package is not None else self.manifest.sha256,
             )
             if not ok:
                 target.unlink(missing_ok=True)
@@ -398,17 +436,20 @@ class UpdateDialog(QDialog):
         self.folder_btn.show()
         self._set_status(f"下载完成并通过 sha256 校验：{target.name}", ok=True)
         self.speed_label.setText(f"{_size_text(target.stat().st_size)} · 校验通过")
+        self.speed_label.show()
 
     def _on_download_failed(self, message: str) -> None:
         self.progress.hide()
-        self.speed_label.setText("")
+        self.speed_label.clear()
+        self.speed_label.hide()
         self._set_status(
             f"{message}\n可以重试，或点「打开发布页」手动下载。", error=True
         )
 
     def _on_download_cancelled(self) -> None:
         self.progress.hide()
-        self.speed_label.setText("")
+        self.speed_label.clear()
+        self.speed_label.hide()
         self.download_btn.setEnabled(True)
         self._set_status("已取消下载。")
 
@@ -420,10 +461,7 @@ class UpdateDialog(QDialog):
         if worker is not None:
             worker.deleteLater()
         if self.installer is None and (
-            self.manifest is None or update.compare_version(
-                update.current_version(), self.manifest.version
-            )
-            < 0
+            self.manifest is not None and self.manifest.has_update(_platform())
         ):
             self.download_btn.setEnabled(True)
 
@@ -438,11 +476,21 @@ class UpdateDialog(QDialog):
     def install(self) -> None:
         if self.installer is None:
             return
+        version = self.manifest.version if self.manifest else ""
+        if _platform() == update.PLATFORM_MACOS:
+            question = (
+                f"现在打开 {version} 的安装包？\n"
+                "打开后把 StockLoc 拖进「应用程序」覆盖旧版本，再重新打开程序。"
+            )
+        else:
+            question = (
+                f"现在安装 {version} 并重启程序？\n"
+                "安装器如果弹出管理员确认，请点「是」；安装期间程序会退出。"
+            )
         answer = QMessageBox.question(
             self,
             "安装并重启",
-            f"现在安装 {self.manifest.version if self.manifest else ''} 并重启程序？\n"
-            "安装器如果弹出管理员确认，请点「是」；安装期间程序会退出。",
+            question,
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes,
         )
@@ -458,6 +506,10 @@ class UpdateDialog(QDialog):
         self.install_btn.setEnabled(False)
         self.download_btn.setEnabled(False)
         self.check_btn.setEnabled(False)
+        if _platform() == update.PLATFORM_MACOS:
+            # 打开的是 dmg，不退出程序：用户是拖拽覆盖，程序还能继续用
+            self._set_status("安装包已打开，拖进「应用程序」即可完成更新。", ok=True)
+            return
         self._set_status("安装程序已启动，正在退出程序…", ok=True)
         QTimer.singleShot(600, self._quit_app)
 

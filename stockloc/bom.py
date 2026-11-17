@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .categories import MINOR_TO_MAJOR, OTHER_NAME, canonical_minor, split_category
 from .store import Slot, fmt_qty
 
 # 电阻/电容的 BOM 子件写成「值-封装」，例如 10K-0603、100nF-0805。
@@ -16,10 +17,18 @@ SPEC_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 PASSIVE_VALUE_RE = re.compile(
-    r"^(?:\d+(?:\.\d+)?(?:[RKM]|[pnum]F)|\d+[RKM]\d+)$", re.IGNORECASE
+    r"^(?:"
+    r"\d+(?:\.\d+)?(?:[RKM]|[pnumµμ]F)"  # 10K / 100nF / 10µF
+    r"|\d+(?:\.\d+)?[RKM]?(?:Ω|OHMS?)"  # 330Ω / 20mΩ / 100kΩ
+    r"|\d+[RKM]\d+(?:Ω)?"  # 4K7 / 4K7Ω
+    r")$",
+    re.IGNORECASE,
 )
+# 24MHz / 32.768kHz 这类晶振值。必须带 Hz，否则 16M 会被当成 16MΩ 电阻。
+FREQ_RE = re.compile(r"^\d+(?:\.\d+)?\s*[km]?hz$", re.IGNORECASE)
 GROUP_ORDER = ("电阻", "电容", "芯片", "连接器", "其他")
-RES_MULT = {"R": 1.0, "K": 1e3, "M": 1e6}
+# 大小写有别：20mΩ 是毫欧，20M 是兆欧。
+RES_MULT = {"R": 1.0, "K": 1e3, "M": 1e6, "m": 1e-3}
 CAP_MULT = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "m": 1e-3}
 
 
@@ -31,6 +40,12 @@ def package_of(spec: str) -> str:
 
 
 RES_R_UNIT = re.compile(r"^(\d+(?:\.\d+)?)R(?=$|[-_/\s])", re.IGNORECASE)
+_RES_VALUE_RE = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*([RrKkMm])(\d+)?R?(?=$|[-_/\s])"
+)
+_CAP_VALUE_RE = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*([pnum])\s*F(?=$|[-_/\s])", re.IGNORECASE
+)
 
 
 def display_pn(pn: str) -> str:
@@ -47,25 +62,62 @@ def split_spec(pn: str) -> tuple[str, str]:
     return match.group("pn").strip(), match.group("spec").upper()
 
 
+def join_pn(base: str, spec: str = "") -> str:
+    """split_spec 的反向：值 + 封装 → BOM 子件键（10K + 0603 → 10K-0603）。
+
+    spec 不是封装（如芯片的 SOP-8）时不拼后缀，避免造出 HT7533-3V-SOP-8。
+    """
+    base = (base or "").strip()
+    if not base:
+        return ""
+    match = PACKAGE_RE.search(spec or "")
+    if not match or match.group(1).upper() in base.upper():
+        return base
+    return f"{base}-{match.group(1).upper()}"
+
+
+def _res_mult(unit: str) -> float:
+    """R/K/M 不分大小写，但 m 必须是毫（20mΩ）；不能一律 upper。"""
+    return RES_MULT.get(unit) or RES_MULT[unit.upper()]
+
+
 def _resistance(text: str) -> float | None:
-    """把 51R / 1K / 4K7 / 0R1 解析成欧姆数；不是电阻值就返回 None。"""
+    """把 51R / 1K / 4K7 / 0R1 / 20mΩ 解析成欧姆数；不是电阻值就返回 None。
+
+    必须整串是电阻值，所以 24MHz、32.768KHz、4.7uH 都不会再被当成电阻。
+    """
     value = (text or "").strip().replace("Ω", "R").replace("Ω", "R")
     value = re.sub(r"(?i)\s*OHMS?\s*$", "R", value)
-    match = re.match(r"^(\d+)([RKM])(\d+)", value, re.IGNORECASE)
-    if match:
-        return float(f"{match.group(1)}.{match.group(3)}") * RES_MULT[match.group(2).upper()]
-    match = re.match(r"^(\d+(?:\.\d+)?)\s*([RKM])", value, re.IGNORECASE)
-    if match:
-        return float(match.group(1)) * RES_MULT[match.group(2).upper()]
-    return None
+    match = _RES_VALUE_RE.match(value)
+    if not match:
+        return None
+    number = float(match.group(1))
+    if match.group(3):
+        number += float(f"0.{match.group(3)}")
+    return number * _res_mult(match.group(2))
 
 
 def _capacitance(text: str) -> float | None:
-    """把 100nF / 4.7uF / 15pF 解析成法拉数；不是电容值就返回 None。"""
+    """把 100nF / 4.7uF / 10µF / 15pF 解析成法拉数；不是电容值就返回 None。"""
     value = (text or "").strip().replace("µ", "u").replace("μ", "u")
-    match = re.match(r"^(\d+(?:\.\d+)?)\s*(pF|nF|uF|mF)", value, re.IGNORECASE)
-    if match:
-        return float(match.group(1)) * CAP_MULT[match.group(2)[0].lower()]
+    match = _CAP_VALUE_RE.match(value)
+    if not match:
+        return None
+    return float(match.group(1)) * CAP_MULT[match.group(2).lower()]
+
+
+def value_key(pn: str) -> tuple[str, str] | None:
+    """阻容的「同值」比较键：10µF / 10uF / 10000nF 同键，1kΩ / 1K 同键。
+
+    只用来把 BOM 里的写法和库存料号对上，不改写料号本身。
+    """
+    base, _spec = split_spec(pn)
+    value = _resistance(base)
+    if value is not None:
+        return ("R", f"{value:.6g}")
+    value = _capacitance(base)
+    if value is not None:
+        return ("C", f"{value:.6g}")
     return None
 
 
@@ -76,6 +128,9 @@ def part_group(pn: str, name: str = "") -> str:
     base, _spec = split_spec(pn)
     upper = base.upper()
 
+    if FREQ_RE.match(base):
+        # 24MHz 是晶振的值，不能掉进下面「电阻」分支（24M → 24000000Ω）。
+        return _GROUP_BY_MAJOR.get(split_category(n)[0], "其他")
     if "电阻" in n or "RESISTOR" in upper_name:
         return "电阻"
     if "电容" in n or "MLCC" in upper_name or "CAPACITOR" in upper_name:
@@ -99,6 +154,10 @@ def part_group(pn: str, name: str = "") -> str:
     if any(key in upper_name for key in ("USB", "TYPE-C", "CONNECTOR", "HEADER", "SOCKET")):
         return "连接器"
 
+    by_major = _GROUP_BY_MAJOR.get(split_category(n)[0])
+    if by_major:
+        return by_major
+
     if _resistance(base) is not None:
         return "电阻"
     if _capacitance(base) is not None:
@@ -121,14 +180,46 @@ def part_group(pn: str, name: str = "") -> str:
     return "其他"
 
 
+# 已经归到具体小类的名称，按大类落进 BOM 的五个分组。
+# 分立器件（二极管/三极管/电感/开关/光电器件）不塞进“芯片”，仍算“其他”。
+_GROUP_BY_MAJOR = {
+    "电阻": "电阻",
+    "电容": "电容",
+    "连接器": "连接器",
+    "端子": "连接器",
+    "电源管理": "芯片",
+    "单片机 / 微控制器": "芯片",
+    "存储器": "芯片",
+    "逻辑器件": "芯片",
+    "时钟和定时": "芯片",
+    "运算放大器 / 比较器": "芯片",
+    "通信接口芯片": "芯片",
+    "ADC / DAC / 数据转换": "芯片",
+    "信号隔离器件": "芯片",
+    "数码管驱动 / LED驱动": "芯片",
+    "射频芯片 / 天线": "芯片",
+    "碳化硅(SiC)器件": "芯片",
+    "氮化镓(GaN)器件": "芯片",
+    "光耦": "芯片",
+    "显示屏": "芯片",
+}
+
+
 def default_part_name(pn: str) -> str:
-    """没有料号档案时，按阻容值/料号推断一个固定的名称类型。"""
+    """没有料号档案时，按型号/阻容值推断一个固定的名称小类。"""
+    base, _spec = split_spec(pn)
+    if FREQ_RE.match(base):
+        return "无源晶振"
+    minor = canonical_minor(base)
+    if minor in MINOR_TO_MAJOR:
+        return minor
     return {
         "电阻": "贴片电阻",
         "电容": "MLCC",
         "芯片": "芯片",
         "连接器": "连接器",
-    }.get(part_group(pn), "其他")
+    }.get(part_group(pn), OTHER_NAME)
+
 
 
 def sort_value(pn: str, group: str = "") -> float | None:
@@ -303,6 +394,41 @@ def explode(
     return {k: round(v, 6) for k, v in needs.items()}, warnings
 
 
+def _resolve_alias(
+    pn: str,
+    spec: str,
+    parts: dict[str, dict],
+    locations: dict[str, list[Slot]],
+    spec_locations: dict[tuple[str, str], list[Slot]],
+    value_pns: dict[tuple[str, str], list[str]],
+) -> str:
+    """把 BOM 里的 10µF-0402 / 1kΩ-0402 换成库存里同值的真实料号。
+
+    只认「同值且同封装」的别名，且别名必须唯一；有歧义时保持原样，
+    交给后面的缺料/封装提示，不猜。
+    """
+    if pn in parts or pn in locations:
+        return pn
+    vk = value_key(pn)
+    if vk is None:
+        return pn
+    known = set(parts) | set(locations)
+    hits = [alias for alias in value_pns.get(vk, []) if alias in known]
+    if not hits:
+        return pn
+    if spec:
+        same_pkg = [a for a in hits if (a, spec) in spec_locations]
+        if same_pkg:
+            hits = same_pkg
+        else:
+            # 都没格位时，料号里写着封装的那个更像（20mR-R1206_Kelvin）。
+            named = [a for a in hits if spec in a.upper()]
+            if named:
+                hits = named
+    # 多个同值料号仍有歧义时不猜，留给缺料/封装提示。
+    return hits[0] if len(hits) == 1 else pn
+
+
 def analyze(
     root: str,
     qty: float,
@@ -341,11 +467,22 @@ def analyze(
     unspecified: list[str] = []
     split_pns: dict[str, str] = {}
 
+    # BOM 里常写 10µF-0402、1kΩ-0402，库存存的是 10uF、1K。按「同值」给一份
+    # 别名表，让这些行也能落到真实料号上，而不是整列报缺料。
+    value_pns: dict[tuple[str, str], list[str]] = {}
+    for pn in sorted(set(parts) | set(locations)):
+        vk = value_key(pn)
+        if vk is not None:
+            value_pns.setdefault(vk, []).append(pn)
+
     for key in requirements:
         part, spec = split_spec(key)
         # 库存里已有同名料号时优先按整号匹配，避免误拆真实的带横杠料号。
         exact = key in locations or key in parts
         if spec and not exact and PASSIVE_VALUE_RE.match(part):
+            part = _resolve_alias(
+                part, spec, parts, locations, spec_locations, value_pns
+            )
             spec_key = (part, spec)
             slots = spec_locations.get(spec_key, [])
             have = spec_stock.get(spec_key, 0.0)
@@ -361,13 +498,16 @@ def analyze(
                 elif part in locations:
                     mismatches.append(f"{key}（库存未填封装）")
         else:
-            slots = locations.get(key, [])
-            have = float(stock.get(key, 0.0))
-            counted = key not in uncounted
-            resolved[key] = (key, key, slots, have, counted)
-            if key not in parts:
+            found = key if exact else _resolve_alias(
+                key, "", parts, locations, spec_locations, value_pns
+            )
+            slots = locations.get(found, [])
+            have = float(stock.get(found, 0.0))
+            counted = found not in uncounted
+            resolved[key] = (key, found, slots, have, counted)
+            if found not in parts:
                 missing.append(key)
-            if len(pn_specs.get(key, set())) > 1:
+            if len(pn_specs.get(found, set())) > 1:
                 unspecified.append(key)
 
     missing = sorted(set(missing))
@@ -395,6 +535,18 @@ def analyze(
         display, part, slots, have, counted = resolved[key]
         info = parts.get(part, {})
         name = info.get("name", "")
+        if not name or name == OTHER_NAME:
+            # 档案里没名称（或被导成“其他”）时按型号/阻容值给个小类，
+            # 免得整表都是“其他”；认不出来仍留原样。
+            derived = default_part_name(display)
+            if derived != OTHER_NAME:
+                name = derived
+        if FREQ_RE.match(split_spec(display)[0]) and (
+            not name or name == OTHER_NAME
+            or split_category(name)[0] in ("电阻", "电容")
+        ):
+            # 晶振的值（24MHz）常被档案误标成“贴片电阻/MLCC”，这里只改显示。
+            name = "无源晶振"
         group = part_group(display, name)
         loc_text = "；".join(_loc_text(s) for s in slots[:3])
         if len(slots) > 3:

@@ -27,13 +27,15 @@ dependencies:
   webview_flutter: ^4.14.1 # 焊接辅助：内嵌立创导出的离线 HTML（3D/简图是页面自带的 WebGL）
   webview_flutter_android: ^4.14.1 # 焊接辅助：Android WebView 的硬件加速/媒体策略（直接用到就显式声明）
   file_selector: ^1.1.0 # 焊接辅助：系统文件选择器导入 InteractiveBOM HTML
-  image_picker: ^1.2.4
+  image_picker: ^1.2.4 # 拍照识图 / 拍照数个数：相机与相册
+  image: ^4.12.0 # 拍照数个数：纯 Dart 解码 + 连通域计数，全在本机算，不联网
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
   path_provider_platform_interface: ^2.1.3 # 测试里替换路径提供者，验证 OTA 目录落在 ApplicationSupport
+  image_picker_platform_interface: ^2.11.2 # 测试里替换取图：没有相机也能跑通「拍照 → 数个数 → 填数量」
   sqflite_common_ffi: ^2.4.5 # 测试专用：flutter test 在 Windows 桌面上跑真实 SQLite（android 不打包）
   sqlite3: ^3.8.0 # 测试专用：真服务验收时直接读临时 stock.db，断言 ops / stock_log 增加
 

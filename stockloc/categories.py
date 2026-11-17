@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 
+from .chip_models import guess_minor
+
 CATEGORY_GROUPS: list[tuple[str, list[str]]] = [
     (
         "电阻",
@@ -1029,6 +1031,12 @@ def canonical_minor(name: str) -> str:
         return _LEAF_BY_NORM[norm]
     if norm in _ALIAS_BY_NORM:
         return _ALIAS_BY_NORM[norm]
+
+    # 型号（HT7533、W25Q64、TS3320A…）按公开系列的固定规则认，认不出就继续往下走。
+    # 这里只认锚定前缀，不猜“看起来像什么”；中文名交给下面的关键词。
+    model_minor = guess_minor(text)
+    if model_minor:
+        return model_minor
 
     connector = connector_minor(text)
     if connector:

@@ -1,0 +1,164 @@
+2026-11-07 13:33:59 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-07 13:34:03 fail BleakBluetoothNotAvailableError: ('Bluetooth radio is not powered on. Turn on Bluetooth and try again.', <BleakBluetoothNotAvailableReason.POWERED_OFF: 3>)
+2026-11-07 13:34:08 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-07 13:34:22 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-07 13:34:40 ble CONNECT ok mtu=240 chunk=180 ack_every=6 fast=1 notify=1 in 16936ms
+2026-11-07 13:34:44 dispatch bytes=1018 budget=73200ms
+2026-11-07 13:34:44 ble JOB start n=1 bytes=1018 mtu=240 chunk=180 ack_every=6 attempt=0
+2026-11-07 13:34:45 ble DONE n=1 elapsed=1694ms chunks=6 acked=1 drain=notify attempt=0
+2026-11-07 13:34:46 job ok retries=0
+2026-11-07 13:34:53 dispatch bytes=1018 budget=73200ms
+2026-11-07 13:34:53 ble JOB start n=2 bytes=1018 mtu=240 chunk=180 ack_every=6 attempt=0
+2026-11-07 13:35:00 ble DONE n=2 elapsed=6882ms chunks=6 acked=1 drain=notify attempt=0
+2026-11-07 13:35:00 job ok retries=0
+2026-11-07 13:35:06 dispatch bytes=1176 budget=73200ms
+2026-11-07 13:35:06 ble JOB start n=3 bytes=1176 mtu=240 chunk=180 ack_every=6 attempt=0
+2026-11-07 13:35:11 ble WRITE fail at chunk 6/7 ack=1 reason=timeout
+2026-11-07 13:35:11 ble RECONNECT start tries=3
+2026-11-07 13:35:11 worker RETRY 1
+2026-11-07 13:35:11 ble LINK lost
+2026-11-07 13:35:23 ble CONNECT ok mtu=240 chunk=180 ack_every=6 fast=1 notify=1 in 11023ms
+2026-11-07 13:35:23 ble RECONNECT ok in 11591ms attempt=1
+2026-11-07 13:35:23 ble JOB start n=3 bytes=1176 mtu=240 chunk=180 ack_every=6 attempt=1
+2026-11-07 13:35:24 ble DONE n=3 elapsed=1355ms chunks=7 acked=2 drain=notify attempt=1
+2026-11-07 13:35:24 job ok retries=1
+2026-11-07 13:35:28 dispatch bytes=1176 budget=73200ms
+2026-11-07 13:35:28 ble JOB start n=4 bytes=1176 mtu=240 chunk=180 ack_every=6 attempt=0
+2026-11-07 13:35:30 ble DONE n=4 elapsed=1775ms chunks=7 acked=2 drain=notify attempt=0
+2026-11-07 13:35:30 job ok retries=0
+2026-11-07 13:35:33 dispatch bytes=1177 budget=73200ms
+2026-11-07 13:35:34 ble JOB start n=5 bytes=1177 mtu=240 chunk=180 ack_every=6 attempt=0
+2026-11-07 13:35:35 ble DONE n=5 elapsed=1770ms chunks=7 acked=2 drain=notify attempt=0
+2026-11-07 13:35:35 job ok retries=0
+2026-11-07 13:37:39 dispatch bytes=1018 budget=73200ms
+2026-11-07 13:37:39 ble JOB start n=6 bytes=1018 mtu=240 chunk=180 ack_every=6 attempt=0
+2026-11-07 13:37:40 ble DONE n=6 elapsed=1647ms chunks=6 acked=1 drain=notify attempt=0
+2026-11-07 13:37:40 job ok retries=0
+2026-11-07 13:37:44 dispatch bytes=1489 budget=73200ms
+2026-11-07 13:37:45 ble JOB start n=7 bytes=1489 mtu=240 chunk=180 ack_every=6 attempt=0
+2026-11-07 13:37:46 job ok retries=0
+2026-11-07 13:37:46 ble DONE n=7 elapsed=1827ms chunks=9 acked=2 drain=notify attempt=0
+2026-11-07 13:47:48 ble LINK lost
+2026-11-07 13:47:50 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-09 13:31:36 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-09 14:41:54 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-09 16:56:49 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-09 16:56:53 ble SCAN missing in 3204ms
+2026-11-09 16:56:53 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-09 16:57:22 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-09 16:57:25 ble SCAN missing in 3291ms
+2026-11-09 16:57:25 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-09 16:57:47 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-09 16:57:48 ble SCAN found in 246ms
+2026-11-09 16:57:51 ble CONNECT ok mtu=240 chunk=180 ack_every=6 fast=1 notify=1 in 3188ms (link=3168ms setup=20ms)
+2026-11-09 16:57:55 dispatch bytes=1571 budget=82199ms
+2026-11-09 16:57:55 ble JOB start n=1 bytes=1571 mtu=240 chunk=180 ack_every=6 attempt=0
+2026-11-09 16:57:55 job sent retries=0
+2026-11-09 16:57:57 ble DONE n=1 elapsed=1836ms chunks=9 acked=2 drain=notify attempt=0
+2026-11-09 16:58:10 dispatch bytes=1089 budget=82199ms
+2026-11-09 16:58:10 ble JOB start n=2 bytes=1089 mtu=240 chunk=180 ack_every=6 attempt=0
+2026-11-09 16:58:11 job sent retries=0
+2026-11-09 16:58:12 ble DONE n=2 elapsed=1687ms chunks=7 acked=2 drain=notify attempt=0
+2026-11-09 17:08:14 ble LINK lost
+2026-11-10 09:38:28 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-10 09:39:59 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:56:26 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:56:29 ble SCAN missing in 3241ms
+2026-11-11 14:56:30 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:57:05 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:57:09 ble SCAN missing in 3222ms
+2026-11-11 14:57:09 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:57:18 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:57:21 ble SCAN missing in 3224ms
+2026-11-11 14:57:22 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:57:30 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:57:34 ble SCAN missing in 3213ms
+2026-11-11 14:57:34 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:57:46 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:57:49 ble SCAN missing in 3192ms
+2026-11-11 14:57:50 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:57:57 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:58:00 ble SCAN missing in 3246ms
+2026-11-11 14:58:00 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:58:20 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:58:23 ble SCAN missing in 3221ms
+2026-11-11 14:58:24 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:58:53 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:58:57 ble SCAN missing in 3301ms
+2026-11-11 14:58:57 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:58:58 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:59:02 ble SCAN missing in 3249ms
+2026-11-11 14:59:02 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:59:12 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:59:16 ble SCAN missing in 3266ms
+2026-11-11 14:59:16 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:59:19 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:59:23 ble SCAN missing in 3232ms
+2026-11-11 14:59:23 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:59:25 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:59:29 ble SCAN missing in 3217ms
+2026-11-11 14:59:29 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:59:33 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:59:36 ble SCAN missing in 3215ms
+2026-11-11 14:59:37 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:59:44 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:59:48 ble SCAN missing in 3306ms
+2026-11-11 14:59:48 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 14:59:51 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 14:59:54 ble SCAN missing in 3198ms
+2026-11-11 14:59:54 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 15:00:00 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 15:00:03 ble SCAN missing in 3205ms
+2026-11-11 15:00:04 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 15:00:13 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 15:00:16 ble SCAN missing in 3257ms
+2026-11-11 15:00:16 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 15:00:48 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 15:00:51 ble SCAN missing in 3246ms
+2026-11-11 15:00:51 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 15:01:34 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 15:01:38 ble SCAN missing in 3238ms
+2026-11-11 15:01:38 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 15:01:59 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 15:02:03 ble SCAN missing in 3265ms
+2026-11-11 15:02:03 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 15:02:18 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 15:02:21 ble SCAN missing in 3279ms
+2026-11-11 15:02:21 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 15:02:29 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 15:02:32 ble SCAN missing in 3181ms
+2026-11-11 15:02:33 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 15:02:37 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 15:02:40 ble SCAN missing in 3202ms
+2026-11-11 15:02:40 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 15:02:41 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 15:02:45 ble SCAN missing in 3212ms
+2026-11-11 15:02:45 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-11 16:12:45 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-11 16:12:48 ble SCAN missing in 3260ms
+2026-11-11 16:12:49 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-12 15:18:09 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-12 15:18:13 ble SCAN missing in 3274ms
+2026-11-12 15:18:13 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-13 10:09:35 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-13 11:43:52 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-13 11:43:53 ble SCAN missing in 180ms
+2026-11-13 11:43:53 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-13 11:44:22 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-13 11:44:22 ble SCAN missing in 153ms
+2026-11-13 11:44:22 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-13 11:44:24 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-13 11:44:25 ble SCAN missing in 206ms
+2026-11-13 11:44:25 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-13 11:44:29 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-13 11:44:29 ble SCAN missing in 159ms
+2026-11-13 11:44:29 fail 找不到打印机（没开机、不在广播，或正被手机占用）
+2026-11-13 11:44:36 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-13 11:44:40 session start address=03:0B:F0:64:A2:94 profile=balanced
+2026-11-13 11:44:42 ble SCAN found in 970ms
+2026-11-13 11:44:45 ble CONNECT ok mtu=240 chunk=180 ack_every=6 fast=1 notify=1 in 5147ms (link=5112ms setup=35ms)
+2026-11-13 11:44:47 dispatch bytes=936 budget=82199ms
+2026-11-13 11:44:47 ble JOB start n=1 bytes=936 mtu=240 chunk=180 ack_every=6 attempt=0
+2026-11-13 11:44:47 job sent retries=0
+2026-11-13 11:44:49 ble DONE n=1 elapsed=1656ms chunks=6 acked=1 drain=notify attempt=0
+2026-11-13 11:45:23 ble LINK lost

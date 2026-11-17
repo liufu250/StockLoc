@@ -87,7 +87,9 @@ PACKAGE_PREFIXES = {
 RES_FULL_RE = re.compile(r"^(\d+(?:\.\d+)?)([RKM])(\d+)?R?$", re.IGNORECASE)
 CAP_FULL_RE = re.compile(r"^(\d+(?:\.\d+)?)([pnum])F?$", re.IGNORECASE)
 RES_ANY_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(\d+(?:\.\d+)?)([RKM])(\d+)?(?![A-Za-z0-9_])",
+    # 末尾的可选 R 让 20mR、1K5R 这类写法也能取到值；必须整串边界干净，
+    # 这样 24MHz、4.7uH 不会被当成电阻。
+    r"(?<![A-Za-z0-9_])(\d+(?:\.\d+)?)([RKM])(\d+)?R?(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
 CAP_ANY_RE = re.compile(
@@ -95,7 +97,8 @@ CAP_ANY_RE = re.compile(
     re.IGNORECASE,
 )
 
-RES_MULT = {"R": 1.0, "K": 1e3, "M": 1e6}
+# 大小写有别：20mR 是毫欧，20M 是兆欧，不能统一 upper。
+RES_MULT = {"R": 1.0, "r": 1.0, "K": 1e3, "k": 1e3, "M": 1e6, "m": 1e-3}
 CAP_MULT = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "m": 1e-3}
 
 NON_PASSIVE_PREFIXES = {
@@ -186,9 +189,10 @@ def pkg_from_pn(pn: object) -> str:
 
 
 def _res_value(num: str, unit: str, frac: str | None) -> float:
+    mult = RES_MULT.get(unit) or RES_MULT[unit.upper()]
     if frac is None:
-        return float(num) * RES_MULT[unit.upper()]
-    return float(f"{num}.{frac}") * RES_MULT[unit.upper()]
+        return float(num) * mult
+    return float(f"{num}.{frac}") * mult
 
 
 def parse_passive_text(text: object) -> tuple[str, float] | None:
@@ -431,6 +435,59 @@ def row_passive(row: WeldRow) -> tuple[str, float] | None:
     if passive is None:
         passive = parse_passive_text(row.model)
     return passive
+
+
+def row_board_pn(row: WeldRow) -> str:
+    """焊接行 → BOM 分析用的料号：阻容写「值-封装」，其它用型号。"""
+    value = plain(row.value)
+    package = pkg_lookup(row.footprint) or pkg_from_pn(value)
+    if value and package:
+        return f"{value}-{package}"
+    return value or plain(row.model)
+
+
+def row_to_dict(row: WeldRow) -> dict:
+    """焊接行 → BOM 档案行（位号/值/封装，另带分析用的 child/qty）。"""
+    return {
+        "parent": "",
+        "child": row_board_pn(row),
+        "qty": float(row.usage),
+        "refs": list(row.refs),
+        "top": list(row.top_refs),
+        "bottom": list(row.bottom_refs),
+        "value": plain(row.value),
+        "model": plain(row.model),
+        "footprint": plain(row.footprint),
+        "name": "",
+    }
+
+
+def rows_from_dicts(items: list[dict]) -> list[WeldRow]:
+    """BOM 档案行 → 焊接行；位号全丢的行直接跳过。"""
+    rows: list[WeldRow] = []
+    for item in items:
+        top = [clean(ref) for ref in (item.get("top") or []) if clean(ref)]
+        bottom = [clean(ref) for ref in (item.get("bottom") or []) if clean(ref)]
+        if not top and not bottom:
+            top = [clean(ref) for ref in (item.get("refs") or []) if clean(ref)]
+        if not top and not bottom:
+            continue
+        try:
+            qty = int(float(item.get("qty") or 0))
+        except (TypeError, ValueError):
+            qty = 0
+        rows.append(
+            WeldRow(
+                top_refs=top,
+                bottom_refs=bottom,
+                value=clean(item.get("value")),
+                model=clean(item.get("model")),
+                footprint=clean(item.get("footprint")),
+                bom_qty=qty if qty > 0 else None,
+            )
+        )
+    rows.sort(key=lambda row: natural_key(row.refs[0] if row.refs else row.value))
+    return rows
 
 
 def row_package(row: WeldRow) -> str:

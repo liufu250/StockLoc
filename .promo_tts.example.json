@@ -1,0 +1,17 @@
+{
+  "_说明": "把下面填好，然后跑 py tools/promo_voice.py --provider http --force。这个文件已被 .gitignore 忽略，不会提交。字段含义见 tools/promo_voice.py 里的 HttpVoice。",
+  "_示例_endpoint": "接口地址，完整 URL，例如 https://api.xxx.com/v1/tts",
+  "_示例_body": "请求体模板，用 {text} 占位，例如 {\"text\": \"{text}\", \"voice\": \"{voice}\"}",
+  "_示例_audio_field": "响应是 JSON 时，音频在哪个字段，支持 a.b.c 这种路径；响应直接是音频就留空",
+  "provider": "http",
+  "endpoint": "",
+  "method": "POST",
+  "headers": {},
+  "api_key": "",
+  "body": {
+    "text": "{text}"
+  },
+  "audio_field": "",
+  "audio_base64": false,
+  "voice": ""
+}

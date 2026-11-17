@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'api.dart';
@@ -111,6 +112,15 @@ Future<Directory> defaultUpdatesDirectory() async {
   return dir;
 }
 
+/// 打开一段安装包数据流：`from > 0` 时带 `Range: bytes=from-`。
+///
+/// 局域网走 [ApiClient]（带配对 token），公网统一清单的绝对地址走
+/// [http.Client]；下载、续传、校验的代码只有一份。
+typedef DownloadOpener = Future<http.StreamedResponse> Function(
+  String url, {
+  int from,
+});
+
 /// 下载 APK 到应用私有目录的 `updates/`。
 ///
 /// 断了不删文件：字节留在 `xxx.apk.part`，下次带 `Range` 接着下；
@@ -121,18 +131,38 @@ class ApkDownloader {
     Future<Directory> Function()? directory,
     ProgressThrottle? throttle,
     DateTime Function()? clock,
+    DownloadOpener? opener,
   })  : _directory = directory ?? defaultUpdatesDirectory,
         _throttle = throttle ?? ProgressThrottle(),
-        _clock = clock ?? DateTime.now;
+        _clock = clock ?? DateTime.now,
+        _opener = opener ?? _lanOpener(api);
 
-  final ApiClient api;
+  static DownloadOpener _lanOpener(ApiClient? api) =>
+      (String url, {int from = 0}) {
+        if (api == null) {
+          throw UpdateException('offline', '没有连上电脑，无法下载安装包。');
+        }
+        return api.openDownload(url, from: from);
+      };
+
+  /// 电脑端客户端；走公网清单时可能是 null。
+  final ApiClient? api;
   final Future<Directory> Function() _directory;
   final ProgressThrottle _throttle;
   final DateTime Function() _clock;
+  final DownloadOpener _opener;
 
   /// 下载完成后的文件路径（`stockloc-<version_code>.apk`）。
   Future<File> target(AppRelease release) async =>
       File('${(await _directory()).path}/stockloc-${release.versionCode}.apk');
+
+  /// 会把相对路径（`/api/app/download/2`）补成绝对地址，绝对地址原样返回。
+  String absoluteDownloadUrl(String raw) {
+    final client = api;
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+    if (client == null) return raw;
+    return client.url(raw);
+  }
 
   Future<File> download(
     AppRelease release, {
@@ -146,8 +176,8 @@ class ApkDownloader {
       await part.delete();
       start = 0;
     }
-    final response = await api.openDownload(
-      api.url(release.downloadUrl),
+    final response = await _opener(
+      absoluteDownloadUrl(release.downloadUrl),
       from: start,
     );
 

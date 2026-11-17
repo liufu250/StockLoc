@@ -884,7 +884,7 @@ a{color:var(--accent)}
 
   <section>
     <h2>配对这台手机</h2>
-    <p class="msg">输入电脑「设置 → 手机访问…」里的 6 位配对码。token 只保存在本页内存，刷新后需要重新配对；正式的手机端界面会在阶段 2 接上。</p>
+    <p class="msg">输入电脑「设置」页 →「手机访问设置…」里的 6 位配对码。token 只保存在本页内存，刷新后需要重新配对；正式的手机端界面会在阶段 2 接上。</p>
     <div class="form">
       <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 位配对码">
       <input id="deviceName" maxlength="64" placeholder="设备名（可选，例如 iPhone 13）">
@@ -897,7 +897,7 @@ a{color:var(--accent)}
     <h2>首次使用</h2>
     <ol>
       <li>手机和电脑连同一个 Wi-Fi（不要开访客网络 / AP 隔离）。</li>
-      <li>先在电脑「设置 → 手机访问…」里打开开关，再按面板里的说明安装证书：<a href="/cert.crt">下载证书</a>。</li>
+      <li>先在电脑「设置」页 →「手机访问设置…」里打开开关，再按面板里的说明安装证书：<a href="/cert.crt">下载证书</a>。</li>
       <li>iPhone 需要在「设置 → 通用 → 关于本机 → 证书信任设置」里对本证书打开完全信任；Android 在「安全 → 加密与凭据 → 安装证书 → CA 证书」里安装。</li>
       <li>配对码 180 秒内有效、用一次就失效；在上面「配对这台手机」里输入即可。正式手机端界面在阶段 2 接上。</li>
     </ol>

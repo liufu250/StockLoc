@@ -209,16 +209,17 @@ class PanelTest(unittest.TestCase):
         token = self._token_at(0)
         self.page.set_slot_pick(token, self.box, 0, 0, True, 1)
         panel.chip_welded.click()
-        # 已焊行只在底部分组；主清单永远不再放它们。
-        self.assertEqual(self._table().rowCount(), 0)
-        self.assertEqual(panel.welded.count(), 1)
-        self.assertTrue(panel.welded.is_expanded())
-        self.assertEqual(panel.welded.table.item(0, 0).text(), "R1")
+        # 已焊行就在主清单里：「已焊」筛选只看焊过的。
+        self.assertEqual(self._table().rowCount(), 1)
+        self.assertEqual(self._table().item(0, 0).text(), "R1")
+        self.assertEqual(self._table().item(0, 4).text(), "已焊")
 
         panel.chip_unwelded.click()
         self.assertEqual(self._table().rowCount(), 1)
-        self.assertFalse(panel.welded.is_expanded())
-        self.assertFalse(panel.welded.isVisibleTo(panel))
+        self.assertEqual(self._table().item(0, 0).text(), "R2")
+
+        panel.chip_all.click()
+        self.assertEqual(self._table().rowCount(), 2)
 
     def test_panel_row_focus_sends_page_script(self):
         rows = self._load(scraped_row("13K", "R0603", "R1"))
@@ -247,9 +248,9 @@ class PanelTest(unittest.TestCase):
         token = wp.WeldPage._row_token(rows[1])
         self.page.panel._select_token(token)
         self.assertEqual(self._table().currentRow(), 1)
-        # 勾选后第 0 行进入「已焊」分组，原来的第 1 行前移到 0，选中跟着走
+        # 勾选后第 0 行留在清单里（只是状态变「已焊」），选中不跳
         self.page.set_slot_pick(wp.WeldPage._row_token(rows[0]), self.box, 0, 0, True, 1)
-        self.assertEqual(self._table().currentRow(), 0)
+        self.assertEqual(self._table().currentRow(), 1)
 
     def test_collapse_toggle(self):
         self.assertEqual(self.page.splitter.count(), 2)

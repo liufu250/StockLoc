@@ -126,15 +126,30 @@ def _is_empty(record: dict) -> bool:
 
 
 class WeldState:
-    """weld_state.json：{version, boards: {板子标识: {picked, solder, welded}}}。"""
+    """焊接进度：一块板一条记录。
 
-    def __init__(self, path):
+    **有 ``store`` 时数据库是真相**（``weld_marks`` 表）：这样焊接进度跟库存一样
+    进 ops、能同步到手机与另一台电脑，手机焊完一半的板子在电脑上接着焊。
+    ``weld_state.json`` 只有两种情况还在用：老版本留下的文件（第一次打开时导入
+    数据库，见 ``legacy_imported``），以及没给 ``store`` 的纯逻辑测试。
+
+    记录里只有 ``saved_at`` / ``title`` / ``picked`` / ``solder`` / ``welded`` /
+    ``active_slot``；``_clean_record`` 会把坏条目丢掉，不抛异常。
+    """
+
+    def __init__(self, path, store=None):
         self.path = Path(path)
         self.corrupt = False
+        self.store = store
         self.boards: dict[str, dict] = {}
         self._load()
 
+    # ---------------- 读 ----------------
     def _load(self) -> None:
+        if self.store is not None:
+            self._import_legacy()
+            self.boards = self.store.weld_records()
+            return
         try:
             raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -160,13 +175,84 @@ class WeldState:
             if not _is_empty(clean):
                 self.boards[key] = clean
 
+    def _import_legacy(self) -> None:
+        """老版本的 weld_state.json 搬进 ``weld_marks``（一块板搬一次）。
+
+        文件每次都读一遍（很小），有两个理由：① 坏了要能提示「读不出来」——
+        这是老版本的可见行为，不能因为换成数据库就丢掉；② 是否已经搬过是
+        **按板子记的**（``meta.weld_state_imported`` 存已搬过的板子标识列表），
+        所以「先建了页面、后写了老文件」也能补上，而已搬过 / 数据库里已有的
+        板子永远不会被旧文件盖回去。
+        """
+        store = self.store
+        try:
+            imported_raw = store._meta_get("weld_state_imported")
+        except Exception:  # noqa: BLE001 - 不是完整的 Store 就当没有文件
+            return
+        imported: set[str] = set()
+        if imported_raw:
+            try:
+                data = json.loads(imported_raw)
+                if isinstance(data, list):
+                    imported = {str(item) for item in data if item}
+            except ValueError:
+                imported = set()
+        legacy: dict[str, dict] = {}
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raw = None
+        except (OSError, ValueError):
+            # 老文件坏了：标 corrupt，焊接页会提示「读不出来」，但不拦使用
+            self.corrupt = True
+            raw = None
+        if isinstance(raw, dict) and isinstance(raw.get("boards"), dict):
+            for key, record in raw["boards"].items():
+                if not isinstance(key, str) or not key:
+                    continue
+                clean = _clean_record(record)
+                if not _is_empty(clean):
+                    legacy[key] = clean
+        # 数据库里已经有同一块板的进度就不动它（那是用户改过或别的设备同步来的）
+        existing = store.weld_records()
+        changed = False
+        for key, record in legacy.items():
+            if key in existing or key in imported:
+                continue
+            store.set_weld_record(key, record)
+            imported.add(key)
+            changed = True
+        if changed:
+            store._meta_set(
+                "weld_state_imported",
+                json.dumps(sorted(imported), ensure_ascii=False),
+            )
+            store.conn.commit()
+
+    # ---------------- 写 ----------------
     def record(self, key: str) -> dict:
         """一块板子的记录；没有就返回空 dict（调用方只读）。"""
+        if self.store is not None:
+            return self.store.weld_record(key) or {}
         return self.boards.get(key) or {}
 
     def set_board(self, key: str, record: dict) -> bool:
         """写一块板子；记录空了就把这块板删掉。返回是否写成功。"""
         clean = _clean_record(record)
+        if self.store is not None:
+            if _is_empty(clean):
+                self.boards.pop(key, None)
+                try:
+                    self.store.set_weld_record(key, None)
+                except Exception:  # noqa: BLE001 - 写库失败不拦焊接页
+                    return False
+                return True
+            try:
+                self.store.set_weld_record(key, clean)
+            except Exception:  # noqa: BLE001
+                return False
+            self.boards[key] = clean
+            return True
         if _is_empty(clean):
             self.boards.pop(key, None)
         else:
@@ -174,11 +260,23 @@ class WeldState:
         return self.save()
 
     def drop(self, key: str) -> bool:
-        if self.boards.pop(key, None) is None:
+        self.boards.pop(key, None)
+        if self.store is not None:
+            try:
+                self.store.set_weld_record(key, None)
+            except Exception:  # noqa: BLE001
+                return False
             return True
         return self.save()
 
+    def refresh(self) -> None:
+        """重新从数据库读一遍（同步拉回了别的设备的进度时调用）。"""
+        if self.store is not None:
+            self.boards = self.store.weld_records()
+
     def save(self) -> bool:
+        if self.store is not None:
+            return True
         data = {"version": VERSION, "boards": self.boards}
         tmp = self.path.with_name(self.path.name + ".tmp")
         try:

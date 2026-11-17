@@ -84,11 +84,6 @@ class WeldSolderTest(unittest.TestCase):
             item = table.item(index, 0)
             if item is not None and item.data(Qt.ItemDataRole.UserRole) == token:
                 return table.item(index, 4).text()
-        group = page.panel.welded.table
-        for index in range(group.rowCount()):
-            item = group.item(index, 0)
-            if item is not None and item.data(Qt.ItemDataRole.UserRole) == token:
-                return group.item(index, 4).text()
         return ""
 
     def test_row_matches_all_slots_and_need(self):
@@ -157,7 +152,14 @@ class WeldSolderTest(unittest.TestCase):
         token = WeldPage._row_token(row)
         self.page.set_slot_pick(token, self.box, 0, 0, True, 3)
         self.assertEqual(self._qty(), [-2.0, 1.0])
-        self.assertTrue((Path(self.tmp.name) / "weld_state.json").is_file())
+        self.assertTrue(
+            self.page._state.record(self.page._board_key).get("solder")
+        )
+        # 焊接进度进数据库（随 ops 同步到手机/另一台电脑），不再写 JSON 文件
+        self.assertEqual(
+            self.store.weld_record(self.page._board_key)["solder"][0]["used"], 3.0
+        )
+        self.assertFalse((Path(self.tmp.name) / "weld_state.json").is_file())
 
         page = self._restart()
         # 库存没有再扣一次，勾选记录和原值都回来了

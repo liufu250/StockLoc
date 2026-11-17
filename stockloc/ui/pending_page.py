@@ -30,7 +30,9 @@ from ..bom import (
 )
 from ..categories import split_category
 from ..store import Store, fmt_qty, spec_lines
+from . import theme
 from .batch_table import BatchEditTable
+from .panels import Toolbar, page_layout
 
 HEADERS = [
     "料号",
@@ -91,14 +93,13 @@ class PendingPage(QWidget):
         self.go_btn.setObjectName("accent")
         self.go_btn.clicked.connect(self.goMapRequested.emit)
 
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        top.addWidget(self.search, 1)
-        top.addWidget(self.refresh_btn)
-        top.addWidget(self.open_btn)
-        top.addWidget(self.save_btn)
-        top.addWidget(self.remove_btn)
-        top.addWidget(self.go_btn)
+        top = Toolbar()
+        top.add(self.search, 1)
+        top.add(self.refresh_btn)
+        top.add(self.open_btn)
+        top.add(self.save_btn)
+        top.add(self.remove_btn)
+        top.add(self.go_btn)
 
         self.table = BatchEditTable(0, len(HEADERS))
         self.table.fill_cols = (0, 1, 4, 5, 6, 7, 8, 9, 10)
@@ -138,12 +139,10 @@ class PendingPage(QWidget):
         self.status.setObjectName("hint")
         self.status.setWordWrap(True)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(10)
+        layout = page_layout(self)
         layout.addWidget(title)
         layout.addWidget(hint)
-        layout.addLayout(top)
+        layout.addWidget(top)
         layout.addWidget(self.table, 1)
         layout.addWidget(self.status)
 
@@ -258,11 +257,11 @@ class PendingPage(QWidget):
         cell = QWidget(self.table)
         cell.setObjectName("pendingGroup")
         cell.setStyleSheet(
-            "QWidget#pendingGroup{background:#f3f7ff;border-radius:6px;}"
-            "QLabel{color:#3d4657;font-weight:600;background:transparent;}"
-            "QPushButton{background:transparent;border:0;color:#2f6fed;"
+            f"QWidget#pendingGroup{{background:{theme.ACCENT_SOFT};border-radius:6px;}}"
+            f"QLabel{{color:{theme.TEXT};font-weight:600;background:transparent;}}"
+            f"QPushButton{{background:transparent;border:0;color:{theme.ACCENT};"
             "padding:2px 6px;}"
-            "QPushButton:hover{background:#e6efff;border-radius:4px;}"
+            f"QPushButton:hover{{background:{theme.SURFACE};border-radius:4px;}}"
         )
         line = QHBoxLayout(cell)
         line.setContentsMargins(6, 2, 6, 2)

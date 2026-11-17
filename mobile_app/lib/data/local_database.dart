@@ -13,7 +13,9 @@ import '../models.dart';
 /// `pending_parts.base_pn`）。迁移只加索引，不动数据。
 /// v3：坚果云同步用的 ops 日志与字段时钟（`dav_ops` / `dav_clock`）。
 /// 只增表，不动已有数据。
-const int kLocalSchemaVersion = 4;
+/// v5：板子库（`boards`）与焊接进度（`weld_marks`）：手机上能看板子库、
+/// 焊接页能接着电脑/另一台手机的进度焊；同样只增表。
+const int kLocalSchemaVersion = 5;
 
 /// 本地库里的一个待同步动作（发件箱一行）。
 class OutboxEntry {
@@ -115,6 +117,7 @@ class LocalDatabase {
     await _createV1(db);
     if (version >= 2) await _createV2Indexes(db);
     if (version >= 3) await _createV3DavTables(db);
+    if (version >= 5) await _createV5Boards(db);
   }
 
   static Future<void> _upgrade(Database db, int oldVersion, int newVersion) async {
@@ -136,8 +139,44 @@ class LocalDatabase {
             whereArgs: ['weld.quality', '3.0'],
           );
           break;
+        case 5:
+          await _createV5Boards(db);
+          break;
       }
     }
+  }
+
+  /// 板子库 + 焊接进度：手机也能看板子库、接着电脑焊过的板子焊。
+  ///
+  /// 与桌面端 `bom_boards` / `weld_marks` 对齐；图片只在 `image_sha1` 里放哈希，
+  /// 字节走 WebDAV 的内容寻址文件（`board-images/<sha1>.png`），缺图时界面按
+  /// 「没有板图」显示，不影响看 BOM。
+  static Future<void> _createV5Boards(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS boards (
+        uid TEXT PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '',
+        root TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'bom',
+        rows_json TEXT NOT NULL DEFAULT '[]',
+        image_sha1 TEXT NOT NULL DEFAULT '',
+        row_count INTEGER NOT NULL DEFAULT 0,
+        rev TEXT NOT NULL DEFAULT ''
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_boards_kind ON boards(kind, created_at)',
+    );
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS weld_marks (
+        board TEXT PRIMARY KEY,
+        record TEXT NOT NULL DEFAULT '{}',
+        rev TEXT NOT NULL DEFAULT '',
+        dirty INTEGER NOT NULL DEFAULT 0
+      ) WITHOUT ROWID
+    ''');
   }
 
   static Future<void> _createV1(Database db) async {
@@ -404,6 +443,111 @@ class LocalDatabase {
       await txn.update('parts', {'dirty': 0, 'conflict': 0});
       await txn.update('pending_parts', {'dirty': 0, 'conflict': 0});
     });
+  }
+
+  // ---------------- 板子库 / 焊接进度 ----------------
+
+  /// 板子库里的一份档案（手机上只读列表 + 详情）。
+  Future<List<Map<String, Object?>>> boards({String kind = '', String search = ''}) async {
+    final where = <String>['1 = 1'];
+    final args = <Object?>[];
+    if (kind.isNotEmpty) {
+      where.add('kind = ?');
+      args.add(kind);
+    }
+    final keyword = search.trim();
+    if (keyword.isNotEmpty) {
+      where.add('(name LIKE ? OR root LIKE ? OR source LIKE ? OR created_at LIKE ?)');
+      args.addAll(['%$keyword%', '%$keyword%', '%$keyword%', '%$keyword%']);
+    }
+    return db.query(
+      'boards',
+      where: where.join(' AND '),
+      whereArgs: args,
+      orderBy: 'created_at DESC, uid DESC',
+    );
+  }
+
+  /// 一份档案的 BOM 行（解析好的 list，元素字段同桌面端 `bom_boards.rows_json`）。
+  Future<List<Map<String, dynamic>>> boardRows(String uid) async {
+    final rows = await db.query(
+      'boards',
+      columns: ['rows_json'],
+      where: 'uid = ?',
+      whereArgs: [uid],
+      limit: 1,
+    );
+    if (rows.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(_str(rows.first['rows_json']));
+      if (decoded is! List) return const [];
+      return [
+        for (final item in decoded)
+          if (item is Map) Map<String, dynamic>.from(item),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 记下本机板上传过的板图哈希（同步时按内容寻址去取字节）。
+  Future<void> setBoardImage(String uid, String sha1) async {
+    await db.update('boards', {'image_sha1': sha1}, where: 'uid = ?', whereArgs: [uid]);
+  }
+
+  /// 一块板的焊接进度；没有就 null。
+  Future<Map<String, dynamic>?> weldRecord(String board) async {
+    final rows = await db.query(
+      'weld_marks',
+      columns: ['record'],
+      where: 'board = ?',
+      whereArgs: [board],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(_str(rows.first['record']));
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 所有焊接进度（板子标识 → 记录）。
+  Future<Map<String, Map<String, dynamic>>> weldRecords() async {
+    final out = <String, Map<String, dynamic>>{};
+    for (final row in await db.query('weld_marks', columns: ['board', 'record'])) {
+      final board = _str(row['board']);
+      try {
+        final decoded = jsonDecode(_str(row['record']));
+        if (board.isNotEmpty && decoded is Map) {
+          out[board] = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {
+        continue;
+      }
+    }
+    return out;
+  }
+
+  /// 本机改了焊接进度：先本地生效，标记 dirty，下次同步转成 op 发出去。
+  /// 空记录（`record` 为 null）等于「这块板清空」，同步时发 `del`。
+  Future<void> saveWeldRecord(String board, Map<String, dynamic>? record) async {
+    if (board.isEmpty) return;
+    if (record == null || record.isEmpty) {
+      await db.delete('weld_marks', where: 'board = ?', whereArgs: [board]);
+      await db.rawInsert(
+        'INSERT INTO weld_marks(board, record, rev, dirty) VALUES(?,?,?,1) '
+        'ON CONFLICT(board) DO UPDATE SET record=excluded.record, dirty=1',
+        [board, '{}', ''],
+      );
+      return;
+    }
+    await db.rawInsert(
+      'INSERT INTO weld_marks(board, record, rev, dirty) VALUES(?,?,?,1) '
+      'ON CONFLICT(board) DO UPDATE SET record=excluded.record, dirty=1',
+      [board, jsonEncode(record), ''],
+    );
   }
 
   // ---------------- 只读查询 ----------------

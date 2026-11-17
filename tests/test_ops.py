@@ -296,7 +296,7 @@ class ReplayTest(OpsBase):
             self.store.conn.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()[0],
-            "2",
+            "3",
         )
 
     def test_repo_db_copy_replays(self):
@@ -419,7 +419,7 @@ class MigrationTest(OpsBase):
         self.assertTrue(uids[0].startswith("legacy-1-"))
         self.assertEqual(
             store.conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0],
-            "2",
+            "3",
         )
         self.assertEqual(
             len(store.conn.execute("SELECT 1 FROM ops WHERE kind='adopt'").fetchall()),

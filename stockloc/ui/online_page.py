@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -20,6 +21,7 @@ try:
         QWebEngineDownloadRequest,
         QWebEnginePage,
         QWebEngineProfile,
+        QWebEngineScript,
         QWebEngineSettings,
     )
     from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -27,6 +29,7 @@ except ImportError:  # 只装了 Essentials 时仍能打开程序
     QWebEngineDownloadRequest = None
     QWebEnginePage = None
     QWebEngineProfile = None
+    QWebEngineScript = None
     QWebEngineSettings = None
     QWebEngineView = None
 
@@ -71,6 +74,95 @@ def _safe_download_path(folder: Path, name: str) -> Path:
     return target
 
 
+# 立创/嘉立创的登录、注册页路径；弹窗一旦离开这些路径、回到 lceda.cn 的应用页，
+# 就说明登录完成（密码/扫码都走这套 passport 页面）。
+_LOGIN_HOSTS = ("lceda.cn", "jlc.com")
+_LOGIN_PATHS = (
+    "/login",
+    "/register",
+    "/back-pwd",
+    "/modify-pwd",
+    "/set-phone",
+    "/modify-phone",
+    "/set-email",
+    "/modify-email",
+    "/logoff",
+    "/window/",
+    "/m/",
+)
+
+# 登录页在 iframe 里用 JLC_CAS_CLOSE_WINDOW_LOGIN 通知宿主关窗；弹窗里 window.top
+# 就是自己，网站原本的关窗逻辑失效，这里补一个监听让登录页自带的关闭按钮能用。
+POPUP_GUARD_JS = """
+(function () {
+  if (window.__stocklocPopupGuard) return;
+  window.__stocklocPopupGuard = true;
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (typeof data === "string") {
+      try { data = JSON.parse(data); } catch (e) { return; }
+    }
+    if (!data || typeof data !== "object") return;
+    if (data.type === "JLC_CAS_CLOSE_WINDOW_LOGIN" ||
+        data.type === "JLC_CAS_CLOSE_WINDOW_FROZEN") {
+      try { window.close(); } catch (e) {}
+    }
+  }, false);
+})();
+"""
+
+
+def _host_matches(host: str, suffix: str) -> bool:
+    host = (host or "").lower().rstrip(".")
+    return host == suffix or host.endswith("." + suffix)
+
+
+def _is_login_url(url: str) -> bool:
+    """是不是立创/嘉立创的登录、注册等认证页（弹窗是否属于登录窗口）。"""
+    try:
+        parsed = urlparse(url or "")
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host or not any(_host_matches(host, suffix) for suffix in _LOGIN_HOSTS):
+        return False
+    path = (parsed.path or "/").lower()
+    for prefix in _LOGIN_PATHS:
+        if prefix.endswith("/"):
+            if path.startswith(prefix):
+                return True
+        elif path == prefix or path.startswith(prefix + "/"):
+            return True
+    return False
+
+
+def _login_finished(start_url: str, current_url: str) -> bool:
+    """登录弹窗是不是已经回到 pro.lceda.cn 的应用页（登录成功）。"""
+    if not _is_login_url(start_url) or not current_url:
+        return False
+    try:
+        parsed = urlparse(current_url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if not _host_matches(host, "lceda.cn"):
+        return False
+    return not _is_login_url(current_url)
+
+
+class _Popup:
+    """程序内弹窗状态；登录弹窗在登录成功后需要自动收掉并刷新主页面。"""
+
+    def __init__(self, dialog: QDialog, start_url: str):
+        self.dialog = dialog
+        self.start_url = start_url
+        self.last_url = start_url
+        self.login = _is_login_url(start_url)
+        self.login_done = False
+        self.closed = False
+        self.view = None
+
+
 class _OnlinePage(QWebEnginePage):
     def __init__(self, profile, parent, child_factory):
         super().__init__(profile, parent)
@@ -91,6 +183,8 @@ class OnlinePage(QWidget):
     _wv2_file = Signal(str)
     _wv2_failed = Signal(str)
     _wv2_popup = Signal(str)
+    _wv2_popup_nav = Signal(object, str, bool)
+    _wv2_popup_close = Signal(object)
 
     def __init__(self, store: Store, parent: QWidget | None = None):
         super().__init__(parent)
@@ -102,7 +196,7 @@ class OnlinePage(QWidget):
         self._wv2_dir = Path(store.path).parent / "webview2"
         self._wv2_hook_error = ""
         self._profile = None
-        self._children: list[QDialog] = []
+        self._popups: list[_Popup] = []
         self._downloads: list = []
         self._done: set[str] = set()
         self._loaded_once = False
@@ -143,6 +237,8 @@ class OnlinePage(QWidget):
         self._wv2_file.connect(self._download_ready)
         self._wv2_failed.connect(self._download_failed)
         self._wv2_popup.connect(self._open_web2_popup)
+        self._wv2_popup_nav.connect(self._on_popup_nav)
+        self._wv2_popup_close.connect(self._on_popup_close_request)
 
         self._make_web()
 
@@ -220,13 +316,31 @@ class OnlinePage(QWidget):
         except Exception as exc:
             self._wv2_hook_error = f"下载/弹窗接口不可用：{exc}"
 
-    def _wv2_child_hook(self, core) -> None:
-        """弹窗视图：只需要下载和继续弹窗；用户数据和主视图是同一份。"""
+    def _wv2_child_hook(self, core, popup: _Popup | None = None) -> None:
+        """弹窗视图：接管下载和继续弹窗；登录完成/页面要求关窗时收起弹窗。"""
         try:
             core.DownloadStarting += self._wv2_download_starting
             core.NewWindowRequested += self._wv2_new_window
         except Exception as exc:
             self._wv2_status.emit(f"弹窗里的下载无法接管：{exc}")
+        if popup is None:
+            return
+        try:
+            core.WindowCloseRequested += lambda *_args: self._wv2_popup_close.emit(popup)
+        except Exception as exc:
+            self._wv2_status.emit(f"弹窗关闭事件不可用：{exc}")
+        try:
+            core.NavigationCompleted += lambda sender, args: self._wv2_popup_nav.emit(
+                popup,
+                str(getattr(sender, "Source", "") or ""),
+                bool(getattr(args, "IsSuccess", True)),
+            )
+        except Exception as exc:
+            self._wv2_status.emit(f"弹窗跳转事件不可用：{exc}")
+        try:
+            core.AddScriptToExecuteOnDocumentCreatedAsync(POPUP_GUARD_JS)
+        except Exception:
+            pass
 
     def _wv2_init_done(self, ok: bool, message: str) -> None:
         if ok and not self._wv2_hook_error:
@@ -267,22 +381,119 @@ class OnlinePage(QWidget):
     def _open_web2_popup(self, url: str) -> None:
         dialog = QDialog(self)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
-        dialog.setWindowTitle("嘉立创在线 · 弹窗")
+        dialog.setWindowTitle("嘉立创登录" if _is_login_url(url) else "嘉立创在线 · 弹窗")
         dialog.resize(1100, 760)
         box = QVBoxLayout(dialog)
         box.setContentsMargins(0, 0, 0, 0)
-        view = QtWebView2Widget(
-            parent=dialog,
-            url=url,
-            user_data_folder=str(self._wv2_dir),
-            handle_new_window=False,
-            context_menus=True,
-            init_settings_hook=self._wv2_child_hook,
-        )
+        popup = _Popup(dialog, url)
+        self._popups.append(popup)
+
+        def hook(core, popup=popup):
+            self._wv2_child_hook(core, popup)
+
+        try:
+            view = QtWebView2Widget(
+                parent=dialog,
+                url=url,
+                user_data_folder=str(self._wv2_dir),
+                handle_new_window=False,
+                context_menus=True,
+                init_settings_hook=hook,
+            )
+        except Exception as exc:
+            self._drop_popup(popup)
+            dialog.deleteLater()
+            self.status.setText(f"无法打开立创弹窗：{exc}")
+            return
+        popup.view = view
         box.addWidget(view)
-        self._children.append(dialog)
-        dialog.destroyed.connect(lambda: self._drop_child(dialog))
+        dialog.destroyed.connect(lambda: self._drop_popup(popup))
         dialog.show()
+        if popup.login:
+            self.status.setText("已打开立创登录窗口；登录完成后会自动关闭并刷新编辑器。")
+
+    def _drop_popup(self, popup: _Popup) -> None:
+        popup.closed = True
+        try:
+            self._popups.remove(popup)
+        except ValueError:
+            pass
+
+    def _on_popup_nav(self, popup: _Popup, url: str, ok: bool) -> None:
+        """弹窗每次跳转：登录页转到应用页就说明登录成功，直接收掉。
+
+        弹窗是独立的 WebView2 控件，没有 window.opener，网站登录成功后只会把自己
+        导航到 /editor，不会通知宿主关窗；这里按地址变化替它收尾。
+        """
+        if popup.closed:
+            return
+        if url:
+            popup.last_url = url
+        if not ok:
+            return
+        if not popup.login and popup.start_url in ("", "about:blank"):
+            # window.open() 先开空白页、再在页面里跳到登录页的情况。
+            if _is_login_url(url):
+                popup.start_url = url
+                popup.login = True
+                popup.dialog.setWindowTitle("嘉立创登录")
+                self.status.setText("已打开立创登录窗口；登录完成后会自动关闭并刷新编辑器。")
+            return
+        if not popup.login:
+            return
+        if _login_finished(popup.start_url, popup.last_url):
+            popup.login_done = True
+            self._close_popup(popup)
+
+    def _on_popup_close_request(self, popup: _Popup) -> None:
+        """网站自己调 window.close()：按当前地址判断是不是登录成功后的关闭。"""
+        if popup.closed:
+            return
+        if popup.login and _login_finished(popup.start_url, popup.last_url):
+            popup.login_done = True
+        self._close_popup(popup)
+
+    def _close_popup(self, popup: _Popup) -> None:
+        if popup.closed:
+            return
+        popup.closed = True
+        try:
+            popup.dialog.close()
+        except RuntimeError:
+            pass
+        if popup.login_done:
+            QTimer.singleShot(300, self._refresh_after_login)
+
+    def _refresh_after_login(self) -> None:
+        """登录 Cookie 已在同一 profile 里；主页面若还没显示已登录就刷新一次。"""
+        self.status.setText("登录完成，正在确认编辑器登录状态…")
+        if self._using_web2 and self._web2 is not None:
+            try:
+                self._web2.evaluate_js(
+                    "return !!(document.querySelector('#userbar.logined'));",
+                    self._after_login_probe,
+                )
+            except Exception as exc:
+                self.status.setText(f"登录完成，刷新编辑器失败：{exc}")
+        elif self._view is not None:
+            try:
+                self._view.page().runJavaScript(
+                    "!!(document.querySelector && document.querySelector('#userbar.logined'))",
+                    self._after_login_probe,
+                )
+            except Exception as exc:
+                self.status.setText(f"登录完成，刷新编辑器失败：{exc}")
+
+    def _after_login_probe(self, result) -> None:
+        logined = False
+        if isinstance(result, dict):
+            logined = bool(result.get("result"))
+        elif result is not None:
+            logined = bool(result)
+        if logined:
+            self.status.setText("已登录嘉立创账号。")
+            return
+        self.reload()
 
     # ---------------- 离线 HTML 下载（WebView2） ----------------
     def _wv2_download_starting(self, _sender, args) -> None:
@@ -341,18 +552,55 @@ class OnlinePage(QWidget):
         box.setContentsMargins(0, 0, 0, 0)
         view = QWebEngineView(dialog)
         page = QWebEnginePage(self._profile, view)
+        popup = _Popup(dialog, "")
+        popup.view = view
+        self._popups.append(popup)
         view.setPage(page)
         self._apply_settings(view.settings())
         box.addWidget(view)
-        self._children.append(dialog)
-        dialog.destroyed.connect(lambda: self._drop_child(dialog))
+        dialog.destroyed.connect(lambda: self._drop_popup(popup))
+        close_signal = getattr(page, "windowCloseRequested", None)
+        if close_signal is not None:
+            close_signal.connect(lambda *_: self._on_popup_close_request(popup))
+        page.urlChanged.connect(
+            lambda url, popup=popup: self._on_webengine_popup_url(popup, url.toString())
+        )
+        self._add_webengine_popup_guard(page)
         dialog.show()
         return page
 
-    def _drop_child(self, dialog: QDialog) -> None:
+    def _on_webengine_popup_url(self, popup: _Popup, url: str) -> None:
+        """WebEngine 的弹窗拿到第一个真实网址后才能判断是不是登录窗口。"""
+        if popup.closed or not url:
+            return
+        if not popup.start_url:
+            if not url.lower().startswith(("http://", "https://")):
+                return
+            popup.start_url = url
+            popup.last_url = url
+            popup.login = _is_login_url(url)
+            if popup.login:
+                popup.dialog.setWindowTitle("嘉立创登录")
+                self.status.setText("已打开立创登录窗口；登录完成后会自动关闭并刷新编辑器。")
+            return
+        popup.last_url = url
+        if popup.login and _login_finished(popup.start_url, url):
+            popup.login_done = True
+            self._close_popup(popup)
+
+    def _add_webengine_popup_guard(self, page) -> None:
+        # 只插到弹窗自己的 page.scripts()，不能动 profile 的全局脚本。
+        if QWebEngineScript is None:
+            return
         try:
-            self._children.remove(dialog)
-        except ValueError:
+            script = QWebEngineScript()
+            script.setName("stockloc_popup_guard")
+            script.setSourceCode(POPUP_GUARD_JS)
+            script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+            script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+            script.setRunsOnSubFrames(False)
+            page.scripts().insert(script)
+        except Exception:
             pass
 
     # ---------------- 加载 ----------------

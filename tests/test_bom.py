@@ -14,7 +14,9 @@ from stockloc.bom import (
     needs_csv,
     part_group,
     pending_sort_key,
+    sort_value,
     split_needs,
+    value_key,
 )
 from stockloc.importer import parse_bom_meta, parse_bom_text
 from stockloc.store import Slot, cell_label, fmt_qty
@@ -144,6 +146,105 @@ class PackageMatchTest(unittest.TestCase):
         self.assertEqual(result.needs[0].pn, "ABC-0603")
         self.assertEqual(result.needs[0].part_pn, "ABC-0603")
 
+    def test_unicode_value_suffix_is_split(self):
+        # 10µF-0402 / 20mΩ-1206 的封装必须拆出来，否则整行永远匹配不到库存。
+        result = analyze(
+            "P",
+            1,
+            {"P": [("10µF-0402", 2), ("20mΩ-1206", 1), ("1kΩ-0402", 3)]},
+            {},
+            {},
+            {},
+        )
+        rows = {row.pn: row for row in result.needs}
+        self.assertEqual(rows["10µF-0402"].part_pn, "10µF")
+        self.assertEqual(rows["20mΩ-1206"].part_pn, "20mΩ")
+        self.assertEqual(rows["1kΩ-0402"].part_pn, "1kΩ")
+
+    def test_value_alias_finds_stock_spelling(self):
+        # BOM 写 10µF-0402，库存存 10uF，按同值同封装落到 10uF 上。
+        parts = {"10uF": {"name": "MLCC", "unit": "个"}}
+        locations = {"10uF": [mk_slot("A盒", 0, 0, 5000, pn="10uF", spec="0402")]}
+        result = analyze("P", 1, {"P": [("10µF-0402", 2)]}, parts, {"10uF": 5000}, locations)
+        row = result.needs[0]
+        self.assertEqual(row.pn, "10µF-0402")  # 显示仍用 BOM 写法
+        self.assertEqual(row.part_pn, "10uF")
+        self.assertEqual(row.stock, 5000)
+        self.assertEqual(row.status, "齐套")
+
+    def test_value_alias_needs_same_package(self):
+        parts = {"10uF": {"name": "MLCC", "unit": "个"}}
+        locations = {"10uF": [mk_slot("A盒", 0, 0, 5000, pn="10uF", spec="0603")]}
+        result = analyze("P", 1, {"P": [("10µF-0402", 2)]}, parts, {"10uF": 5000}, locations)
+        row = result.needs[0]
+        self.assertEqual(row.part_pn, "10uF")
+        self.assertEqual(row.stock, 0)
+        self.assertEqual(row.status, "缺料")
+
+    def test_value_alias_is_not_guessed_when_ambiguous(self):
+        parts = {
+            "0.02R": {"name": "采样电阻", "unit": "个"},
+            "20mR-2512": {"name": "采样电阻", "unit": "个"},
+        }
+        result = analyze(
+            "P", 1, {"P": [("20mΩ-1206", 1)]}, parts, {}, {}
+        )
+        self.assertEqual(result.needs[0].part_pn, "20mΩ")
+
+    def test_frequency_value_stays_out_of_resistors(self):
+        # 24MHz 曾被当成 24MΩ 电阻：分组、排序、默认名称都不能错。
+        result = analyze(
+            "P",
+            1,
+            {"P": [("24MHz", 1), ("32.768KHz", 1)]},
+            {},
+            {},
+            {},
+        )
+        for row in result.needs:
+            self.assertEqual(row.group, "其他")
+            self.assertEqual(row.name, "无源晶振")
+            self.assertIsNone(row.sort_value)
+
+    def test_stale_resistor_name_is_healed_for_crystal(self):
+        # 档案把 24MHz 误建成“贴片电阻”时，显示按型号纠正，但不能把有源晶振改掉。
+        parts = {"24MHz": {"name": "贴片电阻", "unit": "个"}}
+        row = analyze("P", 1, {"P": [("24MHz", 1)]}, parts, {}, {}).needs[0]
+        self.assertEqual(row.name, "无源晶振")
+        self.assertEqual(row.group, "其他")
+
+        parts = {"24MHz": {"name": "有源晶振", "unit": "个"}}
+        row = analyze("P", 1, {"P": [("24MHz", 1)]}, parts, {}, {}).needs[0]
+        self.assertEqual(row.name, "有源晶振")
+
+
+class ValueParseTest(unittest.TestCase):
+    def test_resistance_requires_whole_value(self):
+        self.assertAlmostEqual(sort_value("20mΩ", "电阻"), 0.02)
+        self.assertAlmostEqual(sort_value("20mR", "电阻"), 0.02)
+        self.assertAlmostEqual(sort_value("0.02R", "电阻"), 0.02)
+        self.assertAlmostEqual(sort_value("4K7", "电阻"), 4700)
+        self.assertAlmostEqual(sort_value("1K5R", "电阻"), 1500)
+        self.assertAlmostEqual(sort_value("100kΩ", "电阻"), 100000)
+        self.assertIsNone(sort_value("24MHz", "电阻"))
+        self.assertIsNone(sort_value("32.768KHz", "电阻"))
+        self.assertIsNone(sort_value("4.7uH", "电阻"))
+
+    def test_capacitance_requires_whole_value(self):
+        self.assertAlmostEqual(sort_value("10µF", "电容"), 10e-6)
+        self.assertAlmostEqual(sort_value("10uF", "电容"), 10e-6)
+        self.assertAlmostEqual(sort_value("100nF", "电容"), 100e-9)
+        self.assertIsNone(sort_value("4.7uH", "电容"))
+
+    def test_value_key_matches_spelling_variants(self):
+        self.assertEqual(value_key("10µF"), value_key("10uF"))
+        self.assertEqual(value_key("10uF"), value_key("10000nF"))
+        self.assertEqual(value_key("1kΩ-0402"), value_key("1K"))
+        self.assertEqual(value_key("20mΩ"), value_key("0.02R"))
+        self.assertNotEqual(value_key("20mΩ"), value_key("20M"))
+        self.assertIsNone(value_key("24MHz"))
+        self.assertIsNone(value_key("4.7uH"))
+
 
 class GroupSortTest(unittest.TestCase):
     def test_part_groups(self):
@@ -160,7 +261,23 @@ class GroupSortTest(unittest.TestCase):
         self.assertEqual(default_part_name("1.2R-1206"), "贴片电阻")
         self.assertEqual(default_part_name("100nF-0805"), "MLCC")
         self.assertEqual(default_part_name("USB-C-16P"), "连接器")
-        self.assertEqual(default_part_name("STM32F103C8T6"), "芯片")
+        self.assertEqual(default_part_name("STM32F103C8T6"), "单片机(MCU / MPU / SOC)")
+        self.assertEqual(default_part_name("HT7533-3V_C5296738"), "线性稳压器(LDO)")
+
+    def test_analyze_fills_unknown_name_from_model(self):
+        result = analyze("P", 1, {"P": [("W25Q64JVSSIQ", 1)]}, {}, {}, {})
+        self.assertEqual(result.needs[0].name, "NOR FLASH")
+        self.assertEqual(result.needs[0].group, "芯片")
+
+    def test_analyze_replaces_other_with_model_name(self):
+        parts = {"AMS1117-3.3": {"name": "其他", "unit": ""}}
+        result = analyze("P", 1, {"P": [("AMS1117-3.3", 1)]}, parts, {}, {})
+        self.assertEqual(result.needs[0].name, "线性稳压器(LDO)")
+
+    def test_analyze_keeps_other_for_unrecognized_model(self):
+        parts = {"XYZ-1": {"name": "其他", "unit": ""}}
+        result = analyze("P", 1, {"P": [("XYZ-1", 1)]}, parts, {}, {})
+        self.assertEqual(result.needs[0].name, "其他")
 
     def test_resistors_sort_by_value(self):
         children = {
