@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from ..bom import display_pn
 from ..store import Store, fmt_qty
+from .shortcuts import keys
 
 HEADERS = [
     "次",
@@ -48,12 +49,14 @@ class StockLogPage(QWidget):
         title = QLabel("库存变动记录")
         title.setObjectName("section")
         hint = QLabel(
-            "格位数量或料号变动都记在这里：入库录入、编辑格位、焊接扣减/恢复、删格、换料号。\n"
-            "相邻 60 秒内的记录合并为「一次」，每次默认收起成一行汇总，双击展开看明细。"
-            "选中整行（或展开后 Ctrl/Shift 多选几条）点「撤销选中」，把这些记录所在批次的格位"
-            "改回变动前的状态：新增的删掉，删掉的连规格/备注一起恢复；"
-            "格位之后又被改过（料号或数量变了）的会跳过。纯移动格位不记，仍用库位图的 Ctrl+Z。"
-            "双击明细行跳到库位图对应格子。"
+            keys(
+                "格位数量或料号变动都记在这里：入库录入、编辑格位、焊接扣减/恢复、删格、换料号。\n"
+                "相邻 60 秒内的记录合并为「一次」，每次默认收起成一行汇总，双击展开看明细。"
+                "选中整行（或展开后 Ctrl/Shift 多选几条）点「撤销选中」，把这些记录所在批次的格位"
+                "改回变动前的状态：新增的删掉，删掉的连规格/备注一起恢复；"
+                "格位之后又被改过（料号或数量变了）的会跳过。纯移动格位不记，仍用库位图的 Ctrl+Z。"
+                "双击明细行跳到库位图对应格子。"
+            )
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)

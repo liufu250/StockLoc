@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ..bom import display_pn
 from ..store import Box, Slot, cell_label
+from .shortcuts import keys
 
 C_MOVE = QColor("#1a7f37")
 C_SKIP = QColor("#8b95a7")
@@ -55,8 +56,10 @@ class ReorderReviewDialog(QDialog):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
         tip = QLabel(
-            "AI 按照片给出的对位结果：勾选的格位会把料号、数量、备注一起移到「新格位」；"
-            "取消勾选就跳过。没对上的保持原位。确认后可 Ctrl+Z 撤销。"
+            keys(
+                "AI 按照片给出的对位结果：勾选的格位会把料号、数量、备注一起移到「新格位」；"
+                "取消勾选就跳过。没对上的保持原位。确认后可 Ctrl+Z 撤销。"
+            )
         )
         tip.setWordWrap(True)
         layout.addWidget(tip)

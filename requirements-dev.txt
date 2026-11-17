@@ -1,0 +1,8 @@
+# 开发/测试用依赖（运行程序不需要）
+#
+# requests 只给 tests/test_mobile_*.py 用：它们起一个真的手机端 HTTPS 服务，
+# 再用 requests 从客户端这一侧发请求。Windows 上很多人早就装过，macOS 干净
+# 环境里没有，所以单独列出来，别塞进 requirements.txt 拖慢运行时安装。
+-r requirements.txt
+
+requests>=2.31

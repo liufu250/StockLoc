@@ -11,14 +11,32 @@ py main.py --demo     # 示例库 data/demo.db（不影响正式数据）
 
 也可以双击 `start.bat`。依赖：PySide6（已安装）；读 `.xlsx` 需要 openpyxl；蓝牙 BLE 打印需要 bleak 和 lzokay；照片自动纠正需要 opencv-python-headless。立创在线 EDA 嵌入 WebEngine，需要 Qt WebEngine，它随完整版 PySide6（Addons）安装；焊接页默认用 Edge 内核（qtwebview2，pip install qtwebview2）内嵌渲染，3D 绘图走 GPU，没装 qtwebview2 时自动退回 Qt WebEngine。
 
-macOS：`python3 main.py`，依赖同样用 `pip install -r requirements.txt`（winrt / qtwebview2 带 `sys_platform == "win32"` 标记会自动跳过，改用 pyobjc 的 Vision 做离线识图、Qt WebEngine 渲染焊接页；API Key 存系统钥匙串）。打包在 Mac 上执行 `bash build/build_macos.sh`，生成 `build/dist-mac/StockLoc.app` 和 `StockLoc-1.0.dmg`；装好后数据在 `~/Library/Application Support/StockLoc/data/`。Windows 上无法交叉打 mac 包。
+### macOS
+
+macOS 上要 **Python 3.10 以上**（推荐 3.12）：系统自带的 `/usr/bin/python3` 是 3.9，装不上 PySide6 6.12 / pyobjc 13 / lzokay 2 这一套。第一次跑：
+
+```
+python3.12 -m venv .venv                  # 换成你自己的 3.10+ 解释器
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python main.py --demo           # 先看示例库，正式库去掉 --demo
+```
+
+之后双击 `start.command` 即可（它优先用同目录的 `.venv`，没有就用 `python3`）。国内装依赖慢的话加镜像：`-i https://mirrors.cloud.tencent.com/pypi/simple`。
+
+平台差异都是自动切换的：winrt / qtwebview2 带 `sys_platform == "win32"` 标记会跳过；离线识图走 pyobjc 的 Vision；焊接页/立创在线用 Qt WebEngine（macOS 没有 WebView2 那条路）；打印机在线检测走 `lpstat`；API Key 和 WebDAV 密码存系统钥匙串（`security` 命令）；打印日志和数据库在源码运行时是 `data/`，打包后是 `~/Library/Application Support/StockLoc/data/`。
+
+打包（可选）：`pip install pyinstaller` 后执行 `bash tools/build_macos.sh`，生成 `build/dist-mac/StockLoc.app` 和 `StockLoc-1.0.dmg`；Windows 上无法交叉打 mac 包。
 
 ## 测试
 
 ```
-py -m unittest discover -s tests      # 全量，约 3–4 分钟
-py -m tests.test_box_thumb            # 单个模块
+py run_tests.py                       # 全量，约 3–5 分钟
+py run_tests.py test_box_thumb        # 单个模块（等价于 py -m tests.test_box_thumb）
 ```
+
+也可以直接用 unittest：`py -m unittest discover -s tests`。macOS 上建议走 `run_tests.py`：PySide6/Qt 6.12 在解释器收尾时会偶发 `QObject: shared QObject was deleted directly` 然后 SIGSEGV/SIGBUS（退出码 134/138/139），测试结果本身是对的，但 CI 会判红；`run_tests.py` 拿到结果后直接 `os._exit`，跳过 Qt 析构那一步。
+
+`tests/test_mobile_*.py` 需要 `requests`：`pip install -r requirements-dev.txt`。
 
 测试**一律无头**，跑测试时桌面上不应该出现任何窗口、也不应该弹框等你点「确定」。`tests/support.py` 在任何 Qt 导入之前把 `QT_QPA_PLATFORM` 设成 `offscreen`，并把 `QMessageBox.question` / `information` / `warning` / `critical`、`QMessageBox.exec`、`QDialog.exec`、文件/颜色/输入选择框、`QMenu.exec`、`QApplication.exec` 换成不阻塞的默认返回值（`question` 返回「否」，`exec` 返回 `Rejected`），调用方自然走「取消」分支；这只在测试进程里生效，`stockloc/` 生产代码没有任何测试判断。
 

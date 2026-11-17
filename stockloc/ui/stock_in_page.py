@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -34,6 +33,7 @@ from ..categories import split_category
 from ..store import Store, fmt_qty
 from .ai_thread import AIOrderThread
 from .batch_table import BatchEditTable
+from .fonts import mono_font
 from .pending_batch_dialog import PendingBatchNameDialog
 from .raw_dialogs import AIProgressDialog, RawTextDialog
 
@@ -81,9 +81,7 @@ class StockInPage(QWidget):
             "立创订单：C25804  1.2Ω 1206 1%  100只\n"
             "淘宝订单：100nF 0805 50V C0G ±5% 100只  https://item.taobao.com/..."
         )
-        mono = QFont("Consolas")
-        mono.setPointSize(9)
-        self.text.setFont(mono)
+        self.text.setFont(mono_font(9))
 
         file_btn = QPushButton("读取文件…")
         file_btn.clicked.connect(self._load_file)

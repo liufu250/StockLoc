@@ -48,8 +48,16 @@ HELP_TEXT = (
 )
 
 NO_WEB_TEXT = (
-    "当前 PySide6 没有 Qt WebEngine，Windows 上也没有 qtwebview2，无法内置在线立创 EDA。"
-    "请安装 PySide6-Addons（或 pip install qtwebview2）后重新打开程序。"
+    (
+        "当前 PySide6 没有 Qt WebEngine，无法内置在线立创 EDA。"
+        "请安装完整版：pip install PySide6-Addons（macOS 没有 qtwebview2，只能走 Qt WebEngine），"
+        "装好后重新打开程序。"
+    )
+    if sys.platform == "darwin"
+    else (
+        "当前 PySide6 没有 Qt WebEngine，Windows 上也没有 qtwebview2，无法内置在线立创 EDA。"
+        "请安装 PySide6-Addons（或 pip install qtwebview2）后重新打开程序。"
+    )
 )
 
 

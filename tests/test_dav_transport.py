@@ -64,7 +64,9 @@ class _FakeDavHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _href(self, path: Path, is_dir: bool) -> str:
-        rel = path.relative_to(self.root).as_posix()
+        # _local() 返回的是 resolve() 过的路径；macOS 的 /var 是 /private/var 的
+        # 软链接，两边都 resolve 才不会 relative_to 报「不在子目录里」。
+        rel = path.resolve().relative_to(self.root.resolve()).as_posix()
         href = f"{PREFIX}/" + quote(rel, safe="/")
         if is_dir and not href.endswith("/"):
             href += "/"

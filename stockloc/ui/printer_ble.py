@@ -54,6 +54,9 @@ _LOGGER: logging.Logger | None = None
 def _data_dir() -> Path:
     """打印日志和 stock.db 放同一个 data 目录，用户能直接把日志发回来。"""
     if getattr(sys, "frozen", False):
+        if sys.platform == "darwin":
+            # .app 包内不可写，和 main.py 的 BASE 保持一致。
+            return Path.home() / "Library" / "Application Support" / "StockLoc" / "data"
         return Path(sys.executable).parent / "data"
     return WORKER.parents[2] / "data"
 

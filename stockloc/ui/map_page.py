@@ -42,9 +42,10 @@ from .ocr_thread import OcrThread
 from .quad_dialog import QuadDialog
 from .raw_dialogs import AIFailureDialog, AIProgressDialog
 from .reorder_review import ReorderReviewDialog, ReorderRow
+from .shortcuts import keys
 from .slotgrid import SlotGrid
 
-MAP_HINT = (
+MAP_HINT = keys(
     "单击选中 · 双击编辑 · 拖拽移动 · Ctrl+X/C/V 剪切/复制/粘贴 · Delete 删除 · "
     "Ctrl+Z/Y 撤销/重做 · 方向键移动 · 滚轮缩放 · 中键拖动平移　|　"
     "行列数和格子尺寸以盒子实际为准，可在「⋯ → 编辑盒子信息」里改"
@@ -262,7 +263,7 @@ class MapPage(QWidget):
 
         self.reorder_btn = QPushButton("AI 重排")
         self.reorder_btn.setToolTip(
-            "AI 按照片把被打乱的格位对回正确位置；先出对照表逐格确认再写入，可 Ctrl+Z 撤销"
+            keys("AI 按照片把被打乱的格位对回正确位置；先出对照表逐格确认再写入，可 Ctrl+Z 撤销")
         )
         self.reorder_btn.clicked.connect(self.ai_reorder)
 

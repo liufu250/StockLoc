@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -78,6 +79,14 @@ except Exception:  # 装坏了也不能拖垮面板
 QR_MIN_PIXELS = 200
 QR_QUIET_PX = 8
 PAIR_SCHEME = "stockloc://pair"
+
+# 第一次监听时系统防火墙会问：两个平台问法不一样，提示也分开写。
+FIREWALL_HINT = (
+    "macOS 第一次监听会弹「是否允许接受传入网络连接」，选「允许」；"
+    "之前点过拒绝的话，去「系统设置 → 网络 → 防火墙 → 选项」里放行本程序。"
+    if sys.platform == "darwin"
+    else "Windows 防火墙第一次询问时只勾「专用网络」。"
+)
 
 
 def _origin(url: str) -> str:
@@ -857,15 +866,15 @@ class MobileDialog(QDialog):
         if self._service.tls:
             self.addr_hint.setText(
                 "主地址是本机当前局域网 IP（安卓不查 mDNS，IP 最稳）；域名 "
-                f"{host} 作为备用。手机和电脑要在同一个局域网；Windows 防火墙第一次"
-                "询问时只勾「专用网络」。换 Wi-Fi 或 IP 变了，关掉再打开开关会重签证书；"
+                f"{host} 作为备用。手机和电脑要在同一个局域网；{FIREWALL_HINT}"
+                "换 Wi-Fi 或 IP 变了，关掉再打开开关会重签证书；"
                 "改域名也会重签，手机需要重新信任一次证书。"
             )
         else:
             self.addr_hint.setText(
                 "主地址是本机当前局域网 IP（安卓不查 mDNS，IP 最稳）；域名 "
                 f"{host} 作为备用（iOS 可解析）。手机和电脑要在同一个局域网；"
-                "Windows 防火墙第一次询问时只勾「专用网络」。换 Wi-Fi 或 IP 变了，"
+                f"{FIREWALL_HINT}换 Wi-Fi 或 IP 变了，"
                 "关掉再打开开关会换成新地址。传输走明文 HTTP，别在公共/公司网络使用。"
             )
 

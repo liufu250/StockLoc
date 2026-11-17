@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..ai_client import _html_text, build_tail_html
+from .fonts import mono_font
 
 
 class AIProgressDialog(QDialog):
@@ -53,7 +54,7 @@ class AIProgressDialog(QDialog):
         layout.addWidget(self.status)
         self.view = QTextEdit()
         self.view.setReadOnly(True)
-        self.view.setFont(QFont("Consolas", 9))
+        self.view.setFont(mono_font(9))
         self.view.setPlaceholderText("AI 思考过程和结果会显示在这里…")
         layout.addWidget(self.view, 1)
         self.progress = QProgressBar()
@@ -207,7 +208,7 @@ class RawTextDialog(QDialog):
         layout.setContentsMargins(14, 12, 14, 12)
         view = QPlainTextEdit()
         view.setReadOnly(True)
-        view.setFont(QFont("Consolas", 9))
+        view.setFont(mono_font(9))
         view.setPlainText(text or "（AI 没有返回内容）")
         layout.addWidget(view, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
@@ -245,7 +246,7 @@ class AIFailureDialog(QDialog):
             layout.addWidget(raw_label)
             view = QPlainTextEdit()
             view.setReadOnly(True)
-            view.setFont(QFont("Consolas", 9))
+            view.setFont(mono_font(9))
             view.setPlainText(raw)
             layout.addWidget(view, 1)
             copy = QPushButton("复制 AI 返回")

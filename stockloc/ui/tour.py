@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .shortcuts import keys
+
 _CARD_STYLE = """
 QFrame#tourCard { background: #232833; border-radius: 12px; }
 QLabel#tourTitle { color: #9db8ff; font-weight: bold; font-size: 14px; }
@@ -447,12 +449,16 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
                  "「AI 识图」：把纠正后的整张照片发给视觉模型读每格元件值；"
                  "确认页逐格对照实图再写入，小类双击可换两级分类。", click=True),
         TourStep(m, _w(m, "reorder_btn"),
-                 "格子顺序被打乱时点「AI 重排」：AI 按照片把每条数据对回正确格位，"
-                 "先看对照表勾选确认再写入，写完可 Ctrl+Z 撤销。", click=True),
+                 keys(
+                     "格子顺序被打乱时点「AI 重排」：AI 按照片把每条数据对回正确格位，"
+                     "先看对照表勾选确认再写入，写完可 Ctrl+Z 撤销。"
+                 ), click=True),
         TourStep(m, _w(m, "grid"),
-                 "格子操作：单击选中，双击录入料号/数量（右侧是标签预览，点「打印」直接打），"
-                 "保存后自动跳下一格；拖拽移动整格，Ctrl+X/C/V 剪切/复制/粘贴，"
-                 "Delete 删除，Ctrl+Z/Y 撤销/重做。", click=True),
+                 keys(
+                     "格子操作：单击选中，双击录入料号/数量（右侧是标签预览，点「打印」直接打），"
+                     "保存后自动跳下一格；拖拽移动整格，Ctrl+X/C/V 剪切/复制/粘贴，"
+                     "Delete 删除，Ctrl+Z/Y 撤销/重做。"
+                 ), click=True),
         TourStep(m, _w(m, "grid"),
                  "滚轮缩放、中键拖动平移，方向键移动、回车打开格子。"
                  "识图确认后不想留照片就点顶部「删除图片」，格子数据保留。"),
@@ -460,8 +466,10 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
 
     inventory_steps = [
         TourStep(inv, _w(inv, "search"),
-                 "搜索框：料号 / 名称（大类/小类）/ 盒子 / 备注，或直接输格位（如 1-7）。"
-                 "任何时候按 Ctrl+F 都能跳回来。", click=True),
+                 keys(
+                     "搜索框：料号 / 名称（大类/小类）/ 盒子 / 备注，或直接输格位（如 1-7）。"
+                     "任何时候按 Ctrl+F 都能跳回来。"
+                 ), click=True),
         TourStep(inv, _w(inv, "table"),
                  "表头每列有 ▼ 筛选按钮（xlsx 式）：按封装、耐压、盒子等过滤，"
                  "支持勾选自定义值。"),

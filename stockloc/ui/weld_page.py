@@ -102,6 +102,7 @@ from ..weld import (
     voltage_text,
 )
 from ..weld_state import WeldState, board_key, state_path
+from .shortcuts import keys
 
 try:
     from PySide6.QtWebChannel import QWebChannel
@@ -4605,7 +4606,7 @@ class WeldPage(QWidget):
         self.next_btn.clicked.connect(self.start_next_board)
 
         self.panel_btn = QPushButton("收起面板")
-        self.panel_btn.setToolTip("收起 / 展开左侧焊接清单（Ctrl+Alt+W）")
+        self.panel_btn.setToolTip(keys("收起 / 展开左侧焊接清单（Ctrl+Alt+W）"))
         self.panel_btn.clicked.connect(self.toggle_panel)
         self._panel_shortcut = QShortcut(QKeySequence("Ctrl+Alt+W"), self)
         self._panel_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)

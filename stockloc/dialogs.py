@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -48,6 +47,7 @@ from .categories import (
     split_category,
 )
 from .ui.category_picker import CategoryPicker
+from .ui.fonts import mono_font
 from .ui.label import LabelPanel
 from .ui.raw_dialogs import AIProgressDialog, RawTextDialog
 
@@ -653,9 +653,7 @@ class BomImportDialog(QDialog):
         self.text.setPlaceholderText(
             "PCB-CTRL-V1, PCBA-CTRL-V1, 1\nPCBA-CTRL-V1, 10K-0603, 6"
         )
-        mono = QFont("Consolas")
-        mono.setPointSize(9)
-        self.text.setFont(mono)
+        self.text.setFont(mono_font(9))
 
         self.append = QCheckBox("追加到现有 BOM（不勾选则替换）")
         self.info = QLabel("")
