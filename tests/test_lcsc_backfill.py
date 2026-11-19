@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from stockloc.jlc import JlcLookup
+from stockloc.jlc import JlcLookup, JlcPart
 from stockloc.lcsc_backfill import (
     BackfillItem,
     BackfillSession,
@@ -80,10 +80,19 @@ class SetPartLcscTests(StoreCase):
             self.assertEqual(after[field], before[field], field)
 
     def test_pending_items_only_empty_lcsc(self) -> None:
-        self.store.upsert_part("R1", name="电阻", spec="0603")
+        self.store.upsert_part(
+            "R1",
+            name="电阻",
+            spec="0603",
+            voltage="50V",
+            tolerance="1%",
+        )
         self.store.upsert_part("R2", name="电容", spec="0402")
         self.store.set_part_lcsc("R2", "C1525")
-        self.assertEqual([item.pn for item in pending_items(self.store)], ["R1"])
+        items = pending_items(self.store)
+        self.assertEqual([item.pn for item in items], ["R1"])
+        self.assertEqual(items[0].voltage, "50V")
+        self.assertEqual(items[0].tolerance, "1%")
 
 
 class SessionTests(StoreCase):
@@ -124,17 +133,17 @@ class HighConfidenceTests(unittest.TestCase):
     def test_low_confidence_and_error_rows_are_excluded(self) -> None:
         low = BackfillItem(
             "R1",
-            candidates=[Candidate("C1", confidence=0.89)],
+            candidates=[Candidate("C1", confidence=0.89, price=0.01)],
             status="ok",
         )
         high = BackfillItem(
             "R2",
-            candidates=[Candidate("C2", confidence=0.90)],
+            candidates=[Candidate("C2", confidence=0.90, price=0.01)],
             status="ok",
         )
         failed = BackfillItem(
             "R3",
-            candidates=[Candidate("C3", confidence=1.0)],
+            candidates=[Candidate("C3", confidence=1.0, price=0.01)],
             status="error",
             error="请求失败",
         )
@@ -182,7 +191,7 @@ class FindCandidateTests(unittest.TestCase):
             self.assertTrue(item.high_confidence)
             self.assertGreaterEqual(limiter.calls, 1)
 
-    def test_weak_model_is_low_confidence(self) -> None:
+    def test_value_and_package_match_is_auto_selected(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             transport = CountingTransport(fixture("C25804"))
             lookup = JlcLookup(
@@ -195,10 +204,110 @@ class FindCandidateTests(unittest.TestCase):
             find_candidates(item, lookup)
 
             self.assertEqual(item.status, "ok")
-            self.assertFalse(item.high_confidence)
+            self.assertTrue(item.candidates[0].compatible)
+            self.assertTrue(item.high_confidence)
             self.assertEqual(
-                high_confidence_choices([item]), {}
+                high_confidence_choices([item]), {"10K": "C25804"}
             )
+
+    def test_package_mismatch_is_not_auto_selected(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            transport = CountingTransport(fixture("C25804"))
+            lookup = JlcLookup(
+                Path(folder) / "jlc_cache.json",
+                transport=transport,
+                limiter=FastLimiter(),
+                retry_delay=0,
+            )
+            item = BackfillItem("10K", spec="0805")
+            find_candidates(item, lookup)
+
+            self.assertEqual(item.status, "ok")
+            self.assertFalse(item.candidates[0].compatible)
+            self.assertFalse(item.high_confidence)
+            self.assertEqual(high_confidence_choices([item]), {})
+
+    def test_cheapest_compatible_candidate_is_first(self) -> None:
+        class FakeLookup:
+            last_error = ""
+
+            def __init__(self, parts):
+                self.parts = list(parts)
+                self.calls = []
+
+            def search(self, query, limit=30, refresh=False):
+                self.calls.append(query)
+                return list(self.parts)
+
+        def part(code, model, tolerance, price):
+            return JlcPart(
+                code=code,
+                model=model,
+                package="0603",
+                attrs=[("阻值", "10kΩ"), ("精度", tolerance)],
+                stock=100000,
+                price_tiers=[(1, -1, price)],
+                initial_price=price,
+                min_qty=1,
+                library="base",
+            )
+
+        lookup = FakeLookup(
+            [
+                part("C15401", "0603WAJ0103T5E", "±5%", 0.0015),
+                part("C25804", "0603WAF1002T5E", "±1%", 0.002),
+            ]
+        )
+        item = BackfillItem("10K", spec="0603", tolerance="1%")
+        find_candidates(item, lookup)
+
+        self.assertEqual(item.status, "ok")
+        self.assertEqual(item.candidates[0].code, "C25804")
+        self.assertTrue(item.candidates[0].compatible)
+        self.assertEqual(item.candidates[0].price, 0.002)
+        self.assertTrue(item.high_confidence)
+        self.assertEqual(
+            high_confidence_choices([item]), {"10K": "C25804"}
+        )
+        self.assertEqual(lookup.calls, ["10K 0603"])
+
+    def test_incompatible_models_sorted_by_similarity(self) -> None:
+        class FakeLookup:
+            last_error = ""
+
+            def __init__(self, parts):
+                self.parts = list(parts)
+
+            def search(self, query, limit=30, refresh=False):
+                return list(self.parts)
+
+        def part(code, model):
+            return JlcPart(
+                code=code,
+                model=model,
+                package="LQFP-48(7x7)",
+                attrs=[],
+                stock=1000,
+                price_tiers=[(1, -1, 0.01)],
+                initial_price=0.01,
+                min_qty=1,
+                library="expand",
+            )
+
+        lookup = FakeLookup(
+            [
+                part("C1", "APM32F103C8T6"),
+                part("C2", "STM32F103C8T6-YJLTY"),
+            ]
+        )
+        item = BackfillItem("STM32F103C8T6", spec="LQFP-48(7x7)")
+        find_candidates(item, lookup)
+
+        self.assertFalse(item.has_compatible)
+        self.assertEqual(
+            [candidate.code for candidate in item.candidates],
+            ["C2", "C1"],
+        )
 
     def test_no_valid_part_marked_not_found(self) -> None:
         empty = {"data": {"componentPageInfo": {"list": []}}}

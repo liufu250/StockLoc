@@ -39,7 +39,7 @@ COLUMNS = (
     "料号",
     "名称",
     "封装",
-    "候选（单选，含匹配度）",
+    "候选（最低价优先）",
     "状态",
     "手工 C 编号",
 )
@@ -110,9 +110,12 @@ class LcscBackfillDialog(QDialog):
         title = QLabel("批量补 LCSC 编号")
         title.setObjectName("section")
         tip = QLabel(
-            "按料号和封装逐条查询嘉立创，每次请求至少间隔 1 秒。"
-            "匹配度 ≥ 90% 的候选默认选中；低置信度需要自己点选，"
-            "搜不到可以在最后一列手工填 C 编号。写入后可用「撤销本次」恢复。"
+            "按料号和规格逐条查询嘉立创，每次请求至少间隔 1 秒。"
+            "先按阻值/容值、封装、耐压、介质、精度筛掉不兼容的候选，"
+            "再按参考价从低到高排序；性能匹配且价格最低的候选默认选中，"
+            "不兼容的候选只供对比，不会自动选中。价格是接口返回的参考单价，"
+            "仅用于同批比较，未换算币种。搜不到可以在最后一列手工填 C 编号，"
+            "写入后可用「撤销本次」恢复。"
         )
         tip.setObjectName("hint")
         tip.setWordWrap(True)
@@ -146,7 +149,7 @@ class LcscBackfillDialog(QDialog):
         self.apply_btn = QPushButton("写入 0 条")
         self.apply_btn.setObjectName("accent")
         self.apply_btn.clicked.connect(self._write)
-        self.high_btn = QPushButton("全选高置信度")
+        self.high_btn = QPushButton("全选可自动匹配")
         self.high_btn.clicked.connect(self._select_high_confidence)
         self.undo_btn = QPushButton("撤销本次")
         self.undo_btn.setObjectName("danger")
@@ -262,7 +265,13 @@ class LcscBackfillDialog(QDialog):
                 text = f"{candidate.code} · {candidate.model} · {candidate.confidence:.0%}"
             radio = QRadioButton(text)
             radio.setProperty("code", candidate.code)
-            radio.setToolTip(text)
+            radio.setToolTip(
+                "；".join(
+                    part
+                    for part in (text, candidate.reason)
+                    if part
+                )
+            )
             if candidate is best:
                 radio.setFont(bold)
             group.addButton(radio)
@@ -292,11 +301,17 @@ class LcscBackfillDialog(QDialog):
         elif item.status == "error":
             self._set_status(row, item.error or "请求失败", C_ERROR)
         elif item.status == "not_found" or not item.candidates:
-            self._set_status(row, "未找到，可手工填编号", C_ERROR)
+            self._set_status(
+                row, item.error or "未找到，可手工填编号", C_ERROR
+            )
         elif item.high_confidence:
-            self._set_status(row, "高置信度，已默认选中", C_OK)
+            self._set_status(row, "最低价匹配，已默认选中", C_OK)
+        elif item.has_compatible:
+            self._set_status(
+                row, item.error or "有匹配候选，请手动点选", C_WARN
+            )
         else:
-            self._set_status(row, "置信度低，请手动点选候选", C_WARN)
+            self._set_status(row, "没有符合性能的候选，可手工填编号", C_WARN)
         self.table.resizeRowToContents(row)
         self._update_buttons()
 
@@ -315,7 +330,20 @@ class LcscBackfillDialog(QDialog):
         if code:
             with QSignalBlocker(manual):
                 manual.clear()
-            self._set_status(row, f"已选 {code}", C_OK)
+            candidate = next(
+                (
+                    item
+                    for item in widgets["item"].candidates
+                    if item.code == code
+                ),
+                None,
+            )
+            if candidate is not None and not candidate.compatible:
+                self._set_status(
+                    row, f"已选 {code}（不兼容，请确认）", C_WARN
+                )
+            else:
+                self._set_status(row, f"已选 {code}", C_OK)
         else:
             with QSignalBlocker(manual):
                 manual.clear()
@@ -366,7 +394,9 @@ class LcscBackfillDialog(QDialog):
                 manual.clear()
             self._set_status(row, f"已选 {code}", C_OK)
         if not choices:
-            self.summary.setText("没有匹配度 ≥ 90% 的候选，请逐条手动确认。")
+            self.summary.setText(
+                "没有性能匹配且价格可用的候选，请逐条手动确认。"
+            )
         self._update_buttons()
 
     # ---------------- 收集与写入 ----------------
@@ -394,11 +424,11 @@ class LcscBackfillDialog(QDialog):
         self.apply_btn.setText(f"写入 {count} 条")
         self.apply_btn.setEnabled(count > 0)
         if self._items:
-            found = sum(1 for item in self._items if item.candidates)
+            found = sum(1 for item in self._items if item.has_compatible)
             high = len(high_confidence_choices(self._items))
             self.summary.setText(
                 f"待补 {len(self._items)} 种 · 已匹配 {found} 种 · "
-                f"高置信度 {high} 种 · 当前选择 {count} 种"
+                f"可自动匹配 {high} 种 · 当前选择 {count} 种"
             )
         else:
             self.summary.setText("没有缺少 LCSC 编号的零件。")

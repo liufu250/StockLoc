@@ -1,8 +1,11 @@
 """库存批量补 LCSC 编号：匹配、写回与整批撤销。
 
 只做纯逻辑，不弹窗、不打日志：UI 在 ``ui/lcsc_backfill_dialog.py``。
-查询走 :class:`stockloc.jlc.JlcLookup` 的公开 ``get()``（自带缓存、
-1 次/秒全局限速和失败重试 1 次），本模块不另造请求层。
+查询走 :class:`stockloc.jlc.JlcLookup` 的 ``search()``（多候选、带价格，
+自带缓存、1 次/秒全局限速和失败重试 1 次），本模块不另造请求层。
+
+匹配规则在 :mod:`stockloc.lcsc_match`：先按阻值/容值、封装、耐压、介质、
+精度筛掉不兼容的候选，再按采购数量取最低价；不兼容候选只供手工对比。
 """
 
 from __future__ import annotations
@@ -13,6 +16,12 @@ from difflib import SequenceMatcher
 from typing import Iterable, Mapping
 
 from .jlc import JlcLookup, JlcPart
+from .lcsc_match import (
+    KIND_MODEL,
+    collect_candidates,
+    search_queries as match_queries,
+    spec_from_fields,
+)
 
 CODE_RE = re.compile(r"^C\d+$", re.IGNORECASE)
 HIGH_CONFIDENCE = 0.9
@@ -69,12 +78,18 @@ def match_confidence(item: "BackfillItem", part: JlcPart) -> float:
 
 @dataclass
 class Candidate:
-    """一个立创候选；``confidence`` 是相对本行零件的匹配度。"""
+    """一个立创候选；``confidence`` 是型号相似度，``spec_match`` 是性能匹配度。"""
 
     code: str
     model: str = ""
     package: str = ""
     confidence: float = 0.0
+    price: float | None = None
+    stock: int = 0
+    compatible: bool = True
+    spec_match: float = 0.0
+    reason: str = ""
+    order_qty: int = 1
 
     @property
     def label(self) -> str:
@@ -83,7 +98,18 @@ class Candidate:
             bits.append(self.model)
         if self.package:
             bits.append(self.package)
-        bits.append(f"{self.confidence:.0%}")
+        if self.price is not None:
+            bits.append(f"{self.price:.4f}/个")
+        else:
+            bits.append("无价格")
+        if self.order_qty > 1:
+            bits.append(f"起订 {self.order_qty}")
+        if not self.compatible:
+            bits.append("不兼容")
+        elif self.spec_match >= HIGH_CONFIDENCE:
+            bits.append("性能匹配")
+        else:
+            bits.append(f"{self.confidence:.0%}")
         return " · ".join(bits)
 
 
@@ -94,6 +120,9 @@ class BackfillItem:
     pn: str
     name: str = ""
     spec: str = ""
+    voltage: str = ""
+    dielectric: str = ""
+    tolerance: str = ""
     candidates: list[Candidate] = field(default_factory=list)
     status: str = "pending"  # pending / ok / not_found / error
     error: str = ""
@@ -103,9 +132,18 @@ class BackfillItem:
         return self.candidates[0] if self.candidates else None
 
     @property
+    def has_compatible(self) -> bool:
+        return any(candidate.compatible for candidate in self.candidates)
+
+    @property
     def high_confidence(self) -> bool:
         best = self.best
-        return best is not None and best.confidence >= HIGH_CONFIDENCE
+        if best is None or not best.compatible or best.price is None:
+            return False
+        return (
+            best.spec_match >= HIGH_CONFIDENCE
+            or best.confidence >= HIGH_CONFIDENCE
+        )
 
 
 def pending_items(store) -> list[BackfillItem]:
@@ -115,6 +153,9 @@ def pending_items(store) -> list[BackfillItem]:
             pn=str(part.get("pn") or "").strip(),
             name=str(part.get("name") or "").strip(),
             spec=str(part.get("spec") or "").strip(),
+            voltage=str(part.get("voltage") or "").strip(),
+            dielectric=str(part.get("dielectric") or "").strip(),
+            tolerance=str(part.get("tolerance") or "").strip(),
         )
         for part in store.parts()
         if not str(part.get("lcsc") or "").strip()
@@ -122,27 +163,17 @@ def pending_items(store) -> list[BackfillItem]:
 
 
 def search_queries(item: BackfillItem) -> list[str]:
-    """最多 3 个关键词，按可信度从高到低；同一关键词只查一次。"""
-    pn = item.pn.strip()
-    spec = item.spec.strip()
-    queries: list[str] = []
-    if pn:
-        queries.append(pn)
-    if pn and spec:
-        queries.append(f"{pn} {spec.split()[0]}")
-    if not pn:
-        fallback = " ".join(text for text in (item.name, spec) if text).strip()
-        if fallback:
-            queries.append(fallback)
-    seen: set[str] = set()
-    unique: list[str] = []
-    for query in queries:
-        key = query.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(query)
-    return unique[:MAX_CANDIDATES]
+    """兼容旧接口：按性能匹配规则生成关键词（值 + 封装，再按耐压/精度收窄）。"""
+    spec = spec_from_fields(
+        item.pn,
+        name=item.name,
+        spec=item.spec,
+        voltage=item.voltage,
+        dielectric=item.dielectric,
+        tolerance=item.tolerance,
+        qty=1,
+    )
+    return match_queries(spec)
 
 
 def find_candidates(
@@ -151,64 +182,82 @@ def find_candidates(
     *,
     max_candidates: int = MAX_CANDIDATES,
 ) -> BackfillItem:
-    """用现有 ``JlcLookup.get()`` 逐关键词找候选，最多 ``max_candidates`` 个。
+    """查多颗候选，按性能筛完后按价格从低到高排，最多留 ``max_candidates`` 个。
 
-    ``JlcLookup`` 自己会失败重试 1 次；这里只负责记录错误并跳过。
-    找到高置信度（≥0.9）候选就提前停，避免多打无谓的请求。
+    兼容候选优先；没有兼容候选时也保留不兼容的，方便手工对比，但不会自动选中。
     """
     item.candidates = []
     item.error = ""
     item.status = "pending"
 
-    found: dict[str, Candidate] = {}
-    errors: list[str] = []
-    for query in search_queries(item):
-        part = lookup.get(query)
-        if part is None:
-            reason = lookup.last_error or "查询失败"
-            errors.append(reason)
-            continue
-        confidence = match_confidence(item, part)
-        old = found.get(part.code)
-        candidate = Candidate(
-            code=part.code,
-            model=part.model,
-            package=part.package,
-            confidence=confidence,
-        )
-        if old is None or candidate.confidence > old.confidence:
-            found[part.code] = candidate
-        best = max(found.values(), key=lambda c: c.confidence)
-        if len(found) >= max_candidates or best.confidence >= HIGH_CONFIDENCE:
-            break
+    spec = spec_from_fields(
+        item.pn,
+        name=item.name,
+        spec=item.spec,
+        voltage=item.voltage,
+        dielectric=item.dielectric,
+        tolerance=item.tolerance,
+        qty=1,
+    )
+    result = collect_candidates(lookup, spec, limit=50, max_queries=2)
 
-    if not found:
-        # 网络/HTTP/JSON 失败与「搜到了但都不是有效元件」分开提示。
+    if not result.candidates:
         item.status = (
             "error"
-            if any("请求失败" in reason for reason in errors)
+            if "请求失败" in (result.error or "")
             else "not_found"
         )
-        item.error = errors[-1] if errors else "未找到"
+        item.error = result.error or "未找到"
         return item
 
-    item.candidates = sorted(
-        found.values(), key=lambda c: (-c.confidence, c.code)
-    )[:max_candidates]
+    compatible = [c for c in result.candidates if c.compatible]
+    incompatible = [c for c in result.candidates if not c.compatible]
+    if spec.kind == KIND_MODEL and incompatible:
+        # 型号对不上时按型号相似度排，方便手工挑最接近的；价格只对兼容候选有意义。
+        incompatible.sort(
+            key=lambda scored: (
+                -match_confidence(item, scored.part),
+                scored.part.code,
+            )
+        )
+    ordered = compatible + incompatible
+
+    candidates: list[Candidate] = []
+    for scored in ordered[:max_candidates]:
+        candidates.append(
+            Candidate(
+                code=scored.part.code,
+                model=scored.part.model,
+                package=scored.part.package,
+                confidence=match_confidence(item, scored.part),
+                price=scored.unit_price,
+                stock=scored.part.stock,
+                compatible=scored.compatible,
+                spec_match=(
+                    scored.score
+                    if scored.compatible and scored.total_price is not None
+                    else 0.0
+                ),
+                reason="；".join(scored.reasons),
+                order_qty=scored.order_qty,
+            )
+        )
+    item.candidates = candidates
     item.status = "ok"
+    item.error = result.error
     return item
 
 
 def high_confidence_choices(
     items: Iterable[BackfillItem],
 ) -> dict[str, str]:
-    """「全选高置信度」用：只收最佳候选 ≥0.9 且没有错误的行。"""
+    """「全选可自动匹配」用：只收性能匹配、价格可用的最佳候选。"""
     choices: dict[str, str] = {}
     for item in items:
         if item.status == "error":
             continue
         best = item.best
-        if best is not None and best.confidence >= HIGH_CONFIDENCE:
+        if item.high_confidence and best is not None:
             choices[item.pn] = best.code
     return choices
 

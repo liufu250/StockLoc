@@ -10,6 +10,8 @@ IC 和其它元件直接列嘉立创返回的全部 attributes。查询接口是
 设计约束：
 
 * ``get()`` 失败不抛异常，返回 ``None``，原因放 ``last_error``；
+* ``search()`` 一次取多颗候选（pageSize=limit），带分档价格、库存和起订量，
+  供 ``lcsc_match`` 做「性能优先、价格最低」的自动匹配；
 * 缓存独立存 ``data/jlc_cache.json``，TTL 30 天，不写库存库；
 * 全局限速 ≤ 1 请求/秒，后台线程池最多 2 个并发；
 * 关键词搜索可能匹配到别的型号，结果标 ``matched_by="keyword"``，UI 要提示。
@@ -144,10 +146,21 @@ class JlcPart:
     fetched_at: str = ""
     # "code"：按 LCSC 编号查到的；"keyword"：按型号搜到的，可能不是同一颗
     matched_by: str = "code"
+    # 价格按数量分档；接口价格只用于同批比较，不在界面写死币种。
+    price_tiers: list[tuple[int, int, float]] = field(default_factory=list)
+    initial_price: float = 0.0
+    min_qty: int = 1
+    library: str = ""
+
+    def __post_init__(self) -> None:
+        self.price_tiers = sorted(
+            self.price_tiers, key=lambda item: item[0]
+        )
 
     def to_dict(self) -> dict:
         data = asdict(self)
         data["attrs"] = [list(pair) for pair in self.attrs]
+        data["price_tiers"] = [list(tier) for tier in self.price_tiers]
         return data
 
     @classmethod
@@ -157,10 +170,26 @@ class JlcPart:
             for pair in data.get("attrs", [])
             if isinstance(pair, (list, tuple)) and len(pair) >= 2
         ]
+        tiers: list[tuple[int, int, float]] = []
+        for tier in data.get("price_tiers", []) or []:
+            if not isinstance(tier, (list, tuple)) or len(tier) < 3:
+                continue
+            try:
+                tiers.append((int(tier[0]), int(tier[1]), float(tier[2])))
+            except (TypeError, ValueError):
+                continue
         try:
             stock = int(data.get("stock") or 0)
         except (TypeError, ValueError):
             stock = 0
+        try:
+            initial_price = float(data.get("initial_price") or 0)
+        except (TypeError, ValueError):
+            initial_price = 0.0
+        try:
+            min_qty = int(data.get("min_qty") or 1)
+        except (TypeError, ValueError):
+            min_qty = 1
         return cls(
             code=str(data.get("code") or ""),
             model=str(data.get("model") or ""),
@@ -174,7 +203,27 @@ class JlcPart:
             stock=stock,
             fetched_at=str(data.get("fetched_at") or ""),
             matched_by=str(data.get("matched_by") or "code"),
+            price_tiers=sorted(tiers, key=lambda item: item[0]),
+            initial_price=initial_price,
+            min_qty=max(1, min_qty),
+            library=str(data.get("library") or ""),
         )
+
+    def unit_price(self, qty: int = 1) -> float | None:
+        """按数量取档位单价；没有价格返回 ``None``。
+
+        数量小于第一档按第一档，超过最后一档按最后一档；``endNumber=-1``
+        表示该档没有上限。接口偶尔不返回档位，退回 ``initial_price``。
+        """
+        qty = max(1, int(qty or 1))
+        if not self.price_tiers:
+            return self.initial_price or None
+        for start, end, price in self.price_tiers:
+            if qty >= start and (end < 0 or qty <= end):
+                return price
+        if qty < self.price_tiers[0][0]:
+            return self.price_tiers[0][2]
+        return self.price_tiers[-1][2]
 
 
 def _now_utc() -> str:
@@ -221,10 +270,13 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jlc")
 _CACHE_LOCK = threading.RLock()
 
 
-def _http_transport(keyword: str, timeout: float) -> dict:
-    """真实网络请求；任何失败都抛异常，由 JlcLookup 统一重试/记录。"""
+def _post(keyword: str, page_size: int, timeout: float) -> dict:
     body = json.dumps(
-        {"keyword": keyword, "currentPage": 1, "pageSize": 1},
+        {
+            "keyword": keyword,
+            "currentPage": 1,
+            "pageSize": max(1, min(int(page_size), 50)),
+        },
         ensure_ascii=False,
     ).encode("utf-8")
     request = urllib.request.Request(
@@ -242,6 +294,16 @@ def _http_transport(keyword: str, timeout: float) -> dict:
     return json.loads(raw.decode("utf-8"))
 
 
+def _http_transport(keyword: str, timeout: float) -> dict:
+    """真实网络请求；任何失败都抛异常，由 JlcLookup 统一重试/记录。"""
+    return _post(keyword, 1, timeout)
+
+
+def _http_transport_many(keyword: str, timeout: float, limit: int = 20) -> dict:
+    """一次取多颗候选，给「最低价匹配」用。"""
+    return _post(keyword, limit, timeout)
+
+
 def _rows(response: Mapping) -> list[dict]:
     data = response.get("data") if isinstance(response, Mapping) else None
     info = data.get("componentPageInfo") if isinstance(data, Mapping) else None
@@ -257,6 +319,38 @@ def _text(item: Mapping, *keys: str) -> str:
         if value not in (None, ""):
             return str(value).strip()
     return ""
+
+
+def _float(value: object) -> float | None:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _int(value: object, default: int = 0) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _prices(item: Mapping) -> list[tuple[int, int, float]]:
+    """解析 ``componentPrices``；坏档位直接跳过，不拖垮整颗料。"""
+    raw = item.get("componentPrices")
+    tiers: list[tuple[int, int, float]] = []
+    if isinstance(raw, list):
+        for tier in raw:
+            if not isinstance(tier, Mapping):
+                continue
+            price = _float(tier.get("productPrice"))
+            if price is None or price <= 0:
+                continue
+            start = max(1, _int(tier.get("startNumber"), 1))
+            end = _int(tier.get("endNumber"), -1)
+            tiers.append((start, end, price))
+    tiers.sort(key=lambda item: item[0])
+    return tiers
 
 
 def _parse_part(item: Mapping, matched_by: str) -> JlcPart | None:
@@ -293,6 +387,12 @@ def _parse_part(item: Mapping, matched_by: str) -> JlcPart | None:
     except (TypeError, ValueError):
         stock = 0
 
+    tiers = _prices(item)
+    initial = _float(item.get("initialPrice"))
+    if initial is None or initial <= 0:
+        initial = tiers[0][2] if tiers else 0.0
+    min_qty = max(1, _int(item.get("minPurchaseNum"), 1))
+
     return JlcPart(
         code=code,
         model=_text(item, "componentModelEn", "componentModel"),
@@ -312,14 +412,19 @@ def _parse_part(item: Mapping, matched_by: str) -> JlcPart | None:
         stock=stock,
         fetched_at=_now_utc(),
         matched_by=matched_by,
+        price_tiers=tiers,
+        initial_price=initial,
+        min_qty=min_qty,
+        library=_text(item, "componentLibraryType"),
     )
 
 
 class JlcLookup:
     """带缓存和限速的查询入口。
 
-    ``transport`` 只给测试注入：``transport(keyword, timeout) -> dict``，
-    返回接口原始 JSON；真实网络用模块内的 ``_http_transport``。
+    ``transport`` / ``search_transport`` 只给测试注入：
+    ``transport(keyword, timeout) -> dict``，返回接口原始 JSON；真实网络用
+    模块内的 ``_http_transport``（单颗）和 ``_http_transport_many``（多候选）。
     """
 
     def __init__(
@@ -327,6 +432,7 @@ class JlcLookup:
         cache_path: Path | str,
         *,
         transport: Callable[[str, float], dict] | None = None,
+        search_transport: Callable[[str, float], dict] | None = None,
         limiter: _RateLimiter | None = None,
         ttl: float = CACHE_TTL,
         timeout: float = TIMEOUT,
@@ -339,9 +445,12 @@ class JlcLookup:
         self.retry_delay = float(retry_delay)
         self.last_error = ""
         self._transport = transport or _http_transport
+        # 测试注入的 transport 也拿来跑多结果搜索；生产用 pageSize=limit 的版本。
+        self._search_transport = search_transport or transport
         self._limiter = limiter or _GLOBAL_LIMITER
         self._executor = executor or _EXECUTOR
         self._cache: dict[str, dict] | None = None
+        self._search_cache: dict[tuple[str, int], tuple[float, list[JlcPart]]] = {}
 
     # ---- 缓存 ---------------------------------------------------------
     def _load(self) -> dict[str, dict]:
@@ -422,6 +531,65 @@ class JlcLookup:
         self._store(cache_key, part)
         self.last_error = ""
         return part
+
+    def search(
+        self, keyword: str, limit: int = 20, refresh: bool = False
+    ) -> list[JlcPart]:
+        """按关键词取多颗候选（带价格/库存），给最低价匹配用。
+
+        结果只在本实例内存里缓存，不写 ``jlc_cache.json``；失败返回空列表，
+        原因写 ``last_error``。查询同样走全局限速和失败重试 1 次。
+        """
+        query = (keyword or "").strip()
+        if not query:
+            self.last_error = "查询为空"
+            return []
+        limit = max(1, min(int(limit), 50))
+        key = (query.casefold(), limit)
+        if not refresh:
+            cached = self._search_cache.get(key)
+            if cached is not None and time.time() - cached[0] <= self.ttl:
+                self.last_error = ""
+                return list(cached[1])
+
+        parts = self._search_fetch(query, limit)
+        if parts is None:
+            return []
+        self._search_cache[key] = (time.time(), list(parts))
+        self.last_error = ""
+        return parts
+
+    def _search_fetch(self, query: str, limit: int) -> list[JlcPart] | None:
+        error = ""
+        for attempt in range(2):  # 首次 + 失败重试 1 次
+            if attempt and self.retry_delay > 0:
+                time.sleep(self.retry_delay)
+            try:
+                self._limiter.acquire()
+                if self._search_transport is not None:
+                    response = self._search_transport(query, self.timeout)
+                else:
+                    response = _http_transport_many(
+                        query, self.timeout, limit
+                    )
+            except Exception as exc:  # 网络/HTTP/JSON 都归到这里
+                error = f"请求失败：{exc}"
+                continue
+            parts: list[JlcPart] = []
+            seen: set[str] = set()
+            for item in _rows(response):
+                part = _parse_part(item, "keyword")
+                if part is None or part.code in seen:
+                    continue
+                seen.add(part.code)
+                parts.append(part)
+                if len(parts) >= limit:
+                    break
+            if parts:
+                return parts
+            error = "响应里没有有效的元件"
+        self.last_error = error or "查询失败"
+        return None
 
     def _fetch(self, query: str, code_mode: bool) -> JlcPart | None:
         error = ""

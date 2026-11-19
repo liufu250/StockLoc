@@ -9,6 +9,7 @@
   同一基础料号有多个封装时（如 10uF 的 0603/1206），不用单一料号编号，
   必须按封装填，避免下错封装。
 * 立创清单是 Tab 两列 ``C25804\\t100``，按 C 编号合并数量，末尾带换行。
+* 弹窗支持搜索、按状态/分组筛选和三态排序；筛选只影响显示，不改勾选和导出。
 """
 
 from __future__ import annotations
@@ -39,6 +40,12 @@ STATE_ORDERABLE = "可下单"
 STATE_MISSING_CODE = "缺 C 编号"
 STATE_UNKNOWN_STOCK = "库存未知"
 STATE_UNARCHIVED = "未建档"
+
+FILTER_ALL = "全部"
+FILTER_ORDERABLE = "可下单"
+FILTER_TODO = "待补"
+FILTER_CHECKED = "已勾选"
+GROUP_ALL = "全部分组"
 
 
 def normalize_lcsc(text: str) -> str:
@@ -148,6 +155,29 @@ class PurchaseLine:
             x for x in (self.dielectric, self.tolerance, self.note) if x
         )
 
+    @property
+    def search_text(self) -> str:
+        """搜索用的小写文本：料号、名称、封装、C 编号、位置、备注都能命中。"""
+        return " ".join(
+            part
+            for part in (
+                self.pn,
+                self.name,
+                self.package,
+                self.lcsc,
+                self.group,
+                self.unit,
+                self.voltage,
+                self.dielectric,
+                self.tolerance,
+                self.locations,
+                self.note,
+                self.link,
+                self.state,
+            )
+            if part
+        ).casefold()
+
 
 def _line_package(need: NeedRow, info: Mapping) -> str:
     """BOM 料号里的封装优先，其次料号档案的 spec。"""
@@ -245,6 +275,59 @@ def build_purchase_lines(
             line.checked = line.orderable
             lines.append(line)
     return lines
+
+
+def filter_purchase_lines(
+    lines: Iterable[PurchaseLine],
+    query: str = "",
+    status: str = FILTER_ALL,
+    group: str = GROUP_ALL,
+) -> list[PurchaseLine]:
+    """按搜索词、状态和分组筛行；搜索词用空格分隔时要求全部命中。"""
+    tokens = [token for token in (query or "").casefold().split() if token]
+    result: list[PurchaseLine] = []
+    for line in lines:
+        if group != GROUP_ALL and line.group != group:
+            continue
+        if status == FILTER_ORDERABLE and not line.orderable:
+            continue
+        if status == FILTER_TODO and line.orderable:
+            continue
+        if status == FILTER_CHECKED and not line.checked:
+            continue
+        if tokens:
+            haystack = line.search_text
+            if not all(token in haystack for token in tokens):
+                continue
+        result.append(line)
+    return result
+
+
+@dataclass(frozen=True)
+class PurchaseStats:
+    """弹窗顶部汇总和预览标题共用的一份计数。"""
+
+    total: int
+    orderable: int
+    checked: int
+    checked_qty: int
+    todo: int
+    codes: int
+
+
+def purchase_stats(lines: Iterable[PurchaseLine]) -> PurchaseStats:
+    """统计可下单、已勾选、待补和去重后的 C 编号数量。"""
+    lines = list(lines)
+    orderable = [line for line in lines if line.orderable]
+    checked = [line for line in orderable if line.checked]
+    return PurchaseStats(
+        total=len(lines),
+        orderable=len(orderable),
+        checked=len(checked),
+        checked_qty=sum(int(line.buy_qty or 0) for line in checked),
+        todo=len(lines) - len(orderable),
+        codes=len({line.lcsc for line in checked if line.lcsc}),
+    )
 
 
 def code_conflicts(
@@ -395,8 +478,14 @@ def _csv(value: object) -> str:
 
 __all__ = [
     "CODES_SUFFIX",
+    "FILTER_ALL",
+    "FILTER_CHECKED",
+    "FILTER_ORDERABLE",
+    "FILTER_TODO",
+    "GROUP_ALL",
     "LCSC_RE",
     "PurchaseLine",
+    "PurchaseStats",
     "STATE_MISSING_CODE",
     "STATE_ORDERABLE",
     "STATE_UNARCHIVED",
@@ -404,10 +493,12 @@ __all__ = [
     "build_purchase_lines",
     "code_conflicts",
     "codes_path",
+    "filter_purchase_lines",
     "lcsc_paste_text",
     "load_codes",
     "normalize_lcsc",
     "purchase_csv",
+    "purchase_stats",
     "purchase_warnings",
     "save_codes",
 ]

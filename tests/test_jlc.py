@@ -282,6 +282,53 @@ class ParsedPartTests(unittest.TestCase):
             self.assertEqual(part.attrs, [("Mystery Spec", "42")])
 
 
+class SearchTests(unittest.TestCase):
+    def test_search_returns_multiple_with_prices(self) -> None:
+        first = fixture("C25804")["data"]["componentPageInfo"]["list"][0]
+        second = fixture("C8734")["data"]["componentPageInfo"]["list"][0]
+        response = {
+            "data": {"componentPageInfo": {"list": [first, second]}}
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            transport = CountingTransport(response)
+            lookup = make_lookup(folder, transport)
+            parts = lookup.search("10K 0603", limit=5)
+            self.assertEqual([part.code for part in parts], ["C25804", "C8734"])
+            self.assertEqual(len(transport.calls), 1)
+            self.assertEqual(parts[0].unit_price(1), 0.0024)
+            self.assertGreater(len(parts[0].price_tiers), 0)
+            self.assertEqual(parts[0].min_qty, 1)
+            self.assertEqual(parts[0].library, "base")
+            self.assertEqual(parts[1].library, "expand")
+
+    def test_search_is_cached(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            transport = CountingTransport(fixture("C25804"))
+            lookup = make_lookup(folder, transport)
+            lookup.search("10K 0603", limit=5)
+            lookup.search("10K 0603", limit=5)
+            self.assertEqual(len(transport.calls), 1)
+
+    def test_search_retries_and_records_error(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            transport = CountingTransport(None)
+            lookup = make_lookup(folder, transport)
+            self.assertEqual(lookup.search("10K 0603"), [])
+            self.assertEqual(len(transport.calls), 2)
+            self.assertIn("请求失败", lookup.last_error)
+
+    def test_unit_price_uses_quantity_tier(self) -> None:
+        part = JlcPart(
+            code="C1",
+            price_tiers=[(1, 999, 0.002), (1000, -1, 0.0016)],
+            initial_price=0.002,
+        )
+        self.assertEqual(part.unit_price(1), 0.002)
+        self.assertEqual(part.unit_price(500), 0.002)
+        self.assertEqual(part.unit_price(1000), 0.0016)
+        self.assertEqual(part.unit_price(5000), 0.0016)
+
+
 class CompareRowTests(unittest.TestCase):
     def _part(self, code: str) -> JlcPart:
         with tempfile.TemporaryDirectory() as folder:
