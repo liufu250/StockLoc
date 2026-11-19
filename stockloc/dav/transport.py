@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import platform
 import re
@@ -36,6 +37,7 @@ from ..ops import (
     BOX_FIELDS,
     PART_FIELDS,
     SLOT_FIELDS,
+    WELD_FIELDS,
     DeviceIdConflict,
     decode_value,
     encode_key,
@@ -58,6 +60,9 @@ TABLE_FIELDS: dict[str, tuple[str, ...]] = {
     "parts": PART_FIELDS,
     "bom": ("qty",),
     "pending": ("qty",),
+    # 板子库：整份快照一条 op；焊接进度：整块板一条记录（见 ops.BOARD_FIELDS / WELD_FIELDS）
+    "boards": ("",),
+    "weld": WELD_FIELDS,
 }
 REQUIRED_KEY = {
     "boxes": ("uid",),
@@ -65,6 +70,8 @@ REQUIRED_KEY = {
     "parts": ("pn",),
     "bom": ("parent", "child"),
     "pending": ("pn",),
+    "boards": ("uid",),
+    "weld": ("board",),
 }
 KINDS = {"set", "delta", "del", "create", "adopt", "baseline"}
 NUMERIC_KEY = {"row", "col"}
@@ -104,6 +111,8 @@ class SyncResult:
     applied_ops: int = 0
     compacted_segments: int = 0
     unrecognized: int = 0
+    board_images_uploaded: int = 0
+    board_images_fetched: int = 0
     need_upgrade: bool = False
     manifest_ok: bool = True
     devices: dict[str, int] = field(default_factory=dict)
@@ -120,6 +129,10 @@ class SyncResult:
         ]
         if self.compacted_segments:
             parts.append(f"压实 {self.compacted_segments} 段")
+        if self.board_images_uploaded or self.board_images_fetched:
+            parts.append(
+                f"板图 上{self.board_images_uploaded}/下{self.board_images_fetched}"
+            )
         if self.errors:
             parts.append(f"{len(self.errors)} 个错误")
         if self.warnings:
@@ -135,6 +148,8 @@ class SyncResult:
             "applied_ops": int(self.applied_ops),
             "compacted_segments": int(self.compacted_segments),
             "unrecognized": int(self.unrecognized),
+            "board_images_uploaded": int(self.board_images_uploaded),
+            "board_images_fetched": int(self.board_images_fetched),
             "need_upgrade": bool(self.need_upgrade),
             "devices": {key: int(value) for key, value in self.devices.items()},
             "warnings": list(self.warnings)[:20],
@@ -167,7 +182,10 @@ def ensure_library(client: DavClient, library: str) -> LibraryInfo:
     created = False
     try:
         client.propfind(root, 0)
-    except DavNotFound:
+    except (DavNotFound, DavConflict):
+        # 目标还不存在时两种服务端答法都要当「没建过」：RFC 的 404，以及坚果云
+        # 在父目录 ``stockloc/`` 也缺失时回的 409（AncestorsNotFound）。逐级 MKCOL
+        # 会先补上父目录，再建库目录。
         client.ensure_collection(root)
         created = True
     manifest_rel = f"{root}/manifest.json"
@@ -298,6 +316,8 @@ class DavTransport:
             self._publish(result)
             if pull:
                 self._pull(result)
+            # 板图走独立的内容寻址通道：op 只带 sha1，字节在这里补（不阻塞 op 同步）
+            self._sync_board_images(result)
             if compact:
                 self._compact(result)
             # manifest 最后写：段列表已经包含压实后的 .gz 名字
@@ -335,6 +355,93 @@ class DavTransport:
 
     def _ensure_layout(self) -> None:
         self._retry(lambda: self.client.ensure_collection(self.own_dir))
+
+    # ---------------- 板图（内容寻址） ----------------
+    @property
+    def images_rel(self) -> str:
+        return f"{self.root}/board-images"
+
+    def _sync_board_images(self, result: SyncResult) -> None:
+        """板图按 sha1 上传/补齐：一张一块钱也没有，缺图降级本来就能用。
+
+        规则与 ``同步方案.md`` §7 的照片通道一致：文件名为 ``<sha1>.png``，
+        发上去用 ``If-None-Match: *``（已存在就是别人先传了，直接当作有）；
+        拉取时只补本机缺的字节，**不改 op、不动游标**，所以这一步失败不影响同步。
+        """
+        try:
+            self._retry(lambda: self.client.ensure_collection(self.images_rel))
+        except DavError as exc:
+            result.warnings.append(f"板图通道不可用：{exc}")
+            return
+
+        # 上传：本机有字节的都尝试发一次；远端已有（412）就是幂等，不发第二遍。
+        # 已发布过的 sha1 记在 state.json 里，不必每轮都去问一遍 WebDAV。
+        uploaded = 0
+        for sha1 in self._own_board_images():
+            if sha1 in self.state.board_images:
+                continue
+            if self._push_board_image(sha1, result):
+                uploaded += 1
+            else:
+                # 412 也算「远端已经有了」：只有真的失败才下轮重试
+                self.state.board_images.add(sha1)
+        if uploaded:
+            self.state.log(f"上传板图 {uploaded} 张")
+            result.board_images_uploaded = uploaded
+
+        # 拉取：本机只有 sha1、没有字节的板图
+        missing = self.store.missing_board_images()
+        if not missing:
+            return
+        fetched = 0
+        for sha1 in sorted(missing):
+            self._check_cancel()
+            rel = f"{self.images_rel}/{sha1}.png"
+            try:
+                data = self._retry(lambda: self.client.get(rel))
+            except DavNotFound:
+                result.warnings.append(
+                    f"板图 {sha1[:8]} 还没传上来（缺图不影响使用，下轮再试）"
+                )
+                continue
+            except DavError as exc:
+                result.warnings.append(f"拉取板图 {sha1[:8]} 失败：{exc}")
+                continue
+            if hashlib.sha1(data).hexdigest() != sha1:
+                result.warnings.append(
+                    f"板图 {sha1[:8]} 内容与哈希不符，已跳过（远端文件可能损坏）"
+                )
+                continue
+            self.store.cache_board_image(sha1, data)
+            fetched += 1
+        if fetched:
+            self.state.log(f"补齐板图 {fetched} 张")
+            result.board_images_fetched = fetched
+
+    def _own_board_images(self) -> list[str]:
+        """本机存着的板图 sha1（内容寻址表里的全部）：远端缺哪个就补哪个。"""
+        try:
+            rows = self.store.conn.execute(
+                "SELECT sha1 FROM bom_board_images WHERE length(data)>0"
+            ).fetchall()
+        except Exception:  # noqa: BLE001 - 老库没有这张表时跳过
+            return []
+        return [str(r[0]) for r in rows if r[0]]
+
+    def _push_board_image(self, sha1: str, result: SyncResult) -> bool:
+        data = self.store.board_image_bytes(sha1)
+        if not data:
+            return False
+        rel = f"{self.images_rel}/{sha1}.png"
+        try:
+            self._retry(lambda: self.client.put(rel, data, if_none_match=True))
+            return True
+        except DavConflict:
+            # 412：远端已经有同一个 sha1（内容相同，天然幂等）
+            return False
+        except DavError as exc:
+            result.warnings.append(f"上传板图 {sha1[:8]} 失败：{exc}")
+            return False
 
     # ---------------- 发布 ----------------
     def _publish(self, result: SyncResult) -> None:
@@ -671,9 +778,27 @@ class DavTransport:
                     value, (int, float)
                 ):
                     raise _Corrupt("qty 不是数字")
-        if kind in ("create", "adopt", "baseline") and tbl in ("boxes", "slots", "parts"):
+        if kind in ("create", "adopt", "baseline") and tbl in (
+            "boxes",
+            "slots",
+            "parts",
+        ):
             if not isinstance(new, dict):
                 raise _Corrupt("整行 op 的 new 不是对象")
+        if tbl == "boards":
+            if field_name:
+                raise _Corrupt("boards 只有整份快照 op")
+            if kind in ("create", "adopt", "set") and not isinstance(new, dict):
+                raise _Corrupt("板子档案的 new 不是对象")
+            if isinstance(new, dict) and not isinstance(
+                new.get("rows_json", "[]"), (str, list)
+            ):
+                raise _Corrupt("板子档案的 rows_json 既不是字符串也不是数组")
+        if tbl == "weld":
+            if field_name not in ("", "record"):
+                raise _Corrupt("weld 只有 record 字段")
+            if kind in ("create", "adopt", "set") and not isinstance(new, dict):
+                raise _Corrupt("焊接进度的 new 不是对象")
         if kind == "delta" and tbl == "slots" and field_name == "qty":
             if not isinstance(raw.get("delta"), (int, float)) or isinstance(
                 raw.get("delta"), bool

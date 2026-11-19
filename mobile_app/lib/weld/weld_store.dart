@@ -396,7 +396,34 @@ class WeldDesk extends ChangeNotifier {
     if (board == null) return;
     _inventory = await inventorySlots();
     _rematch();
+    await _adoptSyncedProgress();
     notifyListeners();
+  }
+
+  /// 电脑/另一台手机焊了一半的板子：本机这块板**还没勾选**时把进度接过来。
+  ///
+  /// 保守的理由同电脑端：正在焊的进度不能被后台同步换掉；扣减记录要满足
+  /// 「当前数量 == 扣前值 − 已扣量」才认（`_restore` 同一条校验），对不上就跳过，
+  /// 绝不再扣一次库存。
+  Future<void> _adoptSyncedProgress() async {
+    final current = board;
+    if (current == null) return;
+    if (_picked.isNotEmpty || _welded.isNotEmpty) return;
+    final WeldBoardRecord? record;
+    try {
+      final raw = await db.weldRecord(current.key);
+      record = raw == null
+          ? null
+          : WeldBoardRecord.fromJson(raw, fallbackKey: current.key);
+    } catch (_) {
+      return;
+    }
+    if (record == null) return;
+    final skipped = _restore(record);
+    if (_picked.isEmpty && _welded.isEmpty) return;
+    loadNote = '已接上同步过来的焊接进度'
+        '${_picked.isNotEmpty ? '（${_picked.length} 项库位）' : ''}'
+        '${skipped > 0 ? '，$skipped 项与当前库存对不上已跳过' : ''}';
   }
 
   void _rematch() {
@@ -583,6 +610,7 @@ class WeldDesk extends ChangeNotifier {
     _weldedAt.clear();
     _skipped.clear();
     if (key != null) {
+      await db.saveWeldRecord(key, null);
       await db.db.delete('meta', where: 'k = ?', whereArgs: [metaKey(key)]);
     }
     loadNote = null;
@@ -596,11 +624,8 @@ class WeldDesk extends ChangeNotifier {
     final current = board;
     if (current == null) return;
     if (_picked.isEmpty && _welded.isEmpty && _skipped.isEmpty) {
-      await db.db.delete(
-        'meta',
-        where: 'k = ?',
-        whereArgs: [metaKey(current.key)],
-      );
+      // 清空：同步时发 del，另一台设备也跟着清掉这块板的进度
+      await db.saveWeldRecord(current.key, null);
       return;
     }
     final record = WeldBoardRecord(
@@ -613,18 +638,31 @@ class WeldDesk extends ChangeNotifier {
       skipped: Set.of(_skipped),
       savedAt: DateTime.now().toUtc().toIso8601String(),
     );
-    await db.setMetaValue(metaKey(current.key), jsonEncode(record.toJson()));
+    // 进本地库 weld_marks（dirty=1）：先本地生效，下次坚果云同步转成 op 发出去，
+    // 电脑上打开同一块板也能接着焊。旧的 meta 键只当老版本迁移来源。
+    await db.saveWeldRecord(current.key, record.toJson());
+    await db.db.delete('meta', where: 'k = ?', whereArgs: [metaKey(current.key)]);
   }
 
   Future<WeldBoardRecord?> _readRecord(String key) async {
-    final text = await db.metaValue(metaKey(key));
-    if (text == null || text.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(text);
-      return WeldBoardRecord.fromJson(decoded, fallbackKey: key);
-    } catch (_) {
-      return null;
+    Map<String, dynamic>? raw = await db.weldRecord(key);
+    if (raw == null) {
+      // 老版本把记录放在 meta 里：读出来并顺手迁进 weld_marks
+      final text = await db.metaValue(metaKey(key));
+      if (text == null || text.isEmpty) return null;
+      try {
+        final decoded = jsonDecode(text);
+        if (decoded is Map) {
+          raw = Map<String, dynamic>.from(decoded);
+          await db.saveWeldRecord(key, raw);
+          await db.db.delete('meta', where: 'k = ?', whereArgs: [metaKey(key)]);
+        }
+      } catch (_) {
+        return null;
+      }
     }
+    if (raw == null) return null;
+    return WeldBoardRecord.fromJson(raw, fallbackKey: key);
   }
 
   /// 把记录装回内存；数量对不上的跳过，绝不因为恢复再写库存。

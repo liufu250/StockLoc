@@ -7,6 +7,7 @@ try:
 except ImportError:
     import support  # noqa: F401
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -134,6 +135,102 @@ class ReverseLinkTest(unittest.TestCase):
         self.assertEqual(self.panel.table.verticalScrollBar().value(), before_bar)
         self.assertEqual(calls, [])
         self.assertIn("R999", self.page.status.text())
+
+    def test_search_click_sends_one_clear_focus_with_all_refs(self) -> None:
+        calls: list[tuple[str, object]] = []
+
+        def run_js(js, callback=None):
+            calls.append((js, callback))
+            if callback is not None:
+                callback(True)
+
+        self.page._web = object()
+        self.page._run_js = run_js
+        row = self._row("R1")
+        self.panel._click_token = ""
+        self.panel._cell_clicked(self._shown_index("R1"), 0)
+        self.assertEqual(len(calls), 1)
+        js = calls[0][0]
+        self.assertEqual(self.page._last_focus_js, js)
+        self.assertTrue(self.page._last_focus_result)
+        self.assertTrue(js.startswith("(function () {"))
+        self.assertIn("return (function (key)", js)
+        self.assertIn(json.dumps(row.key), js)
+        for ref in row.refs:
+            self.assertIn(ref, js)
+        self.assertNotIn("appendChild", js)
+
+    def test_three_clicks_same_row_focus_three_times(self) -> None:
+        calls: list[str] = []
+
+        def run_js(js, callback=None):
+            calls.append(js)
+            if callback is not None:
+                callback(True)
+
+        self.page._web = object()
+        self.page._run_js = run_js
+        self.panel._click_token = ""
+        index = self._shown_index("R8")
+        table_row = self.panel._table_row(index)
+        for _ in range(3):
+            self.panel._cell_clicked(table_row, 0)
+            QTest.qWait(30)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(js.startswith("(function () {") for js in calls))
+        self.assertTrue(self.page._last_focus_result)
+
+    def test_board_ref_then_another_row_focuses_again(self) -> None:
+        calls: list[str] = []
+
+        def run_js(js, callback=None):
+            calls.append(js)
+            if callback is not None:
+                callback(True)
+
+        self.page._web = object()
+        self.page._run_js = run_js
+        self.panel._click_token = ""
+        self.panel._cell_clicked(self._shown_index("R1"), 0)
+        self.assertEqual(len(calls), 1)
+        self.page.on_board_ref("R8", 1)
+        QTest.qWait(60)
+        self.assertFalse(self.page._syncFromBoard)
+        self.assertFalse(self.panel._syncing)
+        table_row = self.panel._table_row(self._shown_index("R8"))
+        self.panel._cell_clicked(table_row, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertIn(
+            json.dumps(self._row("R8").key),
+            calls[-1],
+        )
+
+    def test_recommend_mode_click_still_focuses(self) -> None:
+        calls: list[str] = []
+
+        def run_js(js, callback=None):
+            calls.append(js)
+            if callback is not None:
+                callback(True)
+
+        self.page._web = object()
+        self.page._run_js = run_js
+        self.panel.set_mode("recommend")
+        QTest.qWait(30)
+        before = self.panel.recommend_token()
+        self.panel._click_token = ""
+        self.panel._cell_clicked(self._shown_index("R8"), 0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.panel.recommend_token(), before)
+
+    def test_board_ref_failure_still_clears_sync_flag(self) -> None:
+        self.page._pending_board_ref = "R8"
+        with patch.object(
+            self.panel, "focus_ref", side_effect=RuntimeError("boom")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.page._apply_board_ref()
+        self.assertFalse(self.page._syncFromBoard)
 
     def test_open_expansion_moves_to_target_row(self) -> None:
         self.panel._click_token = ""

@@ -27,7 +27,9 @@ from PySide6.QtWidgets import (
 from ..bom import display_pn
 from ..categories import NAME_PRESETS, category_text
 from ..store import Slot, Store, fmt_qty
+from . import theme
 from .category_picker import show_category_filter_popup
+from .panels import Toolbar, page_layout
 
 CELL_RE = re.compile(r"^\d{1,3}-\d{1,3}$")
 
@@ -47,7 +49,9 @@ class FilterHeader(QHeaderView):
     def paintSection(self, painter, rect, index) -> None:
         super().paintSection(painter, rect, index)
         painter.save()
-        painter.setPen(QColor("#2f6fed" if index in self.filtered else "#a7b0c0"))
+        painter.setPen(
+            QColor(theme.ACCENT if index in self.filtered else theme.TEXT_FAINT)
+        )
         font = QFont(self.font())
         font.setPixelSize(9)
         painter.setFont(font)
@@ -83,49 +87,44 @@ class ValueFilterPopup(QFrame):
         self.setFrameShape(QFrame.NoFrame)
         self._total = len(values)
         self.setStyleSheet(
-            """
-            QFrame#valueFilterPopup {
-                background: #ffffff;
-                border: 1px solid #d7deea;
-                border-radius: 8px;
-            }
-            QLineEdit {
-                border: 1px solid #d7deea;
-                border-radius: 5px;
+            f"""
+            QFrame#valueFilterPopup {{
+                background: {theme.SURFACE};
+                border: 1px solid {theme.BORDER_STRONG};
+                border-radius: {theme.RADIUS}px;
+            }}
+            QLineEdit {{
+                border: 1px solid {theme.BORDER_STRONG};
+                border-radius: {theme.RADIUS_SM}px;
                 padding: 5px 9px;
-                background: #ffffff;
-            }
-            QListWidget {
-                border: 1px solid #e5eaf2;
-                border-radius: 6px;
+                background: {theme.SURFACE};
+            }}
+            QListWidget {{
+                border: 1px solid {theme.BORDER};
+                border-radius: {theme.RADIUS_SM}px;
                 outline: none;
-                background: #ffffff;
-            }
-            QListWidget::item {
-                padding: 3px 4px;
-            }
-            QCheckBox {
-                color: #303846;
-                padding: 2px;
-            }
-            QPushButton {
-                border: 1px solid #d7deea;
-                border-radius: 5px;
-                padding: 5px 12px;
-                background: #ffffff;
-                color: #303846;
-            }
-            QPushButton:hover {
-                border-color: #9db7e8;
-            }
-            QPushButton#primary {
-                background: #2f6fed;
+                background: {theme.SURFACE};
+            }}
+            QListWidget::item {{ padding: 4px 6px; border-radius: 5px; }}
+            QListWidget::item:hover {{ background: {theme.SURFACE_HOVER}; }}
+            QCheckBox {{ color: {theme.TEXT}; padding: 2px; }}
+            QPushButton {{
+                border: 1px solid {theme.BORDER_STRONG};
+                border-radius: {theme.RADIUS_SM}px;
+                padding: 6px 14px;
+                background: {theme.SURFACE};
+                color: {theme.TEXT};
+            }}
+            QPushButton:hover {{
+                background: {theme.SURFACE_HOVER};
+                border-color: {theme.ACCENT_LINE};
+            }}
+            QPushButton#accent {{
+                background: {theme.ACCENT};
                 color: #ffffff;
                 border: none;
-            }
-            QPushButton#primary:hover {
-                background: #245bd6;
-            }
+            }}
+            QPushButton#accent:hover {{ background: {theme.ACCENT_HOVER}; }}
             """
         )
 
@@ -154,7 +153,7 @@ class ValueFilterPopup(QFrame):
         self.listw.itemChanged.connect(self._sync_select_all)
 
         ok = QPushButton("确定")
-        ok.setObjectName("primary")
+        ok.setObjectName("accent")
         ok.clicked.connect(self._confirm)
         clear = QPushButton("清除筛选")
         clear.clicked.connect(self._clear)
@@ -238,11 +237,11 @@ class InventoryPage(QWidget):
         self.lcsc_btn = QPushButton("批量补 LCSC")
         self.lcsc_btn.clicked.connect(self._open_lcsc_backfill)
 
-        top = QHBoxLayout()
-        top.setSpacing(10)
-        top.addWidget(self.search, 1)
-        top.addWidget(self.summary)
-        top.addWidget(self.lcsc_btn)
+        top = Toolbar()
+        top.add(self.search, 1)
+        top.add(self.summary)
+        top.stretch()
+        top.add(self.lcsc_btn)
 
         self.table = QTableWidget(0, 11)
         self.table.setHorizontalHeader(FilterHeader(self.table))
@@ -289,10 +288,8 @@ class InventoryPage(QWidget):
             self.table.setColumnWidth(col, width)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(10)
-        layout.addLayout(top)
+        layout = page_layout(self)
+        layout.addWidget(top)
         layout.addWidget(self.table, 1)
 
         self._timer = QTimer(self)
@@ -451,8 +448,8 @@ class InventoryPage(QWidget):
         self.table.setRowCount(len(slots))
         bold = QFont(self.font())
         bold.setBold(True)
-        pos_color = QColor("#2f6fed")
-        muted = QColor("#8b95a7")
+        pos_color = QColor(theme.ACCENT)
+        muted = QColor(theme.TEXT_FAINT)
         for i, slot in enumerate(slots):
             values = self._cell_texts(slot)
             name_text = values[1]

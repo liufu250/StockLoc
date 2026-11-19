@@ -301,9 +301,48 @@ const String weldBridgeJs = r'''
     return ((el && (el.textContent || el.innerText)) || "")
       .replace(/\s+/g, " ").trim();
   }
+  // 行文本：textContent 会把相邻 <span> 直接粘起来——「C13」紧跟「2个器件」
+  // 粘成「C132个器件」，位号就解析成 C132，这一行永远找不到；只有 1 颗的
+  // 行（「R32」+「1个器件」）更是整组都失配。按文本节点拼回、每段之间补一个
+  // 空格（电脑端 `weld_page._TEXT_HELPERS.textOf` 是同一个做法）。
+  function rowText(el) {
+    if (!el) return "";
+    var parts = [];
+    (function walk(node) {
+      for (var n = node.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === 3) {
+          if (n.nodeValue && n.nodeValue.trim()) parts.push(n.nodeValue);
+        } else if (n.nodeType === 1) {
+          var tag = n.tagName;
+          if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") continue;
+          // 不跳过隐藏元素：顶层/底层位号列可能被页面 hide，跳过就丢位号
+          walk(n);
+        }
+      }
+    })(el);
+    return parts.join(" ").replace(/\s+/g, " ").trim();
+  }
   function rowRefs(tr) {
-    var body = text(tr);
     var out = [];
+    // 位号列的第一段只有位号本身：先认这一列，位号顺序（refs[0]）才等于页面上
+    // 第一个位号，反向点 3D 时也能对上。没有数字的位号（BOOT / RES，测试点的
+    // 0V、+5V、GND、VIN）正则抓不到，也靠这一遍补。只在有原生勾选框的行上走
+    // 这条路：那是立创 BOM 表，第一个不带勾选框的格就是位号列；别的页面结构
+    // 交回下面的正则。
+    var cell = tr.querySelector("input[type=checkbox]") ? rowCell(tr) : null;
+    var first = cell && cell.querySelector ? cell.querySelector("p") : null;
+    if (first) {
+      var spans = first.querySelectorAll("span");
+      for (var s = 0; s < spans.length; s++) {
+        var token = (spans[s].textContent || "").trim().toUpperCase();
+        if (!token || token === "、") continue;
+        // 只收「像位号」的：+5V、A3.3V、BOOT、SCREW1；「N个器件」「详情」不要
+        if (!/^[+-]?[A-Z0-9][A-Z0-9.+_-]{0,11}$/.test(token)) continue;
+        if (!/[A-Z]/.test(token)) continue;
+        if (out.indexOf(token) < 0) out.push(token);
+      }
+    }
+    var body = rowText(tr);
     var re = /(^|[^A-Za-z0-9])([A-Za-z]{1,5}[0-9]{1,4})(?![0-9])/g;
     var hit;
     while ((hit = re.exec(body)) !== null) {

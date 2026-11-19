@@ -1,6 +1,6 @@
 /// 标签排版：按桌面端 `stockloc/ui/label.py` 的规则画到单色位图。
 ///
-/// 桌面端是 Qt 的 `render_mono`：先按 2 倍超采样用 QPainter 画，再把 2×2 像素
+/// 桌面端是 Qt 的 `render_mono`：先按 4 倍超采样用 QPainter 画，再把 4×4 像素
 /// 平均出灰度、阈值 128 转成 1bit（1=黑、0=白，汉印协议要的方向）。
 /// 这里用 Flutter 的 Canvas / TextPainter 复刻同一套排版几何，字体走系统字体，
 /// 所以中文也能画，不用内置字体包。
@@ -70,10 +70,13 @@ class LabelRaster {
   }
 }
 
-/// 超采样倍数，和桌面端 `render_mono(supersample=2)` 一致。
-const int kSupersample = 2;
+/// 超采样倍数，和桌面端 `PRINT_SUPERSAMPLE = 4` 一致。
+///
+/// 2×2 只有 5 级平均灰度，1bit 化后斜线/中文笔画仍有台阶；
+/// 4×4 有 17 级，边缘位置精确到 1/4 点，打印出来更平顺。
+const int kSupersample = 4;
 
-/// RGBA 像素 → 1bit 单色位图（2×2 平均灰度 < 128 记黑）。
+/// RGBA 像素 → 1bit 单色位图（[scale]×[scale] 平均灰度 < 128 记黑）。
 ///
 /// 单独拆出来是为了能脱离引擎单测；[scale] 是超采样倍数。
 LabelRaster monoFromRgba(Uint8List rgba, int width, int height, {int scale = kSupersample}) {

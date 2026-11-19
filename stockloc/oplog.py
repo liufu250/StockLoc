@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from datetime import datetime, timezone
 from typing import Iterable
@@ -30,7 +31,7 @@ from .ops import (
     stock_key,
 )
 
-SCHEMA_VERSION = 2  # 2 = 有 ops / boxes.uid / stock_log 投影锚点
+SCHEMA_VERSION = 3  # 2 = 有 ops / boxes.uid / stock_log 投影锚点；3 = 板子库 / 焊接进度进同步
 
 
 class OplogMixin:
@@ -143,6 +144,10 @@ class OplogMixin:
         if "uid" not in self._table_columns("boxes"):
             self.conn.execute("ALTER TABLE boxes ADD COLUMN uid TEXT NOT NULL DEFAULT ''")
         self._backfill_box_uids()
+        # 板子库：uid（跨设备标识）与 image_sha1（板图内容寻址）先补齐，
+        # 下面的 adopt 才能把板子档案按 uid 重放出去。
+        self._backfill_board_uids()
+        self._backfill_board_images()
         self.conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_boxes_uid ON boxes(uid) WHERE uid<>''"
         )
@@ -156,6 +161,43 @@ class OplogMixin:
             self._meta_set("schema_version", str(SCHEMA_VERSION))
         self.conn.commit()
         self._save_device()
+
+    def _backfill_board_uids(self) -> None:
+        """板子档案补 uid（跨设备标识；老库按 id 稳定生成，重复跑不会变）。"""
+        if "uid" not in self._table_columns("bom_boards"):
+            return
+        rows = self.conn.execute("SELECT id FROM bom_boards WHERE uid=''").fetchall()
+        if not rows:
+            return
+        used = {
+            r[0] for r in self.conn.execute("SELECT uid FROM bom_boards WHERE uid<>''")
+        }
+        for r in rows:
+            uid = f"board-{int(r['id'])}"
+            while uid in used:
+                uid += "-x"
+            used.add(uid)
+            self.conn.execute("UPDATE bom_boards SET uid=? WHERE id=?", (uid, r["id"]))
+
+    def _backfill_board_images(self) -> None:
+        """老库的 `image` 是字节：搬到内容寻址表并写 sha1，同步只传 sha1。"""
+        if "image_sha1" not in self._table_columns("bom_boards"):
+            return
+        rows = self.conn.execute(
+            "SELECT id, image FROM bom_boards"
+            " WHERE image IS NOT NULL AND length(image)>0 AND image_sha1=''"
+        ).fetchall()
+        for r in rows:
+            data = bytes(r["image"])
+            sha1 = hashlib.sha1(data).hexdigest()
+            self.conn.execute(
+                "INSERT OR IGNORE INTO bom_board_images(sha1, bytes, data)"
+                " VALUES(?,?,?)",
+                (sha1, len(data), data),
+            )
+            self.conn.execute(
+                "UPDATE bom_boards SET image_sha1=? WHERE id=?", (sha1, r["id"])
+            )
 
     def _backfill_box_uids(self) -> None:
         rows = self.conn.execute("SELECT id, name FROM boxes WHERE uid=''").fetchall()
@@ -230,6 +272,47 @@ class OplogMixin:
                     "",
                     MISSING,
                     {"qty": None if r["qty"] is None else float(r["qty"])},
+                    "adopt",
+                )
+            )
+        # 板子库 / 焊接进度：整份快照一条，重放时按 uid 建档案、按板子标识建进度。
+        if "uid" in self._table_columns("bom_boards"):
+            for r in self.conn.execute(
+                "SELECT uid, name, created_at, root, source, kind, rows_json,"
+                " image_sha1 FROM bom_boards WHERE uid<>'' ORDER BY id"
+            ):
+                changes.append(
+                    OpChange(
+                        "boards",
+                        {"uid": r["uid"]},
+                        "",
+                        MISSING,
+                        {
+                            "name": r["name"],
+                            "created_at": r["created_at"],
+                            "root": r["root"] or "",
+                            "source": r["source"] or "",
+                            "kind": r["kind"] or "bom",
+                            "rows_json": r["rows_json"] or "[]",
+                            "image": r["image_sha1"] or "",
+                        },
+                        "adopt",
+                    )
+                )
+        for r in self.conn.execute("SELECT board, record FROM weld_marks ORDER BY board"):
+            try:
+                record = json.loads(r["record"] or "{}")
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or not record:
+                continue
+            changes.append(
+                OpChange(
+                    "weld",
+                    {"board": r["board"]},
+                    "",
+                    MISSING,
+                    record,
                     "adopt",
                 )
             )

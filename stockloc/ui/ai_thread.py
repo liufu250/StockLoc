@@ -63,6 +63,36 @@ class AIBomThread(QThread):
             self.failed.emit(str(exc), "")
 
 
+class AIBomMatchThread(QThread):
+    """让 AI 从库存清单里挑 BOM 对应料；后台跑，避免卡住导入窗口。"""
+
+    done = Signal(object)
+    failed = Signal(str, str)
+
+    def __init__(
+        self,
+        needs: list[dict],
+        inventory: str,
+        settings: AISettings,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.needs = needs
+        self.inventory = inventory
+        self.settings = settings
+
+    def run(self) -> None:
+        try:
+            matches, raw = AIClient(self.settings).match_bom(
+                self.needs, self.inventory
+            )
+            self.done.emit((matches, raw))
+        except AIError as exc:
+            self.failed.emit(str(exc), getattr(exc, "raw", "") or "")
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc), "")
+
+
 class AIOrderThread(QThread):
     """把立创/淘宝订单交给 AI 解析成入库清单。"""
 

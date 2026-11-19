@@ -19,7 +19,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QSettings, QThread, QTimer, Signal
 
-from .ble_worker import PROFILES
+from .ble_worker import PROFILES, SCAN_TIMEOUT
 
 WORKER = Path(__file__).with_name("ble_worker.py")
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
@@ -36,6 +36,7 @@ BLE_PROFILE_KEYS = tuple(key for key, _label in BLE_PROFILE_CHOICES)
 
 # worker 打到 stderr 的结构化诊断行前缀（其余 stderr 留着当错误信息）。
 _DIAG_PREFIXES = (
+    "SCAN ",
     "JOB ",
     "WRITE ",
     "PROBE ",
@@ -55,7 +56,7 @@ def _data_dir() -> Path:
     """打印日志和 stock.db 放同一个 data 目录，用户能直接把日志发回来。"""
     if getattr(sys, "frozen", False):
         if sys.platform == "darwin":
-            # .app 包内不可写，和 main.py 的 BASE 保持一致。
+            # .app 包内不可写（写了也会破坏签名），和 main.py 的 BASE 保持一致。
             return Path.home() / "Library" / "Application Support" / "StockLoc" / "data"
         return Path(sys.executable).parent / "data"
     return WORKER.parents[2] / "data"
@@ -147,8 +148,12 @@ def _run(args: list[str], timeout: float, payload: bytes | None = None) -> str:
 def _clean_error(message: str) -> str:
     text = message.strip()
     lower = text.lower()
+    if "not powered on" in lower or "bluetooth radio" in lower:
+        return "电脑蓝牙未开启（或蓝牙适配器不可用），请先在系统设置里打开蓝牙"
     if "not found" in lower or "device with address" in lower:
         return "找不到打印机（没开机、不在广播，或正被手机占用）"
+    if "unreachable" in lower:
+        return "打印机不可达（检查电源和距离，或先断开手机/其他程序对它的占用）"
     if not text:
         return "蓝牙操作超时"
     return text
@@ -194,12 +199,12 @@ def _job_budget_ms(payload_len: int) -> int:
 
     正常情况 worker 会用 WRITE fail / RETRY / GIVEUP 自己报错并退出，
     这里只防「进程活着但不回话」。按最慢 1 KB/s 的写入、本档位的收尾等待、
-    3 次重连（每次 10 秒 + 退避）再留 20 秒余量，
+    3 次重连（每次扫描 + 10 秒连接 + 退避）再留 20 秒余量，
     免得像以前那样 30 秒一到就把正在写大图的进程杀掉。
     """
     profile = PROFILES[ble_profile_key()]
     write = max(5.0, payload_len / 1000.0)
-    reconnect = profile.retries * (10.0 + 3.4)
+    reconnect = profile.retries * (SCAN_TIMEOUT + 10.0 + 3.4)
     return int((20.0 + write + profile.drain_timeout + reconnect) * 1000)
 
 
@@ -209,6 +214,7 @@ class BleSession(QObject):
     connected = Signal(str)
     connect_failed = Signal(str)
     disconnected = Signal()
+    job_retry = Signal(int)
     job_finished = Signal(bool, str)
 
     def __init__(self, parent=None) -> None:
@@ -237,6 +243,11 @@ class BleSession(QObject):
         self._job_timer.timeout.connect(self._job_timeout)
 
     # ---------------- 对外 ----------------
+    @property
+    def manual_disconnected(self) -> bool:
+        """用户主动点了断开：预连接要尊重这个状态。"""
+        return self._manual_disconnected
+
     def is_ready(self, address: str) -> bool:
         return (
             self._ready
@@ -336,7 +347,10 @@ class BleSession(QObject):
             "session start address=%s profile=%s", address, profile
         )
         proc.start(cmd[0], cmd[1:])
-        self._connect_timer.start(25000)
+        # 比 worker 自己的「扫描 + 连接超时」多留几秒，让它先报出具体原因。
+        self._connect_timer.start(
+            int((BLE_CONNECT_TIMEOUT + SCAN_TIMEOUT + 4) * 1000)
+        )
 
     def _new_process(self) -> QProcess:
         """每次启动都新建 QProcess。
@@ -385,27 +399,40 @@ class BleSession(QObject):
         while b"\n" in self._stdout:
             line, self._stdout = self._stdout.split(b"\n", 1)
             text = line.decode("utf-8", "ignore").strip()
-            if not text:
-                continue
-            if text == "READY":
-                self._ready = True
-                self._connecting = False
-                self._connect_timer.stop()
-                self.connected.emit(self._address)
-                if self._pending is not None:
-                    self._write_job(self._pending)
-            elif text == "OK":
-                if self._job_busy:
-                    self._job_busy = False
-                    self._job_timer.stop()
-                    print_logger().info("job ok retries=%d", self._retries)
-                    self.job_finished.emit(True, self._ok_message())
-            elif text.startswith("RETRY"):
-                # worker 在重连并整张重发；先把次数记下来，打完一起告诉用户。
-                self._retries += 1
-                print_logger().info("worker %s", text)
-            elif text.startswith("ERROR"):
-                self._fail(_clean_error(text[5:]))
+            if text:
+                self._handle_stdout(text)
+
+    def _handle_stdout(self, text: str) -> None:
+        if text == "READY":
+            self._ready = True
+            self._connecting = False
+            self._connect_timer.stop()
+            self.connected.emit(self._address)
+            if self._pending is not None:
+                self._write_job(self._pending)
+        elif text == "SENT":
+            # 数据已经全部写入打印机（最后一片带应答），剩下的只是走纸。
+            # 先解锁界面；worker 仍会等 dithering_finish 再读下一张，不会抢缓冲。
+            if self._job_busy:
+                self._job_busy = False
+                self._job_timer.stop()
+                print_logger().info("job sent retries=%d", self._retries)
+                self.job_finished.emit(True, self._sent_message())
+        elif text == "OK":
+            # 旧版 worker 的收尾行；新版在 SENT 时就已经结束了。
+            if self._job_busy:
+                self._job_busy = False
+                self._job_timer.stop()
+                print_logger().info("job ok retries=%d", self._retries)
+                self.job_finished.emit(True, self._ok_message())
+        elif text.startswith("RETRY"):
+            # worker 在重连并整张重发；先把次数记下来，打完一起告诉用户。
+            self._retries += 1
+            print_logger().info("worker %s", text)
+            if self._job_busy:
+                self.job_retry.emit(self._retries)
+        elif text.startswith("ERROR"):
+            self._fail(_clean_error(text[5:]))
 
     def _read_stderr(self) -> None:
         proc = self._sender()
@@ -421,6 +448,11 @@ class BleSession(QObject):
                 print_logger().info("ble %s", text)
             else:
                 self._stderr_tail = [*self._stderr_tail[-9:], text]
+
+    def _sent_message(self) -> str:
+        if not self._retries:
+            return "已发送，打印机走纸中"
+        return f"已发送，打印机走纸中（断线后重连 {self._retries} 次，本张已整张重发）"
 
     def _ok_message(self) -> str:
         if not self._retries:

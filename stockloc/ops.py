@@ -21,7 +21,12 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-OP_SCHEMA_VERSION = 1  # op 线格式版本；与数据库 schema_version 是两件事
+# op 线格式版本；与数据库 schema_version 是两件事。
+# 2 = 新增 boards（板子库）与 weld（焊接进度）两张表。升到 2 而不是让老客户端
+# 悄悄跳过这些行：老客户端会「跳过一行并把游标推过去」，等它升级时那批 op 已经
+# 算读过了，板子库会永久缺一段。升版本让老客户端停在原地说「请升级」，是唯一
+# 不会留下永久空洞的做法（与 docs/远程同步方案.md §4.6 的读端保守一致）。
+OP_SCHEMA_VERSION = 2
 DEVICE_LEN = 12
 
 # 各表进同步的字段（顺序固定，diff 与回放都按它走）
@@ -38,6 +43,14 @@ PART_FIELDS = (
     "link",
 )
 SLOT_FIELDS = ("pn", "qty", "note", "spec", "voltage")
+# 板子库（每份 BOM / 焊接 BOM 一份档案）。`rows_json` 是档案行数组的 JSON 文本，
+# `image` 是板图的 sha1（**不是字节**）：图片走内容寻址的独立通道（board_images 表），
+# 重放只要求 sha1 一致，字节可以从 WebDAV 的 board-images/<sha1>.png 补。
+BOARD_FIELDS = ("name", "created_at", "root", "source", "kind", "rows_json", "image")
+# 焊接进度（一块板一条记录）。`record` 是整条进度的 JSON 文本（勾选/扣减/跳过），
+# 字段级 LWW 落在「整块板」这一层：两块设备同时勾同一块板时后写者赢，留痕在
+# 变动记录里；同一块板并发勾不同行不合并（记录很小，先保证实现简单可靠）。
+WELD_FIELDS = ("record",)
 
 _DEVICE_LOCK = threading.Lock()
 

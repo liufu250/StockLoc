@@ -35,6 +35,8 @@ Flutter 手机 App：本地 SQLite 优先（电脑不在线也能查、能改）
 - 桌面图标用的还是同一个图形：`android/app/src/main/res/mipmap-*`
   （旧版 `ic_launcher.png` + 自适应 `mipmap-anydpi-v26/ic_launcher.xml` + `ic_launcher_foreground.png`），
   由 `C:\Users\OMEN\AppData\Local\Temp\opencode\gen_icons.py` 批量生成，改图形要两边一起改。
+  iOS 用 `py tool/gen_ios_icons.py` 出满幅底色 + 同一份格子的 1024 图标（无 alpha），
+  写进 `ios/Runner/Assets.xcassets/AppIcon.appiconset/`。
 - 冷启动窗口底色 `@color/splash_bg` 与启动页第一帧一致（浅色白 / 深色卡片色）。
 - Android 12+ 的系统启动图不再画图标（`values-v31/styles.xml` 里 `windowSplashScreenAnimatedIcon`
   指向透明的 `@drawable/splash_icon_blank`），否则会先闪一下系统图标再开始 Flutter 的动画。
@@ -49,6 +51,28 @@ C:\src\flutter\bin\flutter.bat --no-version-check analyze
 C:\src\flutter\bin\flutter.bat --no-version-check test
 C:\src\flutter\bin\flutter.bat --no-version-check build apk --release
 ```
+
+### iOS 打包
+
+只能在 **macOS + Xcode** 上出包（`xcodebuild` 没有 Windows 版）：
+
+```bash
+bash tool/build_ios.sh              # ad-hoc，装到自己的测试机
+bash tool/build_ios.sh app-store    # 上架 / TestFlight
+bash tool/build_ios.sh unsigned     # 不签名，出 ipa 回 Windows 用 Sideloadly / AltStore 自签
+```
+
+- 第一次先 `open ios/Runner.xcworkspace`，Runner → Signing & Capabilities → 勾
+  Automatically manage signing 并选 Team；之后脚本直接用这份配置。
+- 产物落在 `dist/StockLoc-mobile-<版本>.ipa`；版本号取自 `pubspec.yaml`（`1.1.17+28`）。
+- `ios/` 由 `flutter create --platforms=ios` 生成，Bundle ID `cn.stockloc.stocklocMobile`，
+  最低 iOS 15.0。插件全部有 iOS 实现（`nsd_ios` / `webview_flutter_wkwebview` /
+  `file_selector_ios` 都在 `pubspec.lock` 里）。
+- `Runner/Info.plist` 已按 Android manifest 补齐权限：相机（扫码/拍照）、相册、
+  本地网络 + `_stockloc._tcp` Bonjour、蓝牙打印；ATS 放开明文，
+  否则连不上电脑端的 `http://192.168.x.x:8761`。
+- 设置页的「版本与更新」在 iOS 上只显示当前版本：App 不能自己装 ipa，
+  OTA 那段（下载 APK → 交给系统安装器）只对 Android 有用。
 
 ## 焊接辅助（1.1.1）
 

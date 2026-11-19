@@ -33,6 +33,15 @@ const Set<String> kDavPartFields = {
 };
 const Set<String> kDavKinds = {'set', 'delta', 'del', 'create', 'adopt', 'baseline'};
 
+/// 板子库 / 焊接进度：两边都只用「整份快照一条 op」，所以字段只有 `record`
+/// （板子档案放在 `new` 里整份给，字段恒为空）。见桌面端 `ops.BOARD_FIELDS`。
+const Set<String> kDavBoardFields = {''};
+const Set<String> kDavWeldFields = {'record'};
+
+/// 本机认识的 op 线格式版本（桌面端 `ops.OP_SCHEMA_VERSION`）。
+/// 2 = 多了 `boards`（板子库）与 `weld`（焊接进度）两张表。
+const int kDavSchemaVersion = 2;
+
 /// 与桌面端 `SEGMENT_MAX_OPS` 一致：一段最多 500 条，读端按这个范围校验 seq。
 const int kDavSegmentMaxOps = 500;
 const int kDavSegmentMaxBytes = 256 * 1024;
@@ -256,7 +265,7 @@ class DavOps {
               'old_json': '',
               'new_json': _encode(draft.newValue),
               'delta': null,
-              'schema_v': 1,
+              'schema_v': kDavSchemaVersion,
               'published': 0,
               'intent_id': intent,
             },
@@ -457,6 +466,115 @@ class DavOps {
         return drafts;
     }
     return drafts;
+  }
+
+  // ---------------- 焊接进度（本机 → op） ----------------
+
+  /// 把本机改过的焊接进度写成 op（待发布）。返回新的 op 条数。
+  ///
+  /// 与桌面端 `Store.set_weld_record` 同一条线格式：`tbl='weld'`、
+  /// `key={"board": ...}`、`new` 是**整份记录**；清空一块板发 `del`。
+  /// 本机这一块板的进度一变就重发整份，LWW 的粒度就是「整块板」
+  /// （见 docs/同步方案.md §5 与 tests/test_board_sync.py）。
+  Future<int> publishWeldRecords() async {
+    final device = await ensureDeviceId();
+    var created = 0;
+    await db.transaction((txn) async {
+      final dirty = await txn.query(
+        'weld_marks',
+        where: 'dirty = 1',
+      );
+      if (dirty.isEmpty) return;
+      var seq = int.tryParse(
+            (await txn.query(
+                      'meta',
+                      columns: ['v'],
+                      where: 'k = ?',
+                      whereArgs: ['dav_seq'],
+                    ))
+                    .firstOrNull?['v']
+                    ?.toString() ??
+                '',
+          ) ??
+          0;
+      var hlcMs = int.tryParse(
+            (await txn.query(
+                      'meta',
+                      columns: ['v'],
+                      where: 'k = ?',
+                      whereArgs: ['dav_hlc_ms'],
+                    ))
+                    .firstOrNull?['v']
+                    ?.toString() ??
+                '',
+          ) ??
+          0;
+      var counter = int.tryParse(
+            (await txn.query(
+                      'meta',
+                      columns: ['v'],
+                      where: 'k = ?',
+                      whereArgs: ['dav_hlc_counter'],
+                    ))
+                    .firstOrNull?['v']
+                    ?.toString() ??
+                '',
+          ) ??
+          0;
+      for (final row in dirty) {
+        final board = _str(row['board']);
+        if (board.isEmpty) continue;
+        final raw = _str(row['record']);
+        Object? record;
+        try {
+          record = jsonDecode(raw);
+        } catch (_) {
+          record = null;
+        }
+        final empty = record is! Map || record.isEmpty;
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (now <= hlcMs) {
+          counter += 1;
+        } else {
+          counter = 0;
+          hlcMs = now;
+        }
+        hlcMs = now <= hlcMs ? hlcMs : now;
+        seq += 1;
+        final hlc =
+            '${hlcMs.toString().padLeft(13, '0')}-'
+            '${counter.toString().padLeft(4, '0')}-$device';
+        await txn.insert(
+          'dav_ops',
+          {
+            'op_id': '$device-${seq.toString().padLeft(8, '0')}',
+            'device': device,
+            'seq': seq,
+            'hlc': hlc,
+            'ts_utc': utcStamp(),
+            'batch': '',
+            'action': empty ? '焊接进度：清空' : '焊接进度',
+            'tbl': 'weld',
+            'key_json': jsonEncode({'board': board}),
+            'field': '',
+            'kind': empty ? 'del' : 'set',
+            'old_json': '',
+            'new_json': empty ? '' : jsonEncode(record),
+            'delta': null,
+            'schema_v': kDavSchemaVersion,
+            'published': 0,
+            'intent_id': '',
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        created++;
+      }
+      await txn.update('weld_marks', {'dirty': 0}, where: 'dirty = 1');
+      await setMeta(txn, 'dav_seq', seq);
+      await setMeta(txn, 'dav_hlc_ms', hlcMs);
+      await setMeta(txn, 'dav_hlc_counter', counter);
+    });
+    return created;
   }
 
   // ---------------- 发布 ----------------
@@ -686,7 +804,90 @@ class DavOps {
         return _applyBom(txn, op);
       case 'pending':
         return _applyPending(txn, op);
+      case 'boards':
+        return _applyBoard(txn, op);
+      case 'weld':
+        return _applyWeld(txn, op);
     }
+  }
+
+  /// 板子档案：整份快照一条 op，按 uid upsert；删板是 `del`。
+  ///
+  /// 板图不进这里（只有 `image_sha1`）：字节由 sync 层按内容寻址从 WebDAV 补，
+  /// 补不到就当没有图（界面降级成纯 BOM，不影响看板）。
+  Future<void> _applyBoard(Transaction txn, _Op op) async {
+    final uid = _str(op.key['uid']);
+    if (uid.isEmpty) return;
+    if (op.kind == 'del') {
+      if (await _blocked(txn, op)) return;
+      await txn.delete('boards', where: 'uid = ?', whereArgs: [uid]);
+      await _setClock(txn, op, '*');
+      return;
+    }
+    if (op.kind != 'create' && op.kind != 'adopt' && op.kind != 'set') return;
+    if (await _blocked(txn, op)) return;
+    final payload =
+        op.newValue is Map ? Map<String, dynamic>.from(op.newValue as Map) : {};
+    if (payload.isEmpty) return;
+    var rowsJson = payload['rows_json'];
+    if (rowsJson is! String) {
+      // 另一端给的是数组：手机上也存成 JSON 文本，屏幕读时再解析
+      rowsJson = jsonEncode(rowsJson ?? const []);
+    }
+    var count = 0;
+    try {
+      final parsed = jsonDecode(rowsJson);
+      if (parsed is List) count = parsed.length;
+    } catch (_) {
+      count = 0;
+    }
+    final values = <String, Object?>{
+      'uid': uid,
+      'name': _str(payload['name']),
+      'created_at': _str(payload['created_at']),
+      'root': _str(payload['root']),
+      'source': _str(payload['source']),
+      'kind': _str(payload['kind']) == 'weld' ? 'weld' : 'bom',
+      'rows_json': rowsJson,
+      'row_count': count,
+    };
+    // 对方的 op 里没有图（空哈希）时不要盖掉本机已有的图
+    final image = _str(payload['image']);
+    if (image.isNotEmpty) values['image_sha1'] = image;
+    final sets = [
+      for (final key in values.keys)
+        if (key != 'uid') '$key=excluded.$key',
+    ].join(',');
+    await txn.rawInsert(
+      'INSERT INTO boards(${values.keys.join(',')}) '
+      'VALUES(${List.filled(values.length, '?').join(',')}) '
+      'ON CONFLICT(uid) DO UPDATE SET $sets',
+      values.values.toList(),
+    );
+    await _setClock(txn, op, '*');
+  }
+
+  /// 焊接进度：整块板一条记录（`new` 是完整记录对象）。
+  Future<void> _applyWeld(Transaction txn, _Op op) async {
+    final board = _str(op.key['board']);
+    if (board.isEmpty) return;
+    if (op.kind == 'del') {
+      if (await _blocked(txn, op)) return;
+      await txn.delete('weld_marks', where: 'board = ?', whereArgs: [board]);
+      await _setClock(txn, op, '*');
+      return;
+    }
+    if (op.kind != 'create' && op.kind != 'adopt' && op.kind != 'set') return;
+    if (await _blocked(txn, op)) return;
+    final payload = op.newValue;
+    if (payload is! Map || payload.isEmpty) return;
+    final record = jsonEncode(Map<String, dynamic>.from(payload));
+    await txn.rawInsert(
+      'INSERT INTO weld_marks(board, record, rev) VALUES(?,?,?) '
+      'ON CONFLICT(board) DO UPDATE SET record=excluded.record',
+      [board, record, op.hlc],
+    );
+    await _setClock(txn, op, op.field.isEmpty ? '*' : op.field);
   }
 
   Future<void> _applyBox(Transaction txn, _Op op) async {
@@ -1130,7 +1331,7 @@ class DavOps {
             'old_json': '',
             'new_json': jsonEncode(value),
             'delta': null,
-            'schema_v': 1,
+            'schema_v': kDavSchemaVersion,
             'published': 0,
             'intent_id': '',
           },

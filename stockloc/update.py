@@ -1,15 +1,27 @@
-"""电脑端 OTA：从 Gitee 读版本清单、下载安装包、校验后交给 Inno Setup。
+"""电脑端 OTA：从 Gitee 读版本清单、下载安装包、校验后交给安装器。
 
 契约（发布流程与这里共用，别改字段名）::
 
     {
       "version": "0.3.0",              # 语义化版本，可带 -beta
       "notes": "本次更新说明，可多行",
-      "size": 81234567,                # 安装包字节数，发布时填
-      "sha256": "小写 hex",             # 安装包 sha256，发布时填
+      "size": 81234567,                # 兼容字段：Windows 安装包字节数
+      "sha256": "小写 hex",             # 兼容字段：Windows 安装包 sha256
       "url": "https://gitee.com/<owner>/<repo>/releases/download/v0.3.0/StockLoc-Setup-0.3.0.exe",
-      "channels": {"stable": "0.3.0"}  # 预留；当前只用 version
+      "channels": {"stable": "0.3.0"},  # 预留；当前只用 version
+      "platforms": {                    # 三端共用一份清单，各自取自己的包
+        "windows": {"version": "0.3.0", "kind": "exe", "size": 81234567,
+                    "sha256": "...", "url": "https://gitee.com/.../StockLoc-Setup-0.3.0.exe"},
+        "macos":   {"version": "0.3.0", "kind": "dmg", "size": 90123456,
+                    "sha256": "...", "url": "https://gitee.com/.../StockLoc-0.3.0.dmg"},
+        "android": {"version": "1.2.0", "version_code": 29, "kind": "apk", "size": 23456789,
+                    "sha256": "...", "url": "https://gitee.com/.../app-29.apk"}
+      }
     }
+
+顶层的 ``version/size/sha256/url`` 永远跟 Windows 包一致，这样还没升级的旧
+客户端（以及只认扁平字段的脚本）继续能更新；新客户端按 ``platforms`` 取自己
+平台那份。三个平台各写各的 ``version``，安卓按 ``version_code`` 递增判断新旧。
 
 清单固定放在仓库根目录 ``update.json``，地址
 ``https://gitee.com/<owner>/<repo>/raw/main/update.json``；下载只用清单里的
@@ -51,6 +63,23 @@ DEFAULT_MANIFEST_URL = (
     "https://gitee.com/lfsm66/YuanJianCunChu/raw/main/update.json"
 )
 MANIFEST_PATH = "update.json"
+
+# 三端统一清单里的平台键；与 ``platforms`` 对象的键一一对应。
+PLATFORM_WINDOWS = "windows"
+PLATFORM_MACOS = "macos"
+PLATFORM_ANDROID = "android"
+PLATFORMS = (PLATFORM_WINDOWS, PLATFORM_MACOS, PLATFORM_ANDROID)
+PLATFORM_NAMES = {
+    PLATFORM_WINDOWS: "Windows",
+    PLATFORM_MACOS: "macOS",
+    PLATFORM_ANDROID: "Android",
+}
+# 各平台认的安装包后缀；发布脚本与检查更新共用，免得两边写岔。
+PLATFORM_SUFFIXES = {
+    PLATFORM_WINDOWS: (".exe", ".msi"),
+    PLATFORM_MACOS: (".dmg", ".pkg"),
+    PLATFORM_ANDROID: (".apk",),
+}
 
 CHUNK = 256 * 1024
 DOWNLOAD_RETRIES = 2
@@ -152,6 +181,13 @@ def auto_check_enabled() -> bool:
     return value.strip().lower() not in ("0", "false", "no", "off")
 
 
+def save_auto_check(enabled: bool) -> None:
+    """设置页的「启动时自动检查更新」开关；下次启动生效（当次已排好的定时器不动）。"""
+    store = _settings()
+    store.setValue("auto_check", "true" if enabled else "false")
+    store.sync()
+
+
 def manifest_url(repo: str | None = None) -> str:
     """清单地址；``repo`` 为空/不合法时回退默认仓库。"""
     target = normalize_repo(repo) if repo is not None else load_repo()
@@ -171,6 +207,32 @@ def release_page(repo: str | None = None) -> str:
 
 def current_version() -> str:
     return __version__
+
+
+def platform_key(platform: str | None = None) -> str:
+    """当前（或指定）平台在清单 ``platforms`` 里的键。
+
+    只认识 windows / macos / android；其它系统（Linux 开发机）按 windows
+    处理——桌面端只有那两个平台有安装包，Linux 上本来也不装。
+    """
+    if platform:
+        key = platform.strip().lower()
+        if key in ("darwin", "mac", "osx", "macos"):
+            return PLATFORM_MACOS
+        if key in ("win", "win32", "win64", "windows"):
+            return PLATFORM_WINDOWS
+        if key in ("apk", "android"):
+            return PLATFORM_ANDROID
+        return key
+    if sys.platform == "darwin":
+        return PLATFORM_MACOS
+    if sys.platform == "win32":
+        return PLATFORM_WINDOWS
+    return PLATFORM_WINDOWS
+
+
+def platform_label(key: str) -> str:
+    return PLATFORM_NAMES.get(key, key or "本机")
 
 
 # ---------------- 版本比较 ----------------
@@ -217,6 +279,25 @@ def compare_version(cur: str, new: str) -> int:
 
 # ---------------- 清单 ----------------
 @dataclass(frozen=True)
+class Package:
+    """某个平台的安装包信息。"""
+
+    platform: str
+    version: str = ""
+    url: str = ""
+    size: int = 0
+    sha256: str = ""
+    kind: str = ""
+    version_code: int = 0
+    min_version: str = ""
+
+    @property
+    def ready(self) -> bool:
+        """填好了 url/size/sha256，可以下载。"""
+        return bool(self.url and self.sha256 and self.size > 0)
+
+
+@dataclass(frozen=True)
 class Manifest:
     version: str
     notes: str = ""
@@ -224,11 +305,54 @@ class Manifest:
     sha256: str = ""
     url: str = ""
     channels: dict[str, str] = field(default_factory=dict)
+    platforms: dict[str, Package] = field(default_factory=dict)
 
     @property
     def published(self) -> bool:
         """清单是否已经填好安装包信息（模板里 url/size/sha256 留空）。"""
         return bool(self.url and self.sha256 and self.size > 0)
+
+    def package_for(self, platform: str | None = None) -> Package | None:
+        """取指定平台的包；清单里没有就回退顶层扁平字段（旧清单）。"""
+        key = platform_key(platform)
+        found = self.platforms.get(key)
+        if found is not None and found.ready:
+            return found
+        if key == PLATFORM_WINDOWS and self.published:
+            return Package(
+                platform=PLATFORM_WINDOWS,
+                version=self.version,
+                url=self.url,
+                size=self.size,
+                sha256=self.sha256,
+                kind=Path(urllib.parse.urlsplit(self.url).path).suffix.lstrip(".")
+                or "exe",
+            )
+        return found if found is not None and found.ready else None
+
+    def has_update(
+        self,
+        platform: str | None = None,
+        current: str = "",
+        current_code: int = 0,
+    ) -> bool:
+        """这个平台有没有更新的包。
+
+        ``current`` 是当前版本名（留空用本机版本）；安卓先比 ``version_code``，
+        没有 code 时退回比版本名。清单里没有该平台的包返回 False。
+        """
+        package = self.package_for(platform)
+        if package is None:
+            return False
+        key = platform_key(platform)
+        if key == PLATFORM_ANDROID and package.version_code and current_code:
+            return package.version_code > current_code
+        base = current or current_version()
+        try:
+            return compare_version(base, package.version or self.version) < 0
+        except UpdateError:
+            # 版本号写坏了就当成有新版本，让用户自己决定要不要装。
+            return True
 
 
 def _opener() -> urllib.request.OpenerDirector:
@@ -287,6 +411,79 @@ def check_download_url(url: str, repo: str = "") -> str:
     return value
 
 
+def _make_package(raw: dict, platform: str, fallback_version: str, repo: str) -> Package:
+    """把一个 ``platforms.<key>`` 对象校验成 :class:`Package`。
+
+    字段允许缺省：没填 url/sha256/size 的平台视为「这次没给这个平台发包」，
+    客户端会跳过它而不是报错。
+    """
+    if not isinstance(raw, dict):
+        raise UpdateError(f"检查更新失败：platforms.{platform} 应该是对象")
+
+    version = str(raw.get("version") or fallback_version or "").strip()
+    if not version:
+        raise UpdateError(f"检查更新失败：platforms.{platform} 缺少 version")
+    parse_version(version)
+
+    url = str(raw.get("url") or "").strip()
+    sha = str(raw.get("sha256") or "").strip()
+    size = _size_field(raw.get("size", 0), f"platforms.{platform}.size")
+    if url:
+        check_download_url(url, repo)
+    if sha and not _SHA_RE.match(sha):
+        raise UpdateError(
+            f"检查更新失败：platforms.{platform}.sha256 应为 64 位十六进制"
+        )
+    if bool(url) != bool(sha) or (url and not size):
+        raise UpdateError(
+            f"检查更新失败：platforms.{platform} 的 url / size / sha256 要么都填，要么都留空"
+        )
+
+    kind = str(raw.get("kind") or "").strip().lower()
+    if not kind and url:
+        kind = Path(urllib.parse.urlsplit(url).path).suffix.lstrip(".").lower()
+    allowed = PLATFORM_SUFFIXES.get(platform)
+    if kind and allowed and not kind.startswith(tuple(s.lstrip(".") for s in allowed)):
+        raise UpdateError(
+            f"检查更新失败：platforms.{platform} 的安装包类型 {kind!r} 不对，"
+            f"应为 {'/'.join(allowed)}"
+        )
+
+    code = _size_field(raw.get("version_code", 0), f"platforms.{platform}.version_code")
+    return Package(
+        platform=platform,
+        version=version,
+        url=url,
+        size=size,
+        sha256=sha.lower(),
+        kind=kind,
+        version_code=code,
+        min_version=str(raw.get("min_version") or "").strip(),
+    )
+
+
+def _size_field(value, name: str) -> int:
+    """把 size / version_code 这类非负整数解析出来；写坏就报中文错。"""
+    if isinstance(value, bool):
+        raise UpdateError(f"检查更新失败：{name} 不是整数")
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 0
+        if not text.isdigit():
+            raise UpdateError(f"检查更新失败：{name} 不是整数")
+        return int(text)
+    if isinstance(value, int):
+        number = value
+    elif value is None:
+        return 0
+    else:
+        raise UpdateError(f"检查更新失败：{name} 不是整数")
+    if number < 0:
+        raise UpdateError(f"检查更新失败：{name} 不能是负数")
+    return number
+
+
 def parse_manifest(data: bytes | str, *, repo: str = "") -> Manifest:
     if isinstance(data, bytes):
         try:
@@ -302,7 +499,18 @@ def parse_manifest(data: bytes | str, *, repo: str = "") -> Manifest:
     if not isinstance(raw, dict):
         raise UpdateError("检查更新失败：清单顶层应为对象")
 
+    platforms_raw = raw.get("platforms") or {}
+    if platforms_raw and not isinstance(platforms_raw, dict):
+        raise UpdateError("检查更新失败：platforms 应该是对象")
+
+    # 顶层 version 可以省略：三端都写了各自版本时，取 Windows 的（或第一个）。
     version = str(raw.get("version") or "").strip()
+    if not version and isinstance(platforms_raw, dict):
+        for key in (PLATFORM_WINDOWS, *PLATFORMS):
+            entry = platforms_raw.get(key)
+            if isinstance(entry, dict) and str(entry.get("version") or "").strip():
+                version = str(entry.get("version")).strip()
+                break
     if not version:
         raise UpdateError("检查更新失败：清单缺少 version")
     parse_version(version)  # 格式不对直接抛 UpdateError
@@ -311,26 +519,24 @@ def parse_manifest(data: bytes | str, *, repo: str = "") -> Manifest:
     if not isinstance(notes, str):
         notes = str(notes)
 
-    size_raw = raw.get("size", 0)
-    if isinstance(size_raw, bool):
-        raise UpdateError("检查更新失败：size 不是整数")
-    if isinstance(size_raw, str):
-        size_raw = size_raw.strip()
-        if not size_raw:
-            size = 0
-        elif size_raw.isdigit():
-            size = int(size_raw)
-        else:
-            raise UpdateError("检查更新失败：size 不是整数")
-    elif isinstance(size_raw, int):
-        size = size_raw
-    elif size_raw is None:
-        size = 0
-    else:
-        raise UpdateError("检查更新失败：size 不是整数")
-    if size < 0:
-        raise UpdateError("检查更新失败：size 不能是负数")
+    channels_raw = raw.get("channels") or {}
+    channels: dict[str, str] = {}
+    if isinstance(channels_raw, dict):
+        channels = {
+            str(key): str(value)
+            for key, value in channels_raw.items()
+            if value not in (None, "")
+        }
 
+    platforms: dict[str, Package] = {}
+    if isinstance(platforms_raw, dict):
+        for key, entry in platforms_raw.items():
+            name = platform_key(str(key))
+            if name not in PLATFORMS:
+                continue
+            platforms[name] = _make_package(entry, name, version, repo)
+
+    size = _size_field(raw.get("size", 0), "size")
     sha = str(raw.get("sha256") or "").strip()
     if sha and not _SHA_RE.match(sha):
         raise UpdateError("检查更新失败：sha256 应为 64 位十六进制")
@@ -342,14 +548,13 @@ def parse_manifest(data: bytes | str, *, repo: str = "") -> Manifest:
     if bool(url) != bool(sha) or (url and not size):
         raise UpdateError("检查更新失败：url / size / sha256 要么都填，要么都留空")
 
-    channels_raw = raw.get("channels") or {}
-    channels: dict[str, str] = {}
-    if isinstance(channels_raw, dict):
-        channels = {
-            str(key): str(value)
-            for key, value in channels_raw.items()
-            if value not in (None, "")
-        }
+    # 新清单可以只写 platforms.windows：顶层字段自动补齐，旧客户端照样能升级。
+    win = platforms.get(PLATFORM_WINDOWS)
+    if win is not None and win.ready:
+        if not url:
+            url, size, sha = win.url, win.size, win.sha256
+        if not version:
+            version = win.version
 
     return Manifest(
         version=version,
@@ -358,6 +563,7 @@ def parse_manifest(data: bytes | str, *, repo: str = "") -> Manifest:
         sha256=sha,
         url=url,
         channels=channels,
+        platforms=platforms,
     )
 
 

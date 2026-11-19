@@ -51,9 +51,16 @@ class TourStep:
 
 
 def _w(page, *names: str) -> QWidget | None:
-    """按候选属性名取控件；都不存在时返回 None（整页说明）。"""
+    """按候选属性名取控件；都不存在时返回 None（整页说明）。
+
+    名字里带点（``panel.library_btn``）就逐层取，方便页里套面板的控件。
+    """
     for name in names:
-        widget = getattr(page, name, None)
+        widget = page
+        for part in name.split("."):
+            widget = getattr(widget, part, None)
+            if widget is None:
+                break
         if widget is not None:
             return widget
     return None
@@ -364,6 +371,10 @@ class TourController(QObject):
                 self._start(steps)
                 return
 
+    def has_steps(self, page: QWidget) -> bool:
+        """这一页有没有教程步骤；设置页这种纯配置页不弹「要不要看教程」。"""
+        return any(target is page and steps for target, steps in self._tours)
+
     def start_full(self) -> None:
         self._start([s for _, steps in self._tours for s in steps])
 
@@ -392,6 +403,8 @@ class TourController(QObject):
 
     # ---------------- 内部 ----------------
     def _start(self, steps: list[TourStep]) -> None:
+        # 被全局开关摘掉的页（例如停用后的「焊接」）不参与教程，否则会切到空白页。
+        steps = [step for step in steps if self.win.tabs.indexOf(step.page) >= 0]
         if not steps:
             return
         self._steps = steps
@@ -402,6 +415,9 @@ class TourController(QObject):
 
     def _show(self) -> None:
         step = self._steps[self._index]
+        if self.win.tabs.indexOf(step.page) < 0:  # 教程进行中这一步的页被摘掉了
+            self.finish()
+            return
         if self.win.tabs.currentWidget() is not step.page:
             self.win.tabs.setCurrentWidget(step.page)
         index = self.win.tabs.indexOf(step.page)
@@ -413,12 +429,13 @@ class TourController(QObject):
 def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
     """按操作顺序返回每页的教程步骤。
 
-    顺序：库位图（建盒子/识图）→ 库存查询 → BOM 分析 → 入库 → 待入库
+    顺序：库位图（建盒子/识图）→ 库存查询 → BOM 分析 → 待购买 → 入库 → 待入库
           → 立创在线 → 焊接 → 变动记录。
     """
     m = win.map
     inv = win.inventory
     bom = win.bom
+    buy = win.buy
     si = win.stock_in
     pend = win.pending
     on = win.online
@@ -482,29 +499,55 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
                  "点「导入 BOM…」：每行「父件, 子件, 用量」（支持多层），"
                  "或两列「料号, 数量」；Excel / CSV 直接读。"
                  "表格很乱就在导入窗口点「AI 解析」整理成完整字段。", click=True),
+        TourStep(bom, _w(bom, "library_btn"),
+                 "每份导入的 BOM 都会按「板子名」存一份档案（名字可重复，按时间区分）。"
+                 "点「板子库…」看卡片：双击载入接着分析；焊接辅助读到的板子也在这里，"
+                 "开 3D 预览时会自动截板图，纯 BOM 导入的没有图。",
+                 click=True),
         TourStep(bom, _w(bom, "root"),
                  "选「根件料号」，下面填「投入数量」。", click=True),
         TourStep(bom, _w(bom, "run_btn"),
                  "点「运行分析」：电阻/电容按「值-封装」（如 10K-0603）匹配库存，"
                  "芯片按型号匹配。", click=True),
-        TourStep(bom, _w(bom, "matched_tree", "matched_list"),
-                 "上半「已匹配」是有位置/库存的料，按电阻、电容、芯片、连接器、其他分组，"
-                 "组名双击展开/收起；双击一行跳到它的库位。"),
-        TourStep(bom, _w(bom, "buy_tree", "buy_list"),
-                 "下半「需要采购」是没位置或库存为 0 的料；在行上打勾标记待入库，"
-                 "会出现在「待入库」页。", click=True),
+        TourStep(bom, _w(bom, "matched_tab"),
+                 "「已匹配」标签：有位置/库存的料，按电阻、电容、芯片、连接器、其他分组，"
+                 "组名双击展开/收起；双击一行打开改类型/换料窗，跳到库位用右键。"),
+        TourStep(bom, _w(bom, "buy_tab"),
+                 "「需要采购」标签：没位置或库存为 0 的料；点这个标签就切过去，"
+                 "在行上打勾标记待入库，会出现在「待入库」页。", click=True),
+        TourStep(bom, _w(bom, "buy_btn"),
+                 "点「加入待购买」把这次的缺口（含没有位置/库存为 0 的料）带到「待购买」页，"
+                 "在那里查立创价和淘宝价、下单；到货后再从待购买加入待入库。", click=True),
+        TourStep(bom, _w(bom, "purchase_btn"),
+                 "右上「采购单…」按需求 − 库存列出所有缺口（含部分缺料），可补 C 编号、"
+                 "改采购数，复制 Tab 两列的立创下单清单或导出 CSV。", click=True),
+        TourStep(bom, _w(bom, "panel_toggle"),
+                 "左边的参数栏可以收起（这里再点一下展开），"
+                 "收起后清单占满整页，料号、备注看得更全。"),
         TourStep(bom, _w(bom, "export_btn"),
                  "分析结果可以「导出 CSV」。"),
     ]
 
     stock_in_steps = [
-        TourStep(si, _w(si, "text"),
-                 "把立创商城或淘宝的订单文本直接粘进左边输入框，不用整理格式。",
+        TourStep(si, _w(si, "file_btn"),
+                 "左边是输入区，和右边的结果表各占一半（中间可拖动，也能整块收起）："
+                 "订单文本粘进来，或点「读取文件…」读 CSV / Excel——"
+                 "表格文件会按原样显示成表格，列对不上可以直接改格子。", click=True),
+        TourStep(si, _w(si, "view_switch"),
+                 "「文本 / 表格」两边随时切换，改哪边都算数；"
+                 "解析用的是当前看到的那份内容。"),
+        TourStep(si, _w(si, "offline_btn"),
+                 "点「离线解析」：不联网、不花 token，本地规则按行拆出料号、封装、数量、"
+                 "耐压、介质、精度；值 + 封装 + 耐压 + 精度都相同的行会合并成一行、数量相加。",
                  click=True),
         TourStep(si, _w(si, "ai_btn"),
-                 "点「AI 解析」：自动拆出料号、名称、封装、数量、耐压、C0G/X7R 介质、"
-                 "精度、立创编号、淘宝链接；解析中实时显示流式返回。"
+                 "「AI 解析」交给模型处理，写法乱的订单也能认；"
+                 "自动拆出料号、名称、封装、数量、耐压、C0G/X7R 介质、精度、立创编号、"
+                 "淘宝链接，解析中实时显示流式返回。"
                  "解析完「查看 AI 原文」按钮出现，想核对 AI 读到什么就点它。", click=True),
+        TourStep(si, _w(si, "panel_toggle"),
+                 "解析结果在右边；输入区可以整块收起（这里再点一下展开），"
+                 "收起后结果表占满整页，链接、备注看得更全。"),
         TourStep(si, _w(si, "all_btn"),
                  "解析完在表格勾选要入库的料，「全选 / 全不选」快速切换；"
                  "被排除的料落在下方「已排除」列表。", click=True),
@@ -527,6 +570,33 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
                  "不想要的行选中后点「取消待入库（选中）」。"),
     ]
 
+    buy_steps = [
+        TourStep(buy, _w(buy, "lcsc_btn"),
+                 "BOM 页「加入待购买」把缺口带到这里。勾选要买的行，点「查立创价」："
+                 "按料号/型号自动对到同值同封装的立创料，写入 C 编号、单价和立创库存；"
+                 "阻容要值+封装对上，芯片要型号主体一致，低置信度不会自动写。", click=True),
+        TourStep(buy, _w(buy, "table"),
+                 "表格里可直接改采购数、手填立创编号或淘宝价（区间价取下限），"
+                 "「最低价」自动取两个价里便宜的那个，「金额」= 采购数 × 最低价；"
+                 "勾选列最上面的表头勾选框可以全选/取消全选。"),
+        TourStep(buy, _w(buy, "taobao_btn"),
+                 "点「淘宝询价…」：内嵌淘宝搜索页里登录一次，点「读这一页价格」，"
+                 "选中一条点「填选中价」写回；双击一条打开商品页，按要买的数量看单价和运费，"
+                 "回来填上运费就算出实付。读不到可以「浏览器打开」自己看，回来双击「淘宝价」手填。",
+                 click=True),
+        TourStep(buy, _w(buy, "auto_btn"),
+                 "要一次查很多行就点「淘宝自动询价」：勾选要查的行（没勾就查所有还缺淘宝价的行），"
+                 "开始前没登录淘宝会先停在登录页，扫码或「账号密码登录」后自动开始；"
+                 "一行一行读，只写值和封装都对得上的价，对不上留空。默认「稳妥」节奏：同一个词只查一次，"
+                 "每 6 行歇一会儿；验证码太勤就把节奏调慢，连续 3 次会自动停，失败的行可以「重试失败的」。",
+                 click=True),
+        TourStep(buy, _w(buy, "pending_btn"),
+                 "到货后勾选这些行，点「加入待入库（勾选）」：数量一起带过去，状态改「已到货」；"
+                 "再到「待入库」页核对，去库位图双击格子完成入库。", click=True),
+        TourStep(buy, _w(buy, "export_btn"),
+                 "「导出 CSV…」把当前筛选下的清单连价格、查询时间一起存档。"),
+    ]
+
     online_steps = [
         TourStep(on, _w(on, "_view"),
                  "切到本页会自动加载嘉立创在线编辑器（pro.lceda.cn）；"
@@ -542,6 +612,11 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
         TourStep(weld, _w(weld, "open_btn"),
                  "「打开立创焊接 HTML…」手动选已导出的 HTML；正常流程由「立创在线」页"
                  "自动接收，一般不用点这里。", click=True),
+        TourStep(weld, _w(weld, "panel.library_btn"),
+                 "读到一块板的 BOM 会自动存进「板子库…」（名字 + 时间），"
+                 "顺手把 3D 画面里的板图截下来存进这份档案；"
+                 "下次点它就能不开立创页面直接看这块板要焊什么；"
+                 "BOM 分析页的板子库也读同一份档案。", click=True),
         TourStep(weld, _w(weld, "stack"),
                  "中间仍是立创原生界面：3D / 简图、已焊接勾选、搜索、顶层/底层切换。"),
         TourStep(weld, _w(weld, "stack"),
@@ -575,6 +650,7 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
         (m, map_steps),
         (inv, inventory_steps),
         (bom, bom_steps),
+        (buy, buy_steps),
         (si, stock_in_steps),
         (pend, pending_steps),
         (on, online_steps),

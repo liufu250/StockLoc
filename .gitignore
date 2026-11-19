@@ -5,8 +5,11 @@ __pycache__/
 .venv/
 venv/
 
-# 打包产物（PyInstaller）
-build/
+# 打包产物（PyInstaller）；只放行 macOS 打包脚本，dist/work/setup 和环境相关文件不入库
+build/*
+!build/build_macos.sh
+!build/macos.spec
+!build/entitlements.plist
 dist/
 
 # 运行时数据：真实库存库、盒子照片、导出的立创焊接 HTML
@@ -20,9 +23,17 @@ data/weld_state.json
 data/weld_state.json.tmp
 data/jlc_cache.json
 data/jlc_cache.json.tmp
+data/buy_list.json
+data/buy_list.json.tmp
+data/demo_buy_list.json
+data/demo_buy_list.json.tmp
+data/lcsc_cny_cache.json
+data/lcsc_cny_cache.json.tmp
+data/webview2_lcsc/
 data/photos/
 data/exports/
 data/webview2/
+data/webview2_taobao/
 data/app_dist/
 data/mobile_tokens.json
 data/mobile_tokens.json.tmp
@@ -45,3 +56,10 @@ mobile_app/android/local.properties
 *.apk
 data/sync_state*.json
 data/mobile/
+
+# TTS 密钥（本地，不入库）
+.promo_tts.json
+
+# 宣传截图/临时库的中间产物（随时可重跑生成）
+.promo_tmp/
+.tmp_test/

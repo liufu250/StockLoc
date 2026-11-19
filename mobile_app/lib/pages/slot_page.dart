@@ -7,6 +7,7 @@ import '../models.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'component_count_page.dart';
 import 'label_print_page.dart';
 
 /// 格位详情：读本地库；修改先写本地 + 发件箱，离线也能用。
@@ -265,6 +266,43 @@ class _SlotPageState extends State<SlotPage> {
     }
   }
 
+  /// 右上角「拍照数个数」：本机分割计数，回来直接把数量写进这一格。
+  Future<void> _countByPhoto() async {
+    final detail = _detail;
+    if (detail == null || detail.isEmpty || _busy) return;
+    final count = await Navigator.of(context).push<int>(
+      MaterialPageRoute<int>(
+        builder: (_) => ComponentCountPage(pn: detail.cell?.pn ?? ''),
+      ),
+    );
+    if (count == null || !mounted) return;
+    final db = _app.database;
+    if (db == null) return;
+    setState(() => _busy = true);
+    try {
+      await db.saveSlot(
+        boxUid: widget.boxUid,
+        row: widget.row,
+        col: widget.col,
+        set: {'qty': count.toDouble()},
+        action: '拍照数个数',
+      );
+      _app.notifyLocalChange();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('数量已记为 $count 个（先存本机，回网自动同步）。')),
+      );
+      await _load();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('保存数量失败：$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final detail = _detail;
@@ -273,6 +311,15 @@ class _SlotPageState extends State<SlotPage> {
       appBar: AppBar(
         title: Text(label == null || label.isEmpty ? '格位详情' : '格位 $label'),
         actions: [
+          IconButton(
+            tooltip: detail == null || detail.isEmpty
+                ? '拍照数个数（这一格还没有料号）'
+                : '拍照数个数',
+            onPressed: detail == null || detail.isEmpty || _busy
+                ? null
+                : _countByPhoto,
+            icon: const Icon(Icons.photo_camera_outlined, size: 20),
+          ),
           IconButton(
             tooltip: '刷新',
             onPressed: _refresh,

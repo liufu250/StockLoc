@@ -12,6 +12,20 @@ HEADER_WORDS = {
     "parent", "parent_pn", "parentpn",
 }
 
+# 订单导出的表头常见词：第一行命中一半以上就当表头，预览表格里固定成列名。
+HEADER_HINTS = (
+    "料号", "物料", "型号", "器件", "名称", "描述", "规格", "封装", "数量",
+    "单价", "价格", "金额", "合计", "小计", "编号", "立创", "淘宝", "链接", "备注",
+    "订单", "商品", "品牌", "类别", "大类", "小类", "位号", "用量",
+    "pn", "part", "qty", "package", "name", "price", "lcsc", "link", "note",
+    # 立创 / 嘉立创 BOM 导出的英文表头
+    "comment", "designator", "footprint", "quantity", "manufacturer",
+    "supplier", "description", "value", "reference", "unit price", "total",
+)
+
+# 这些后缀读出来就是表格（CSV / Excel），入库页按行列预览而不是贴成一屏文本。
+TABLE_SUFFIXES = (".csv", ".xlsx", ".xlsm")
+
 
 def parse_bom_text(
     text: str, default_parent: str = ""
@@ -113,32 +127,120 @@ def parse_bom_meta(
 
 
 def read_file(path: str | Path) -> str:
+    """读文件变成文本：Excel 转制表符分隔，CSV 原样解码。"""
+    rows = read_table(path)
+    if rows is None:
+        return _decode(Path(path).read_bytes(), Path(path))
+    return table_to_text(rows)
+
+
+def is_table_file(path: str | Path) -> bool:
+    """这个后缀读完是不是天然二维的（CSV / Excel），入库页据此决定怎么显示。"""
+    return Path(path).suffix.lower() in TABLE_SUFFIXES
+
+
+def read_table(path: str | Path) -> list[list[str]] | None:
+    """把 CSV / Excel 读成二维单元格；不是这类文件返回 ``None``。
+
+    空行丢掉、每行去掉尾部空列，但中间的空白保留，行内列数不齐也照原样留着——
+    预览表格的列数按最长一行算，短行补空格，不做猜测性的重排。
+    """
     p = Path(path)
     suffix = p.suffix.lower()
     if suffix in (".xlsx", ".xlsm"):
-        return _xlsx_to_tsv(p)
+        return _xlsx_table(p)
     if suffix == ".csv":
-        return _decode(p.read_bytes(), p)
-    return _decode(p.read_bytes(), p)
+        return _csv_table(p.read_bytes())
+    return None
 
 
-def _xlsx_to_tsv(path: Path) -> str:
+def table_to_text(rows: list[list[str]]) -> str:
+    """二维单元格 → 制表符分隔文本（AI 解析、导入流程仍按文本走）。"""
+    out = []
+    for cells in rows:
+        cells = [str(cell).replace("\t", " ").strip() for cell in cells]
+        while cells and cells[-1] == "":
+            cells.pop()
+        if cells:
+            out.append("\t".join(cells))
+    return "\n".join(out)
+
+
+def looks_like_header(cells: list[str]) -> bool:
+    """这一行像不像表头：命中 ``HEADER_HINTS`` 里的词多于一半、且没有数字格子。
+
+    订单 CSV / Excel 第一行常是「商品名称, 规格, 数量, 单价」这类表头；认出来当列名，
+    没认出来就当成数据行，不打乱原表顺序。
+    """
+    values = [str(cell).strip() for cell in cells if str(cell).strip()]
+    if len(values) < 2:
+        return False
+    hits = 0
+    for value in values:
+        lowered = value.lower()
+        if any(hint in lowered for hint in HEADER_HINTS):
+            hits += 1
+    return hits >= max(2, len(values) // 2 + 1) and not any(_is_num(v) for v in values)
+
+
+def text_to_table(text: str, max_rows: int = 400, max_cols: int = 40) -> list[list[str]]:
+    """纯文本 → 二维单元格：按分隔符切列，给入库页的「表格」视图用。
+
+    只用明确的分隔符（制表符、半角/全角逗号、分号）切；整段都是一列（例如淘宝
+    复制的商品标题）时整行算一格，不按空格硬切，免得把「100nF 0805 50V」拆成好几列。
+    """
+    rows: list[list[str]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        cells = _split_cells(line, whitespace=False)[:max_cols]
+        while cells and cells[-1] == "":
+            cells.pop()
+        if cells:
+            rows.append(cells)
+        if len(rows) >= max_rows:
+            break
+    return rows
+
+
+def _csv_table(data: bytes) -> list[list[str]]:
+    text = _decode(data, Path("."))
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",\t;，；")
+    except csv.Error:
+        dialect = csv.excel
+    rows = []
+    for raw in csv.reader(io.StringIO(text), dialect):
+        cells = [cell.strip() for cell in raw]
+        while cells and cells[-1] == "":
+            cells.pop()
+        if any(cell for cell in cells):
+            rows.append(cells)
+    return rows
+
+
+def _xlsx_table(path: Path) -> list[list[str]]:
     try:
         from openpyxl import load_workbook
     except ImportError as exc:
         raise ValueError("缺少 openpyxl，无法读取 Excel：pip install openpyxl") from exc
 
     wb = load_workbook(path, read_only=True, data_only=True)
-    ws = wb.active
-    out: list[str] = []
-    for row in ws.iter_rows(values_only=True):
-        cells = ["" if v is None else str(v).strip() for v in row]
-        while cells and cells[-1] == "":
-            cells.pop()
-        if cells:
-            out.append("\t".join(cells))
-    wb.close()
-    return "\n".join(out)
+    try:
+        ws = wb.active
+        rows: list[list[str]] = []
+        for row in ws.iter_rows(values_only=True):
+            cells = ["" if v is None else str(v).strip() for v in row]
+            while cells and cells[-1] == "":
+                cells.pop()
+            if any(cell for cell in cells):
+                rows.append(cells)
+        return rows
+    finally:
+        wb.close()
+
+
 
 
 def _decode(data: bytes, path: Path) -> str:
@@ -151,11 +253,18 @@ def _decode(data: bytes, path: Path) -> str:
 
 
 def _split(line: str) -> list[str]:
+    return _split_cells(line, whitespace=True)
+
+
+def _split_cells(line: str, *, whitespace: bool) -> list[str]:
+    """按分隔符切格；``whitespace`` 允许退回按空白切（BOM 文本一直这么解析）。"""
     for sep in ("\t", ",", "；", ";", "，"):
         if sep in line:
             cells = next(csv.reader(io.StringIO(line), delimiter=sep))
             return [c.strip().strip('"') for c in cells]
-    return re.split(r"\s{2,}|\s+", line.strip())
+    if whitespace:
+        return re.split(r"\s{2,}|\s+", line.strip())
+    return [line.strip()]
 
 
 def _is_num(text: str) -> bool:

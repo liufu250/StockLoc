@@ -190,6 +190,22 @@ void main() {
       expect(weldBridgeJs.contains('el.innerText || el.textContent'), isFalse);
     });
 
+    test('桥：行文本按文本节点拼，位号不会和「N个器件」粘在一起', () {
+      // 真机：只有 1 颗的行（「R32」+「1个器件」）整组找不到，
+      // 因为 textContent 把相邻 span 直接连成了 R321 / C132。
+      expect(weldBridgeJs, contains('function rowText(el)'));
+      expect(weldBridgeJs, contains('parts.push(n.nodeValue)'));
+      expect(weldBridgeJs, contains('parts.join(" ")'));
+      expect(weldBridgeJs, contains('var body = rowText(tr);'));
+      // 进索引 / 数高亮的位号必须走 rowText，不能再退回整行 textContent
+      expect(weldBridgeJs.contains('var body = text(tr);'), isFalse);
+    });
+
+    test('桥：BOOT / RES / 测试点这类没有数字的位号也能认出来', () {
+      expect(weldBridgeJs, contains('var token = (spans[s].textContent'));
+      expect(weldBridgeJs, contains('token === "、"'));
+    });
+
     test('桥：高亮上屏后回传 timing（两帧后）', () {
       expect(weldBridgeJs, contains('type: "focused"'));
       expect(weldBridgeJs, contains('ts: Date.now()'));

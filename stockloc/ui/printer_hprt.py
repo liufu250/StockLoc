@@ -4,11 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QRectF
-from PySide6.QtGui import QImage, QPainter, qGray
-
 from ..store import Slot
-from .label import draw_label
+from .label import PRINT_SUPERSAMPLE, halftone_image, render_label_gray
 
 
 @dataclass
@@ -27,36 +24,35 @@ def render_mono(
     invert: bool = False,
     offset_x_mm: float = 0.0,
     offset_y_mm: float = 0.0,
-    supersample: int = 2,
+    supersample: int = PRINT_SUPERSAMPLE,
+    halftone: str = "auto",
 ) -> tuple[bytes, int, int]:
     """按打印机 dpi 渲染 1bit 位图。TSPL 里 0=黑、1=白。"""
     width = max(8, int(round(width_mm / 25.4 * dpi)))
     height = max(8, int(round(height_mm / 25.4 * dpi)))
     width_bytes = (width + 7) // 8
-    scale = max(1, int(supersample))
 
-    image = QImage(width * scale, height * scale, QImage.Format_Grayscale8)
-    # 让 QFont 按目标 dpi 计算字号，和 QPrinter 实际打印一致。
-    dpm = int(round(dpi / 0.0254))
-    image.setDotsPerMeterX(dpm)
-    image.setDotsPerMeterY(dpm)
-    image.fill(255)
-    painter = QPainter(image)
-    painter.scale(scale, scale)
-    painter.translate(offset_x_mm / 25.4 * dpi, offset_y_mm / 25.4 * dpi)
-    draw_label(painter, QRectF(0, 0, width, height), slot)
-    painter.end()
+    image = halftone_image(
+        render_label_gray(
+            slot,
+            width,
+            height,
+            dpi,
+            supersample=supersample,
+            offset_x_mm=offset_x_mm,
+            offset_y_mm=offset_y_mm,
+        ),
+        halftone,
+    )
+    pixels = bytes(image.constBits())
+    stride = image.bytesPerLine()
 
     rows = bytearray()
-    area = scale * scale
     for y in range(height):
         row = bytearray(b"\xff" * width_bytes)
+        base = y * stride
         for x in range(width):
-            total = 0
-            for dy in range(scale):
-                for dx in range(scale):
-                    total += qGray(image.pixel(x * scale + dx, y * scale + dy))
-            if total / area < 128:
+            if pixels[base + x] < 128:
                 row[x // 8] &= ~(1 << (7 - x % 8)) & 0xFF
         if invert:
             row = bytearray((~b) & 0xFF for b in row)
@@ -99,6 +95,7 @@ def build_job(
     invert: bool = False,
     offset_x_mm: float = 0.0,
     offset_y_mm: float = 0.0,
+    halftone: str = "auto",
 ) -> TsplJob:
     raster, width_bytes, height = render_mono(
         slot,
@@ -108,6 +105,7 @@ def build_job(
         invert,
         offset_x_mm=offset_x_mm,
         offset_y_mm=offset_y_mm,
+        halftone=halftone,
     )
     payload = tspl_payload(width_mm, height_mm, dpi, gap_mm, copies, raster, width_bytes, height)
     return TsplJob(payload=payload, width_bytes=width_bytes, height=height, dpi=dpi)

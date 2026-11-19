@@ -11,10 +11,12 @@ from datetime import datetime, timezone
 from typing import Iterable
 
 from .ops import (
+    BOARD_FIELDS,
     BOX_FIELDS,
     MISSING,
     PART_FIELDS,
     SLOT_FIELDS,
+    WELD_FIELDS,
     decode_value,
     hlc_observe,
     same_value,
@@ -62,7 +64,34 @@ def dump(store: Store) -> dict:
         r["pn"]: {"qty": _num(r["qty"])}
         for r in store.conn.execute("SELECT pn, qty FROM pending_parts ORDER BY pn")
     }
-    return {"boxes": boxes, "slots": slots, "parts": parts, "bom": bom, "pending": pending}
+    boards = {}
+    for r in store.conn.execute(
+        "SELECT uid, name, created_at, root, source, kind, rows_json, image_sha1"
+        " FROM bom_boards WHERE uid<>'' ORDER BY id"
+    ):
+        item = {
+            "name": r["name"],
+            "created_at": r["created_at"],
+            "root": r["root"] or "",
+            "source": r["source"] or "",
+            "kind": r["kind"] or "bom",
+            "rows_json": r["rows_json"] or "[]",
+            "image": r["image_sha1"] or "",
+        }
+        boards[r["uid"]] = item
+    weld = {
+        r["board"]: json.loads(r["record"] or "{}")
+        for r in store.conn.execute("SELECT board, record FROM weld_marks ORDER BY board")
+    }
+    return {
+        "boxes": boxes,
+        "slots": slots,
+        "parts": parts,
+        "bom": bom,
+        "pending": pending,
+        "boards": boards,
+        "weld": weld,
+    }
 
 
 def diff(left: dict, right: dict) -> list[str]:
@@ -377,12 +406,108 @@ def _apply_pending(store: Store, op: dict) -> None:
     _set_clock(store, op)
 
 
+def _apply_board(store: Store, op: dict) -> None:
+    """板子档案：整份快照一条 op（create/adopt/set/del），按 uid 落库。"""
+    uid = op["key"].get("uid", "")
+    if not uid:
+        return
+    kind = op["kind"]
+    if kind == "del":
+        if _blocked(store, op):
+            return
+        store.conn.execute("DELETE FROM bom_boards WHERE uid=?", (uid,))
+        _set_clock(store, op, "*")
+        return
+    if kind not in ("create", "adopt", "set"):
+        return
+    if _blocked(store, op):
+        return
+    payload = op["new"] if isinstance(op["new"], dict) else {}
+    if not payload:
+        return
+    # 档案行可能是远端给的 JSON 文本，也可能是数组：统一成文本再落库。
+    rows_json = payload.get("rows_json", "[]")
+    if not isinstance(rows_json, str):
+        rows_json = json.dumps(rows_json, ensure_ascii=False)
+        # 行内容两边写法不同（空格、字段顺序）会让 dump 比较失败：过一次规范化
+        try:
+            rows_json = json.dumps(
+                [store._board_row(item) for item in json.loads(rows_json)],
+                ensure_ascii=False,
+            )
+        except (ValueError, TypeError):
+            rows_json = "[]"
+    image_sha1 = str(payload.get("image") or "")
+    exists = store.conn.execute(
+        "SELECT id, image_sha1 FROM bom_boards WHERE uid=?", (uid,)
+    ).fetchone()
+    name = str(payload.get("name") or "未命名 BOM")
+    created_at = str(payload.get("created_at") or "")
+    root = str(payload.get("root") or "")
+    source = str(payload.get("source") or "")
+    board_kind = "weld" if str(payload.get("kind") or "") == "weld" else "bom"
+    if exists is None:
+        store.conn.execute(
+            "INSERT INTO bom_boards(name, created_at, root, source, kind, rows_json,"
+            " image, image_sha1, uid) VALUES(?,?,?,?,?,?,NULL,?,?)",
+            (name, created_at, root, source, board_kind, rows_json, image_sha1, uid),
+        )
+        _set_clock(store, op, "*")
+        return
+    # 已有的档案：不要用空的 image_sha1 盖掉本机已经有图的板（对方可能只是还没传图）
+    keep_sha1 = str(exists["image_sha1"] or "")
+    store.conn.execute(
+        "UPDATE bom_boards SET name=?, created_at=?, root=?, source=?, kind=?,"
+        " rows_json=?, image_sha1=? WHERE uid=?",
+        (
+            name,
+            created_at,
+            root,
+            source,
+            board_kind,
+            rows_json,
+            image_sha1 or keep_sha1,
+            uid,
+        ),
+    )
+    _set_clock(store, op)
+
+
+def _apply_weld(store: Store, op: dict) -> None:
+    """焊接进度：整块板一条记录，字段级 LWW 落在「这块板」这一层。"""
+    board = op["key"].get("board", "")
+    if not board:
+        return
+    kind = op["kind"]
+    if kind == "del":
+        if _blocked(store, op):
+            return
+        store.conn.execute("DELETE FROM weld_marks WHERE board=?", (board,))
+        _set_clock(store, op, "*")
+        return
+    if op["field"] not in WELD_FIELDS and op["field"]:
+        return
+    if _blocked(store, op):
+        return
+    payload = op["new"]
+    if not isinstance(payload, dict) or not payload:
+        return
+    store.conn.execute(
+        "INSERT INTO weld_marks(board, record) VALUES(?,?)"
+        " ON CONFLICT(board) DO UPDATE SET record=excluded.record",
+        (board, json.dumps(payload, ensure_ascii=False, sort_keys=True)),
+    )
+    _set_clock(store, op)
+
+
 _APPLIERS = {
     "boxes": _apply_box,
     "slots": _apply_slot,
     "parts": _apply_part,
     "bom": _apply_bom,
     "pending": _apply_pending,
+    "boards": _apply_board,
+    "weld": _apply_weld,
 }
 
 

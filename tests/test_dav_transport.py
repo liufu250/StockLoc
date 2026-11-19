@@ -166,13 +166,37 @@ class _FakeDavHandler(BaseHTTPRequestHandler):
         self._send(204)
 
 
+# 坚果云在父目录缺失时对 PROPFIND 返回 409 + AncestorsNotFound（不是 RFC 的 404）；
+# 真机首次建库（stockloc/ 还不存在）就会走到这条分支。
+ANCESTORS_NOT_FOUND = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="no"?>'
+    '<d:error xmlns:d="DAV:" xmlns:s="http://ns.jianguoyun.com">'
+    "<s:exception>AncestorsNotFound</s:exception>"
+    "<s:message>The ancestors of this location does not found</s:message></d:error>"
+).encode("utf-8")
+
+
+class _JianguoHandler(_FakeDavHandler):
+    """模拟坚果云：目标不存在且父目录也缺失时 PROPFIND 返回 409。"""
+
+    def do_PROPFIND(self):
+        target = self._local()
+        if target is not None and not target.exists() and not target.parent.exists():
+            return self._send(
+                409, ANCESTORS_NOT_FOUND, "application/xml; charset=utf-8"
+            )
+        return super().do_PROPFIND()
+
+
 class FakeDav:
     """把假服务器与它背后的临时目录绑在一起。"""
+
+    handler_base = _FakeDavHandler
 
     def __init__(self, root: Path):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        handler = type("_Handler", (_FakeDavHandler,), {"root": self.root})
+        handler = type("_Handler", (self.handler_base,), {"root": self.root})
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(
@@ -186,6 +210,12 @@ class FakeDav:
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join(timeout=5)
+
+
+class JianguoFakeDav(FakeDav):
+    """像坚果云一样对缺失祖先目录回 409 的假服务器。"""
+
+    handler_base = _JianguoHandler
 
 
 class DavTransportBase(unittest.TestCase):

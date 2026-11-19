@@ -23,19 +23,20 @@ SLOT_MIME = "application/x-stockloc-slot"
 from ..bom import display_pn
 from ..geometry import homography, quad_bbox, unit_to_quad, project
 from ..store import Box, Slot, cell_label, fmt_count
+from . import theme
 
-C_BORDER = QColor("#dfe4ec")
-C_GRID = QColor("#e6ebf3")
-C_EMPTY = QColor("#f8fafd")
-C_FILLED = QColor("#e9f1ff")
-C_FILLED_BORDER = QColor("#bed3f5")
-C_TEXT = QColor("#16407f")
-C_INDEX = QColor("#c8d0dd")
-C_INDEX_FILLED = QColor("#8fa0b8")
-C_SELECT = QColor("#2f6fed")
+C_BORDER = QColor(theme.BORDER)
+C_GRID = QColor(theme.BORDER)
+C_EMPTY = QColor(theme.SURFACE)
+C_FILLED = QColor(theme.ACCENT_SOFT)
+C_FILLED_BORDER = QColor(theme.ACCENT_LINE)
+C_TEXT = QColor(theme.TEXT)
+C_INDEX = QColor(theme.TEXT_FAINT)
+C_INDEX_FILLED = QColor(theme.TEXT_FAINT)
+C_SELECT = QColor(theme.ACCENT)
 C_HOVER = QColor(47, 111, 237, 26)
-C_WARN = QColor("#b26a00")
-C_MUTED = QColor("#8b95a7")
+C_WARN = QColor(theme.WARN)
+C_MUTED = QColor(theme.TEXT_MUTED)
 
 # 标准单位正方形，用来把透视四边形映射回 0..1 的格子坐标
 _UNIT = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
@@ -591,8 +592,8 @@ class SlotGrid(QWidget):
         if layout["has_photo"] and self._pixmap is not None:
             p.drawPixmap(ir.toRect(), self._pixmap)
         else:
-            p.fillRect(ir, QColor("#fbfcfe"))
-            p.setPen(QPen(QColor("#d7deea"), 1, Qt.DashLine))
+            p.fillRect(ir, QColor(theme.SURFACE_SOFT))
+            p.setPen(QPen(QColor(theme.BORDER_STRONG), 1, Qt.DashLine))
             p.setBrush(Qt.NoBrush)
             p.drawRect(ir)
         p.restore()

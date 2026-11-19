@@ -188,6 +188,65 @@ def _pump(app, seconds: float) -> None:
         time.sleep(0.01)
 
 
+class SessionProtocolTest(unittest.TestCase):
+    """父进程的 SENT / RETRY 行处理：发完就解锁，不等走纸。"""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtCore import QCoreApplication
+
+        cls.app = QCoreApplication.instance() or QCoreApplication([])
+
+    def setUp(self):
+        import logging
+
+        import stockloc.ui.printer_ble as pb
+
+        self.pb = pb
+        self.old_logger = pb._LOGGER
+        pb._LOGGER = logging.getLogger("tests.ble.protocol")
+        self.session = pb.BleSession()
+
+    def tearDown(self):
+        self.session.close()
+        self.pb._LOGGER = self.old_logger
+
+    def test_sent_unlocks_before_drain(self):
+        finished: list[tuple[bool, str]] = []
+        self.session.job_finished.connect(
+            lambda ok, message: finished.append((ok, message))
+        )
+        self.session._job_busy = True
+        self.session._retries = 0
+
+        self.session._handle_stdout("SENT")
+
+        self.assertFalse(self.session._job_busy)
+        self.assertEqual(finished, [(True, "已发送，打印机走纸中")])
+
+    def test_sent_reports_retries(self):
+        finished: list[tuple[bool, str]] = []
+        self.session.job_finished.connect(
+            lambda ok, message: finished.append((ok, message))
+        )
+        self.session._job_busy = True
+        self.session._retries = 2
+
+        self.session._handle_stdout("SENT")
+
+        self.assertIn("重连 2 次", finished[0][1])
+
+    def test_retry_line_updates_ui_counter(self):
+        retries: list[int] = []
+        self.session.job_retry.connect(retries.append)
+        self.session._job_busy = True
+
+        self.session._handle_stdout("RETRY 1")
+        self.session._handle_stdout("RETRY 2")
+
+        self.assertEqual(retries, [1, 2])
+
+
 class ProcessRaceTest(unittest.TestCase):
     """重启 worker 时，旧进程迟到的 finished 不能把新会话打成失败。"""
 
@@ -223,6 +282,127 @@ class ProcessRaceTest(unittest.TestCase):
         finally:
             session.close()
             pb._worker_command, pb._LOGGER = old_command, old_logger
+
+
+class WindowsConnectTest(unittest.IsolatedAsyncioTestCase):
+    """WinRT 的字符串地址会先扫满 timeout；建链前先短扫，扫不到就按地址直连。"""
+
+    def setUp(self):
+        import sys
+        from unittest.mock import patch
+
+        if sys.platform != "win32":
+            self.skipTest("只有 Windows 的 bleak 后端会先扫描")
+        quiet = patch.object(ble_worker, "_diag", lambda _line: None)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    async def test_found_device_is_passed_to_client(self):
+        from unittest.mock import AsyncMock, patch
+
+        import bleak
+        from bleak.backends.device import BLEDevice
+
+        device = BLEDevice("AA:BB:CC:DD:EE:FF", "printer", None)
+        created = {}
+
+        class FakeClient:
+            def __init__(self, target, **kwargs):
+                created["target"] = target
+                created["kwargs"] = kwargs
+
+            async def connect(self):
+                created["connected"] = True
+
+            async def disconnect(self):
+                pass
+
+        with patch.object(
+            bleak.BleakScanner,
+            "find_device_by_address",
+            AsyncMock(return_value=device),
+        ), patch.object(bleak, "BleakClient", FakeClient):
+            client = await ble_worker._bleak_connect(
+                "AA:BB:CC:DD:EE:FF", 5.0, lambda _client: None
+            )
+
+        self.assertIs(created["target"], device)
+        self.assertTrue(created["connected"])
+        self.assertIsInstance(client, FakeClient)
+
+    async def test_missing_device_skips_winrt_rescan(self):
+        from unittest.mock import AsyncMock, patch
+
+        import bleak
+        from bleak.backends.device import BLEDevice
+
+        created = {}
+
+        class FakeClient:
+            def __init__(self, target, **kwargs):
+                created["target"] = target
+
+            async def connect(self):
+                pass
+
+            async def disconnect(self):
+                pass
+
+        with patch.object(
+            bleak.BleakScanner,
+            "find_device_by_address",
+            AsyncMock(return_value=None),
+        ), patch.object(bleak, "BleakClient", FakeClient):
+            await ble_worker._bleak_connect(
+                "AA:BB:CC:DD:EE:FF", 5.0, lambda _client: None
+            )
+
+        target = created["target"]
+        self.assertIsInstance(target, BLEDevice)
+        self.assertEqual(target.address, "AA:BB:CC:DD:EE:FF")
+
+    async def test_connect_timeout_is_bounded(self):
+        from unittest.mock import AsyncMock, patch
+
+        import bleak
+
+        disconnected = []
+
+        class HangingClient:
+            def __init__(self, _target, **_kwargs):
+                pass
+
+            async def connect(self):
+                await asyncio.sleep(5)
+
+            async def disconnect(self):
+                disconnected.append(1)
+
+        with patch.object(
+            bleak.BleakScanner,
+            "find_device_by_address",
+            AsyncMock(return_value=None),
+        ), patch.object(bleak, "BleakClient", HangingClient):
+            with self.assertRaisesRegex(TimeoutError, "蓝牙连接超时"):
+                await ble_worker._bleak_connect(
+                    "AA:BB:CC:DD:EE:FF", 0.01, lambda _client: None
+                )
+
+        self.assertEqual(disconnected, [1])
+
+
+class CleanErrorTest(unittest.TestCase):
+    def test_radio_off_has_actionable_message(self):
+        from stockloc.ui.printer_ble import _clean_error
+
+        message = _clean_error("Bluetooth radio is not powered on")
+        self.assertIn("蓝牙未开启", message)
+
+    def test_not_found_and_unreachable_are_explained(self):
+        from stockloc.ui.printer_ble import _clean_error
+
+        self.assertIn("找不到打印机", _clean_error("Device with address AA was not found"))
+        self.assertIn("不可达", _clean_error("Unreachable"))
 
 
 class SendPayloadTest(unittest.IsolatedAsyncioTestCase):
@@ -349,6 +529,34 @@ class PrinterSessionTest(unittest.IsolatedAsyncioTestCase):
         await printer.print_job(bytes(4000))
         self.assertEqual(len(sleeper.calls), 1)
         self.assertAlmostEqual(sleeper.calls[0], 0.5, places=3)
+
+    async def test_hanging_notify_bind_does_not_block_print(self):
+        class HangingNotifyClient(FakeClient):
+            async def start_notify(self, _uuid, _callback) -> None:
+                await asyncio.sleep(5)
+
+        client = HangingNotifyClient(mtu=185)
+        printer, _connector, sleeper = self._printer([client])
+        original = ble_worker.NOTIFY_TIMEOUT
+        ble_worker.NOTIFY_TIMEOUT = 0.01
+        try:
+            await printer.connect()
+            self.assertFalse(printer.has_notify)
+            await printer.print_job(bytes(100))
+        finally:
+            ble_worker.NOTIFY_TIMEOUT = original
+        self.assertEqual(len(sleeper.calls), 1)  # 退回按字节估收尾
+
+    async def test_on_sent_fires_before_drain(self):
+        client = FakeClient(mtu=185, finish_bytes=100)
+        printer, _connector, _sleeper = self._printer([client])
+        await printer.connect()
+        events: list[str] = []
+        await printer.print_job(
+            bytes(100),
+            on_sent=lambda: events.append("sent"),
+        )
+        self.assertEqual(events, ["sent"])
 
     async def test_second_job_reuses_link(self):
         client = FakeClient(mtu=185, finish_bytes=100)

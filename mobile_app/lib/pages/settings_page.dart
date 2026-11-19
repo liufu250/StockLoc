@@ -1,17 +1,23 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 
 import '../api.dart';
+import '../ai/ai_client.dart';
 import '../cloud/cloud_session.dart';
 import '../cloud/config.dart';
 import '../data/sync_engine.dart';
 import '../install.dart';
 import '../models.dart';
+import '../online_update.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../update.dart';
 import '../update_store.dart';
 import '../widgets.dart';
+import 'ai_settings_page.dart';
 import 'login_page.dart';
 
 /// 安装流程的状态机：没有在装 / 等用户在系统设置里授权 / 已拉起安装器。
@@ -57,6 +63,11 @@ class _SettingsPageState extends State<SettingsPage>
 
   late final PendingUpdateStore _store;
 
+  /// AI 识图接口（拍照识图用）：只显示状态，编辑在单独一页。
+  AiSettings? _ai;
+  bool _aiLoaded = false;
+  static const AiSettingsStore _aiStore = AiSettingsStore();
+
   @override
   void initState() {
     super.initState();
@@ -81,6 +92,22 @@ class _SettingsPageState extends State<SettingsPage>
     _app!.addListener(_onAppChanged);
     _refreshStats();
     _loadQuality();
+    _loadAi();
+  }
+
+  Future<void> _loadAi() async {
+    final settings = await _aiStore.load();
+    if (!mounted) return;
+    setState(() {
+      _ai = settings;
+      _aiLoaded = true;
+    });
+  }
+
+  Future<void> _openAiSettings() async {
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const AiSettingsPage()));
+    await _loadAi();
   }
 
   void _onAppChanged() {
@@ -117,6 +144,8 @@ class _SettingsPageState extends State<SettingsPage>
 
   /// App 启动时先看本地有没有下好的包：有就直接显示「安装更新」，不再下载。
   Future<void> _restorePending() async {
+    // iOS 不允许 App 自己装包（没有 OTA 通道），这一整块只在 Android 生效。
+    if (Platform.isIOS) return;
     final result = await _store.load();
     if (!mounted) return;
     final apk = result.apk;
@@ -170,40 +199,69 @@ class _SettingsPageState extends State<SettingsPage>
     return '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
   }
 
+  /// 查更新：先问电脑（局域网快），再读公网统一清单，谁新用谁。
+  ///
+  /// 两路都失败才报错；只有一路失败就把另一路的结果用上——手机在外面
+  /// 连不上电脑时，靠公网清单也能升级。
   Future<void> _checkUpdate() async {
     final app = AppScope.read(context);
     final api = app.api;
-    if (api == null) return;
     setState(() {
       _checking = true;
       _error = null;
       _hint = null;
     });
-    try {
-      final release = await api.latestAppRelease();
-      if (!mounted) return;
-      setState(() => _checking = false);
-      if (!release.hasUpdateMeta) {
-        setState(() => _hint = '电脑上还没有发布安装包。');
-        return;
+
+    AppRelease? lan;
+    String? lanIssue;
+    if (api != null) {
+      try {
+        lan = await api.latestAppRelease();
+      } on ApiException catch (error) {
+        lanIssue = friendlyError(error);
       }
-      if (!release.isNewerThan(app.versionCode)) {
-        await _discardInstalledPending(app.versionCode);
-        if (!mounted) return;
-        setState(() => _hint = '已是最新版本（${release.versionName}）。');
-        return;
-      }
-      setState(() => _release = release);
-      // 本地已经下过同一个包（sha256 对得上）就直接复用，不再下载。
-      if (await _reusePending(release) && mounted) return;
-      if (await _confirmUpdate(release) && mounted) await _download(release);
-    } on ApiException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _checking = false;
-        _error = friendlyError(error);
-      });
     }
+
+    AppRelease? online;
+    String? onlineIssue;
+    try {
+      online = await fetchOnlineAndroidRelease();
+    } on UpdateException catch (error) {
+      onlineIssue = error.message;
+    }
+
+    if (!mounted) return;
+    setState(() => _checking = false);
+    final release = pickNewerRelease(lan, online);
+    if (release == null) {
+      setState(() {
+        // 电脑那边没发布安装包不算错误，只是还没发包
+        if (lan != null && !lan.hasUpdateMeta && onlineIssue == null) {
+          _hint = '电脑上还没有发布安装包。';
+        } else if (lanIssue != null && onlineIssue != null) {
+          _error = '$lanIssue\n$onlineIssue';
+        } else if (onlineIssue != null) {
+          _error = onlineIssue;
+        } else {
+          _hint = '还没发布新版本。';
+        }
+      });
+      return;
+    }
+    if (!release.hasUpdateMeta) {
+      setState(() => _hint = '电脑上还没有发布安装包。');
+      return;
+    }
+    if (!release.isNewerThan(app.versionCode)) {
+      await _discardInstalledPending(app.versionCode);
+      if (!mounted) return;
+      setState(() => _hint = '已是最新版本（${release.versionName}）。');
+      return;
+    }
+    setState(() => _release = release);
+    // 本地已经下过同一个包（sha256 对得上）就直接复用，不再下载。
+    if (await _reusePending(release) && mounted) return;
+    if (await _confirmUpdate(release) && mounted) await _download(release);
   }
 
   /// 已经装上这一版时，把过期的待安装记录清掉。
@@ -284,16 +342,26 @@ class _SettingsPageState extends State<SettingsPage>
 
   Future<void> _download(AppRelease release) async {
     final api = AppScope.read(context).api;
-    if (api == null) return;
+    // 公网清单给的是绝对 https 地址：单独开一个 http.Client，不带配对 token。
+    final online = release.downloadUrl.startsWith('https://') ||
+        release.downloadUrl.startsWith('http://');
+    if (!online && api == null) {
+      setState(() => _error = '没有连上电脑，无法下载安装包。');
+      return;
+    }
     setState(() {
       _downloading = true;
       _error = null;
       _hint = null;
       _progress = null;
     });
+    final client = online ? http.Client() : null;
     try {
+      final downloader = client == null
+          ? ApkDownloader(api)
+          : ApkDownloader(api, opener: httpDownloadOpener(client));
       // 进度回调在下载器里已经按 200ms / 1MB 节流，不会每个分片都重建整页。
-      final apk = await ApkDownloader(api).download(
+      final apk = await downloader.download(
         release,
         onProgress: (progress) {
           if (mounted) setState(() => _progress = progress);
@@ -338,6 +406,8 @@ class _SettingsPageState extends State<SettingsPage>
         _downloading = false;
         _error = '下载失败（$error）。';
       });
+    } finally {
+      client?.close();
     }
   }
 
@@ -928,6 +998,62 @@ class _SettingsPageState extends State<SettingsPage>
         ],
         const SizedBox(height: 10),
         SectionCard(
+          title: 'AI 识图',
+          trailing: _aiLoaded
+              ? Text(
+                  (_ai?.configured ?? false) ? '已配置' : '未配置',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: (_ai?.configured ?? false)
+                        ? AppColors.ok
+                        : AppColors.placeholder,
+                  ),
+                )
+              : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '拍照识图入库、拍照入待入库、拍照重排都用这个接口；'
+                '识别在手机上进行，没连电脑也能用。',
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+              if ((_ai?.configured ?? false)) ...[
+                const SizedBox(height: 6),
+                KvRow(label: '接口地址', value: _ai!.baseUrl, mono: true),
+                KvRow(label: '模型', value: _ai!.model, mono: true),
+                KvRow(
+                  label: 'API Key',
+                  value: _ai!.apiKey.trim().isEmpty
+                      ? '（不填，接口不需要 Key）'
+                      : _ai!.maskedKey,
+                  mono: _ai!.apiKey.trim().isNotEmpty,
+                ),
+              ] else ...[
+                const SizedBox(height: 6),
+                Text(
+                  '还没有配置。填上 OpenAI 兼容的接口地址、视觉模型和 API Key 就能拍。',
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.5,
+                    color: AppColors.placeholder,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              FilledButton.tonalIcon(
+                onPressed: _openAiSettings,
+                icon: const Icon(Icons.tune_rounded, size: 18),
+                label: Text(
+                  (_ai?.configured ?? false) ? '修改 AI 接口' : '设置 AI 接口',
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        SectionCard(
           title: '焊接 3D 画质',
           child: Column(
             children: [
@@ -995,74 +1121,91 @@ class _SettingsPageState extends State<SettingsPage>
                 label: '当前版本',
                 value: '${app.versionName}（${app.versionCode}）',
               ),
-              if (_release != null) ...[
-                KvRow(
-                  label: '新版本',
-                  value:
-                      '${_release!.versionName}'
-                      '（${_release!.versionCode}）· ${_release!.sizeText}',
-                ),
-                if (_release!.notes.trim().isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4, bottom: 2),
-                    child: Text(
-                      _release!.notes.trim(),
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.5,
-                        color: AppColors.text,
+              if (Platform.isIOS)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    'iOS 版的更新走 App Store / TestFlight，App 内不下载安装包。',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.5,
+                      color: AppColors.muted,
+                    ),
+                  ),
+                )
+              else ...[
+                if (_release != null) ...[
+                  KvRow(
+                    label: '新版本',
+                    value:
+                        '${_release!.versionName}'
+                        '（${_release!.versionCode}）· ${_release!.sizeText}',
+                  ),
+                  if (_release!.notes.trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4, bottom: 2),
+                      child: Text(
+                        _release!.notes.trim(),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.5,
+                          color: AppColors.text,
+                        ),
                       ),
+                    ),
+                ],
+                if (_downloading) ...[
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: LinearProgressIndicator(
+                      value: _progress?.fraction,
+                      minHeight: 6,
+                      backgroundColor: AppColors.lineSoft,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _progress?.text ?? '准备下载…',
+                    style: TextStyle(fontSize: 12, color: AppColors.muted),
+                  ),
+                ],
+                if (_hint != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _hint!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.5,
+                      color: AppColors.muted,
+                    ),
+                  ),
+                ],
+                if (_error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _error!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.5,
+                      color: AppColors.danger,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: _updateAction,
+                  child: Text(_updateLabel),
+                ),
+                if ((_release != null || _pending != null) && !_downloading)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: TextButton(
+                      onPressed: _checkUpdate,
+                      child: const Text('重新检查'),
                     ),
                   ),
               ],
-              if (_downloading) ...[
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(3),
-                  child: LinearProgressIndicator(
-                    value: _progress?.fraction,
-                    minHeight: 6,
-                    backgroundColor: AppColors.lineSoft,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  _progress?.text ?? '准备下载…',
-                  style: TextStyle(fontSize: 12, color: AppColors.muted),
-                ),
-              ],
-              if (_hint != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _hint!,
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.5,
-                    color: AppColors.muted,
-                  ),
-                ),
-              ],
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.5,
-                    color: AppColors.danger,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 12),
-              FilledButton(onPressed: _updateAction, child: Text(_updateLabel)),
-              if ((_release != null || _pending != null) && !_downloading)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: TextButton(
-                    onPressed: _checkUpdate,
-                    child: const Text('重新检查'),
-                  ),
-                ),
             ],
           ),
         ),

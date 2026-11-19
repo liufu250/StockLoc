@@ -307,7 +307,7 @@ def save_local_mode(*, base_url: str = "", library: str = "default") -> DavSetti
     """选「仅本机使用」：记住这个选择，但不留下任何账号/密码。
 
     下次启动 ``ensure_login`` 看到 ``local_only`` 就直接进主窗口；
-    主窗口的「设置 → 登录并同步…」会重新走登录并清掉这个标记。
+    主窗口的「设置」页「登录并同步…」会重新走登录并清掉这个标记。
     """
     settings = DavSettings(
         enabled=False,

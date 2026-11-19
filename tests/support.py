@@ -7,10 +7,35 @@
 from __future__ import annotations
 
 import os
+import secrets
+import tempfile
 
 # 必须在创建 QApplication 之前设置：offscreen 插件不往桌面画窗口，
 # 测试里即使有人 show() 也看不见、不抢焦点，不会打断正在用电脑的人。
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+def _mkdtemp(suffix=None, prefix=None, dir=None):
+    """建临时目录：用 os.makedirs 而不是 tempfile 的 mode=0o700。
+
+    Windows 上 tempfile.mkdtemp 会按 0o700 建目录，NTFS 继承的访问权整个丢掉，
+    随后 sqlite 在受限（沙箱）进程里写这个目录就会被拒绝。
+    用 os.makedirs 建，权限照常继承父目录，测试里能正常读写。
+    """
+    parent = dir or tempfile.gettempdir()
+    os.makedirs(parent, exist_ok=True)
+    while True:
+        name = os.path.join(
+            parent, (prefix or "tmp") + secrets.token_hex(8) + (suffix or "")
+        )
+        try:
+            os.makedirs(name)
+        except FileExistsError:
+            continue
+        return name
+
+
+tempfile.mkdtemp = _mkdtemp
 
 _installed = False
 

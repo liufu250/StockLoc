@@ -632,6 +632,109 @@ class BOMClientTests(unittest.TestCase):
         self.assertEqual(skipped, ["合计"])
         self.assertIn('"rows"', raw)
 
+    def test_match_bom_returns_inventory_picks(self):
+        from stockloc.ai_client import AIClient
+
+        class Fake(AIClient):
+            def _chat(self, text, image=None, max_tokens=1200, max_side=2048, on_chunk=None, on_reason=None, extra=None):
+                assert "10K-0603" in text
+                assert "库存清单" in text
+                assert "10K" in text
+                return (
+                    '{"matches":[{"child":"10K-0603","stock_pn":"10K",'
+                    '"reason":"同值同封装"},{"child":"X","stock_pn":""}]}'
+                )
+
+        matches, raw = Fake(
+            AISettings(True, "http://127.0.0.1/v1", "vl", "")
+        ).match_bom(
+            [
+                {
+                    "child": "10K-0603",
+                    "name": "贴片电阻",
+                    "package": "0603",
+                    "qty": 6,
+                }
+            ],
+            "料号 | 名称 | 封装\n- 10K | 贴片电阻 | 0603",
+        )
+        self.assertEqual(
+            matches,
+            [
+                {
+                    "child": "10K-0603",
+                    "stock_pn": "10K",
+                    "reason": "同值同封装",
+                }
+            ],
+        )
+        self.assertIn('"matches"', raw)
+
+
+class TextThinkingTests(unittest.TestCase):
+    def _client(self, level: str, fail_first: bool = False):
+        from stockloc.ai_client import AIClient
+
+        class Fake(AIClient):
+            def __init__(self, settings):
+                super().__init__(settings)
+                self.extras = []
+
+            def _chat(self, text, image=None, max_tokens=1200, max_side=2048, on_chunk=None, on_reason=None, extra=None):
+                self.extras.append(extra)
+                if fail_first and len(self.extras) == 1:
+                    raise AIError("HTTP 400: unknown field thinking")
+                return "ok"
+
+        return Fake(
+            AISettings(
+                True,
+                "http://127.0.0.1/v1",
+                "vl",
+                "",
+                thinking=level,
+            )
+        )
+
+    def test_text_chat_sends_configured_level(self):
+        client = self._client("low")
+        self.assertEqual(client._text_chat("x", max_tokens=100), "ok")
+        self.assertEqual(client.extras, [{"reasoning_effort": "low"}])
+
+    def test_text_chat_high_sends_no_extra(self):
+        client = self._client("high")
+        self.assertEqual(client._text_chat("x", max_tokens=100), "ok")
+        self.assertEqual(client.extras, [None])
+
+    def test_text_chat_falls_back_when_param_unsupported(self):
+        client = self._client("off", fail_first=True)
+        self.assertEqual(client._text_chat("x", max_tokens=100), "ok")
+        self.assertEqual(
+            client.extras,
+            [{"thinking": {"type": "disabled"}}, None],
+        )
+
+    def test_parse_bom_uses_configured_thinking(self):
+        from stockloc.ai_client import AIClient
+
+        class Fake(AIClient):
+            def __init__(self, settings):
+                super().__init__(settings)
+                self.extras = []
+
+            def _chat(self, text, image=None, max_tokens=1200, max_side=2048, on_chunk=None, on_reason=None, extra=None):
+                self.extras.append(extra)
+                return '{"rows":[{"child":"10K-0603","qty":1}]}'
+
+        client = Fake(
+            AISettings(
+                True, "http://127.0.0.1/v1", "vl", "", thinking="low"
+            )
+        )
+        rows, _raw, _skipped = client.parse_bom("P,10K-0603,1", "P")
+        self.assertEqual(rows[0][1], "10K-0603")
+        self.assertEqual(client.extras, [{"reasoning_effort": "low"}])
+
 
 class OrderCleanTests(unittest.TestCase):
     def test_variants_are_not_merged(self):

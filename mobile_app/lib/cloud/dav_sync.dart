@@ -125,6 +125,8 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
         }
       }
       await ops.collectOutbox();
+      // 手机上的焊接进度（勾选/扣减）也进同一条 op 流，电脑能接着焊
+      await ops.publishWeldRecords();
       await ops.finishPublishedOutbox();
       await _publish(device);
       await _pull(device);
@@ -314,7 +316,7 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
       final raw = Map<String, dynamic>.from(decoded);
       // 比本机新的 op 版本：不应用、也不越过它（读端保守，等升级）。
       final version = raw['v'];
-      if (version is int && version > 1) return null;
+      if (version is int && version > kDavSchemaVersion) return null;
       final validated = _validate(raw, device, first);
       if (validated == null) {
         final seq = raw['seq'];
@@ -333,7 +335,9 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
     int first,
   ) {
     final version = raw['v'];
-    if (version is! int || version < 1 || version > 1) return null;
+    // v2 = 板子库 / 焊接进度（桌面端 OP_SCHEMA_VERSION=2）。手机支持到 2；
+    // 更老的手机（只认 1）遇到 2 会停在原地提示升级，不会跳过并推进游标。
+    if (version is! int || version < 1 || version > kDavSchemaVersion) return null;
     final seq = raw['seq'];
     if (seq is! int || seq < first || seq >= first + kDavSegmentMaxOps) {
       return null;
@@ -355,6 +359,8 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
       'parts' => kDavPartFields,
       'bom' => const {'qty'},
       'pending' => const {'qty'},
+      'boards' => kDavBoardFields,
+      'weld' => kDavWeldFields,
       _ => null,
     };
     if (fields == null) return null;
@@ -371,6 +377,8 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
       'slots' => const ['box', 'row', 'col'],
       'parts' => const ['pn'],
       'bom' => const ['parent', 'child'],
+      'boards' => const ['uid'],
+      'weld' => const ['board'],
       _ => const ['pn'],
     };
     for (final name in required) {
@@ -391,6 +399,11 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
     }
     if (kind == 'delta' && tbl == 'slots' && field == 'qty') {
       if (raw['delta'] is! num) return null;
+    }
+    if ((tbl == 'boards' || tbl == 'weld') &&
+        (kind == 'create' || kind == 'adopt' || kind == 'set' || kind == 'baseline') &&
+        raw['new'] is! Map) {
+      return null;
     }
 
     return {

@@ -1,7 +1,8 @@
-﻿"""SQLite 数据层：盒子 / 格位 / 物料 / BOM。"""
+"""SQLite 数据层：盒子 / 格位 / 物料 / BOM。"""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -67,6 +68,27 @@ CREATE TABLE IF NOT EXISTS bom (
     child  TEXT NOT NULL,
     qty    REAL NOT NULL DEFAULT 1,
     UNIQUE (parent, child)
+);
+CREATE TABLE IF NOT EXISTS bom_boards (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    root       TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT '',
+    kind       TEXT NOT NULL DEFAULT 'bom',
+    rows_json  TEXT NOT NULL DEFAULT '[]',
+    image      BLOB,
+    uid        TEXT NOT NULL DEFAULT '',
+    image_sha1 TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS weld_marks (
+    board  TEXT PRIMARY KEY,
+    record TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS bom_board_images (
+    sha1  TEXT PRIMARY KEY,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    data  BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS pending_batches (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -250,6 +272,35 @@ class PendingBatch:
 
 
 @dataclass(frozen=True)
+class BomBoard:
+    """一份存起来的 BOM（板子）。名字可以重复，靠 created_at 区分。
+
+    ``uid`` 是跨设备标识（同步用，本地自增 ``id`` 不进 op）；老库里空字符串，
+    打开数据库时按 ``id`` 回填（见 ``_backfill_board_uids``）。``image_sha1``
+    是板图的哈希，图片本身存在 ``bom_board_images``，重放只需要这个哈希。
+    """
+
+    id: int
+    name: str
+    created_at: str
+    root: str = ""
+    source: str = ""
+    kind: str = "bom"
+    rows: int = 0
+    has_image: bool = False
+    uid: str = ""
+    image_sha1: str = ""
+
+    @property
+    def label(self) -> str:
+        return f"{self.name}　{self.created_at}"
+
+    @property
+    def kind_text(self) -> str:
+        return "焊接" if self.kind == "weld" else "BOM"
+
+
+@dataclass(frozen=True)
 class Slot:
     box_id: int
     box: str
@@ -391,6 +442,22 @@ class Store(OplogMixin):
                 self.conn.execute(
                     f"ALTER TABLE stock_log ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
                 )
+        board_columns = {
+            r[1] for r in self.conn.execute("PRAGMA table_info(bom_boards)")
+        }
+        if "image" not in board_columns:
+            # 板图（焊接辅助抓下来的缩略图）；老库补一列，纯 BOM 档案留空
+            self.conn.execute("ALTER TABLE bom_boards ADD COLUMN image BLOB")
+        for name, ddl in (
+            ("uid", "TEXT NOT NULL DEFAULT ''"),
+            ("image_sha1", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if name not in board_columns:
+                self.conn.execute(f"ALTER TABLE bom_boards ADD COLUMN {name} {ddl}")
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_bom_boards_uid"
+            " ON bom_boards(uid) WHERE uid<>''"
+        )
         self.conn.commit()
 
         # ops 追加日志：设备标识 + 老库迁移（uid 回填、已有行转 adopt op）
@@ -726,6 +793,20 @@ class Store(OplogMixin):
         self._record_part_diff("补全料号", pn, before, self.part(pn))
         self._commit()
 
+    def set_part_name(self, pn: str, name: str) -> None:
+        """只改名称/类型（BOM 页双击改类型用），其它档案字段保持不动。"""
+        pn = pn.strip()
+        if not pn:
+            return
+        before = self.part(pn)
+        value = name.strip()
+        if before is None:
+            self.conn.execute("INSERT INTO parts(pn, name) VALUES(?,?)", (pn, value))
+        else:
+            self.conn.execute("UPDATE parts SET name=? WHERE pn=?", (value, pn))
+        self._record_part_diff("改料号名称", pn, before, self.part(pn))
+        self._commit()
+
     def part(self, pn: str) -> dict | None:
         r = self.conn.execute("SELECT * FROM parts WHERE pn=?", (pn.strip(),)).fetchone()
         return dict(r) if r else None
@@ -968,6 +1049,67 @@ class Store(OplogMixin):
         self._commit()
         return count
 
+    def replace_bom_child(self, old_child: str, new_child: str) -> float:
+        """把所有 BOM 里的 old_child 换成 new_child，用量原样保留。
+
+        同一块板子已经有 new_child 时数量相加、删掉旧行（表上
+        UNIQUE(parent, child) 不允许两行同名子件）。返回合并后的用量。
+        """
+        old_child = old_child.strip()
+        new_child = new_child.strip()
+        if not old_child or not new_child or old_child == new_child:
+            return 0.0
+        rows = self.conn.execute(
+            "SELECT parent, qty FROM bom WHERE child=? ORDER BY id", (old_child,)
+        ).fetchall()
+        if not rows:
+            return 0.0
+        changes: list[OpChange] = []
+        total = 0.0
+        for r in rows:
+            parent = r["parent"]
+            qty = float(r["qty"])
+            existing = self.conn.execute(
+                "SELECT qty FROM bom WHERE parent=? AND child=?", (parent, new_child)
+            ).fetchone()
+            if existing is None:
+                self.conn.execute(
+                    "UPDATE bom SET child=? WHERE parent=? AND child=?",
+                    (new_child, parent, old_child),
+                )
+                changes.append(
+                    OpChange(
+                        "bom",
+                        {"parent": parent, "child": old_child},
+                        "child",
+                        old_child,
+                        new_child,
+                    )
+                )
+                total += qty
+            else:
+                merged = float(existing["qty"]) + qty
+                self.conn.execute(
+                    "DELETE FROM bom WHERE parent=? AND child=?", (parent, old_child)
+                )
+                self.conn.execute(
+                    "UPDATE bom SET qty=? WHERE parent=? AND child=?",
+                    (merged, parent, new_child),
+                )
+                changes.append(
+                    OpChange(
+                        "bom",
+                        {"parent": parent, "child": new_child},
+                        "qty",
+                        float(existing["qty"]),
+                        merged,
+                    )
+                )
+                total += merged
+        self._record_ops("替换 BOM 物料", changes)
+        self._commit()
+        return round(total, 6)
+
     def clear_bom(self) -> None:
         changes = [
             OpChange(
@@ -998,6 +1140,392 @@ class Store(OplogMixin):
             "SELECT DISTINCT parent FROM bom ORDER BY parent COLLATE NOCASE"
         ).fetchall()
         return [r["parent"] for r in rows]
+
+    # ---------------- BOM 档案（多份板子） ----------------
+    @staticmethod
+    def _board_row(row: object) -> dict:
+        """档案行统一成 dict：分析用 parent/child/qty，焊接用 refs/value/model。"""
+        if isinstance(row, dict):
+            item = dict(row)
+            item['parent'] = str(item.get('parent') or '')
+            item['child'] = str(item.get('child') or '')
+            try:
+                item['qty'] = float(item.get('qty') or 0)
+            except (TypeError, ValueError):
+                item['qty'] = 0.0
+            refs = item.get('refs')
+            item['refs'] = [str(ref) for ref in refs] if isinstance(refs, list) else []
+            for name in ('value', 'model', 'footprint', 'name'):
+                item[name] = str(item.get(name) or '')
+            return item
+        parent, child, qty = row  # type: ignore[misc]
+        return {
+            'parent': str(parent),
+            'child': str(child),
+            'qty': float(qty),
+            'refs': [],
+            'value': '',
+            'model': '',
+            'footprint': '',
+            'name': '',
+        }
+
+    # 板子库的列（查询与重放共用一份，避免两处漏字段）
+    _BOARD_COLUMNS = (
+        'id, uid, name, created_at, root, source, kind,'
+        ' json_array_length(rows_json) AS rows,'
+        ' ((image IS NOT NULL AND length(image) > 0) OR image_sha1<>\'\') AS has_image,'
+        ' image_sha1'
+    )
+
+    def _board_payload(self, board_id: int) -> dict:
+        """整份档案的可同步快照（不含图片字节，只带 sha1）。"""
+        row = self.conn.execute(
+            'SELECT name, created_at, root, source, kind, rows_json, image_sha1'
+            ' FROM bom_boards WHERE id=?',
+            (int(board_id),),
+        ).fetchone()
+        if row is None:
+            return {}
+        return {
+            'name': row['name'],
+            'created_at': row['created_at'],
+            'root': row['root'] or '',
+            'source': row['source'] or '',
+            'kind': 'weld' if row['kind'] == 'weld' else 'bom',
+            'rows_json': row['rows_json'] or '[]',
+            'image': row['image_sha1'] or '',
+        }
+
+    def _record_board_diff(
+        self,
+        action: str,
+        board_id: int,
+        before: dict | None,
+        after: dict | None,
+        *,
+        uid: str = '',
+    ) -> None:
+        """板子档案按整份快照记 op（板子很少，不必逐字段）。"""
+        if after is None:
+            if before:
+                self._record_ops(
+                    action,
+                    [
+                        OpChange(
+                            'boards',
+                            {'uid': uid},
+                            '',
+                            dict(before),
+                            MISSING,
+                            'del',
+                        )
+                    ],
+                )
+            return
+        if before is None:
+            self._record_ops(
+                action,
+                [OpChange('boards', {'uid': uid}, '', MISSING, dict(after), 'create')],
+            )
+            return
+        changes = [
+            OpChange('boards', {'uid': uid}, '', dict(before), dict(after), 'set')
+            for _ in (0,)
+            if dict(before) != dict(after)
+        ]
+        self._record_ops(action, changes)
+
+    def _store_board_image(self, data: bytes | None) -> str:
+        """板图入库（内容寻址）：返回 sha1；空字节返回空串。"""
+        if not data:
+            return ''
+        sha1 = hashlib.sha1(data).hexdigest()
+        self.conn.execute(
+            'INSERT OR IGNORE INTO bom_board_images(sha1, bytes, data) VALUES(?,?,?)',
+            (sha1, len(data), data),
+        )
+        return sha1
+
+    def add_bom_board(
+        self,
+        name: str,
+        rows: Iterable[object],
+        root: str = '',
+        source: str = '',
+        kind: str = 'bom',
+        created_at: str | None = None,
+        image: bytes | None = None,
+    ) -> int:
+        """把一份 BOM 存进档案库；名字允许重复，时间用来区分。"""
+        items = [self._board_row(row) for row in rows]
+        if not items:
+            raise ValueError('BOM 是空的，没法存档案')
+        title = (name or '').strip() or '未命名 BOM'
+        stamp = created_at or datetime.now().strftime('%Y-%m-%d %H:%M')
+        uid = uuid4().hex
+        sha1 = self._store_board_image(image)
+        cur = self.conn.execute(
+            'INSERT INTO bom_boards'
+            ' (name, created_at, root, source, kind, rows_json, image, uid, image_sha1)'
+            ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (
+                title,
+                stamp,
+                (root or '').strip(),
+                source or '',
+                'weld' if kind == 'weld' else 'bom',
+                json.dumps(items, ensure_ascii=False),
+                image or None,
+                uid,
+                sha1,
+            ),
+        )
+        board_id = int(cur.lastrowid or 0)
+        self._record_board_diff(
+            '存板子档案', board_id, None, self._board_payload(board_id), uid=uid
+        )
+        self._commit()
+        return board_id
+
+    def bom_boards(self, search: str = '', kind: str = '') -> list[BomBoard]:
+        sql = f'SELECT {self._BOARD_COLUMNS} FROM bom_boards'
+        where: list[str] = []
+        args: list[str] = []
+        keyword = search.strip()
+        if keyword:
+            where.append(
+                '(name LIKE ? OR root LIKE ? OR source LIKE ? OR created_at LIKE ?)'
+            )
+            args += [f'%{keyword}%'] * 4
+        if kind:
+            where.append('kind = ?')
+            args.append(kind)
+        if where:
+            sql += ' WHERE ' + ' AND '.join(where)
+        sql += ' ORDER BY created_at DESC, id DESC'
+        rows = self.conn.execute(sql, tuple(args)).fetchall()
+        return [self._board_from_row(r) for r in rows]
+
+    @staticmethod
+    def _board_from_row(r: sqlite3.Row) -> BomBoard:
+        keys = r.keys()
+        return BomBoard(
+            id=int(r['id']),
+            name=r['name'],
+            created_at=r['created_at'],
+            root=r['root'] or '',
+            source=r['source'] or '',
+            kind=r['kind'] or 'bom',
+            rows=int(r['rows'] or 0),
+            has_image=bool(r['has_image']),
+            uid=(r['uid'] or '') if 'uid' in keys else '',
+            image_sha1=(r['image_sha1'] or '') if 'image_sha1' in keys else '',
+        )
+
+    def bom_board(self, board_id: int) -> BomBoard | None:
+        row = self.conn.execute(
+            f'SELECT {self._BOARD_COLUMNS} FROM bom_boards WHERE id=?',
+            (int(board_id),),
+        ).fetchone()
+        return self._board_from_row(row) if row is not None else None
+
+    def bom_board_by_uid(self, uid: str) -> BomBoard | None:
+        """同步重放/手机端按 uid 找档案（自增 id 不进 op）。"""
+        if not uid:
+            return None
+        row = self.conn.execute(
+            f'SELECT {self._BOARD_COLUMNS} FROM bom_boards WHERE uid=?',
+            (str(uid),),
+        ).fetchone()
+        return self._board_from_row(row) if row is not None else None
+
+    def bom_board_image(self, board_id: int) -> bytes | None:
+        """库里的板图（PNG）；没有图（还没截到 / 纯 BOM 档案）就返回 None。"""
+        row = self.conn.execute(
+            'SELECT image, image_sha1 FROM bom_boards WHERE id=?', (int(board_id),)
+        ).fetchone()
+        if row is None:
+            return None
+        data = bytes(row['image']) if row['image'] is not None else b''
+        if not data and row['image_sha1']:
+            # 板图是从别的设备同步来的：字节在内容寻址表里
+            cached = self.conn.execute(
+                'SELECT data FROM bom_board_images WHERE sha1=?', (row['image_sha1'],)
+            ).fetchone()
+            if cached is not None:
+                data = bytes(cached['data'])
+        return data or None
+
+    def board_image_bytes(self, sha1: str) -> bytes | None:
+        """内容寻址的板图字节；没有就 None（照片通道还没补齐时就是这种）。"""
+        if not sha1:
+            return None
+        row = self.conn.execute(
+            'SELECT data FROM bom_board_images WHERE sha1=?', (str(sha1),)
+        ).fetchone()
+        return bytes(row['data']) if row is not None and row['data'] else None
+
+    def cache_board_image(self, sha1: str, data: bytes) -> None:
+        """从同步盘补回来的板图字节入内容寻址表；不动档案、不记 op。"""
+        if not data or not sha1:
+            return
+        self.conn.execute(
+            'INSERT OR IGNORE INTO bom_board_images(sha1, bytes, data) VALUES(?,?,?)',
+            (str(sha1), len(data), data),
+        )
+        self.conn.commit()
+
+    def missing_board_images(self) -> dict[str, str]:
+        """本机缺字节、只有 sha1 的板图：{sha1: 所在 board uid}（同步时据此补齐）。"""
+        out: dict[str, str] = {}
+        for row in self.conn.execute(
+            'SELECT uid, image_sha1 FROM bom_boards'
+            " WHERE image_sha1<>'' AND (image IS NULL OR length(image)=0)"
+        ):
+            out[str(row['image_sha1'])] = str(row['uid'])
+        return out
+
+    def set_bom_board_image(self, board_id: int, data: bytes | None) -> None:
+        """写/清板图（焊接辅助抓到 3D 画布后调用）；空字节等于抹掉。"""
+        board = self.bom_board(board_id)
+        before = self._board_payload(board_id)
+        sha1 = self._store_board_image(data)
+        self.conn.execute(
+            'UPDATE bom_boards SET image=?, image_sha1=? WHERE id=?',
+            (data or None, sha1, int(board_id)),
+        )
+        after = self._board_payload(board_id)
+        self._record_board_diff(
+            '更新板图', board_id, before, after, uid=(board.uid if board else '')
+        )
+        self._commit()
+
+    def bom_board_items(self, board_id: int) -> list[dict]:
+        """档案原始行（dict）：焊接辅助据此还原位号/值/封装。"""
+        row = self.conn.execute(
+            'SELECT rows_json FROM bom_boards WHERE id=?', (int(board_id),)
+        ).fetchone()
+        if row is None:
+            return []
+        return self.board_items_from_json(row['rows_json'])
+
+    @staticmethod
+    def board_items_from_json(text: str) -> list[dict]:
+        try:
+            items = json.loads(text or '[]')
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(items, list):
+            return []
+        return [Store._board_row(item) for item in items]
+
+    def bom_board_rows(self, board_id: int) -> list[tuple[str, str, float]]:
+        """档案里能参与分析的行（parent, child, qty）。"""
+        return [
+            (item['parent'], item['child'], float(item['qty']))
+            for item in self.bom_board_items(board_id)
+            if item['child']
+        ]
+
+    def rename_bom_board(self, board_id: int, name: str) -> None:
+        title = (name or '').strip()
+        if not title:
+            return
+        board = self.bom_board(board_id)
+        before = self._board_payload(board_id)
+        self.conn.execute(
+            'UPDATE bom_boards SET name=? WHERE id=?', (title, int(board_id))
+        )
+        after = self._board_payload(board_id)
+        if before != after:
+            self._record_board_diff(
+                '重命名板子', board_id, before, after, uid=(board.uid if board else '')
+            )
+        self._commit()
+
+    def delete_bom_board(self, board_id: int) -> None:
+        board = self.bom_board(board_id)
+        before = self._board_payload(board_id)
+        self.conn.execute('DELETE FROM bom_boards WHERE id=?', (int(board_id),))
+        if before:
+            self._record_board_diff(
+                '删除板子', board_id, before, None, uid=(board.uid if board else '')
+            )
+        self._commit()
+
+    def load_bom_board(self, board_id: int) -> int:
+        """把档案里的行写回当前 BOM 表（覆盖），返回写入行数。"""
+        rows = self.bom_board_rows(board_id)
+        if not rows:
+            return 0
+        self.add_bom_rows(rows, replace=True)
+        return len(rows)
+
+    # ---------------- 焊接进度（进同步） ----------------
+    # 一块板一条记录，键是「板子标识」（`weld_state.board_key`：整份 BOM 的行
+    # token 排序后取 sha256 前 16 位）。值是一整条进度的 JSON 文本：勾选、扣减
+    # 记录、已焊接、跳过、活动库位。焊在手机上、电脑上都能接着焊同一块板。
+    def weld_record(self, board: str) -> dict | None:
+        """一条焊接进度（解析好的 dict）；没有就 None。"""
+        row = self.conn.execute(
+            'SELECT record FROM weld_marks WHERE board=?', (str(board),)
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            data = json.loads(row['record'] or '{}')
+        except json.JSONDecodeError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def weld_records(self) -> dict[str, dict]:
+        """全部焊接进度（板子标识 → 记录）；焊接页与手机端共用。"""
+        out: dict[str, dict] = {}
+        for row in self.conn.execute('SELECT board, record FROM weld_marks'):
+            try:
+                data = json.loads(row['record'] or '{}')
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict):
+                out[str(row['board'])] = data
+        return out
+
+    def set_weld_record(self, board: str, record: dict | None) -> None:
+        """写/清一条焊接进度（空记录等于删掉这块板的进度），并记 op。"""
+        key = str(board or '')
+        if not key:
+            return
+        before = self.weld_record(key)
+        text = json.dumps(record, ensure_ascii=False, sort_keys=True) if record else ''
+        if record:
+            self.conn.execute(
+                'INSERT INTO weld_marks(board, record) VALUES(?,?)'
+                ' ON CONFLICT(board) DO UPDATE SET record=excluded.record',
+                (key, text),
+            )
+        else:
+            self.conn.execute('DELETE FROM weld_marks WHERE board=?', (key,))
+        after = self.weld_record(key)
+        if before is None and after is None:
+            self._commit()
+            return
+        if before is None:
+            self._record_ops(
+                '焊接进度',
+                [OpChange('weld', {'board': key}, '', MISSING, dict(after or {}), 'create')],
+            )
+        elif after is None:
+            self._record_ops(
+                '焊接进度',
+                [OpChange('weld', {'board': key}, '', dict(before), MISSING, 'del')],
+            )
+        elif before != after:
+            self._record_ops(
+                '焊接进度',
+                [OpChange('weld', {'board': key}, 'record', before, after, 'set')],
+            )
+        self._commit()
 
     # ---------------- 待入库 ----------------
     @staticmethod
@@ -1460,6 +1988,135 @@ class Store(OplogMixin):
                 label,
                 [(b, x, y, cur, bef) for (b, x, y), (cur, bef) in merged.items()],
             )
+        return len(merged), skipped
+
+    def undo_stock_rows(self, ids: Iterable[int]) -> tuple[int, int]:
+        """按变动记录行撤销整批，返回 (已恢复, 跳过)。
+
+        和 ``undo_stock_batches`` 的区别：整批只写**一条**合并撤销记录（带自己的
+        batch）；被撤销的原记录标成 ``undone=1``，同一批再撤一次返回 ``(0, 0)``。
+        格位回滚仍走 ``_write_slot``，op 归到撤销记录那个 batch，库存数字不直接
+        UPDATE。只有格位还是变动后的样子（料号、数量都没再动过）才回滚；
+        单格批次写成普通记录，多格批次写成一条汇总记录（影响处数放在 label）。
+        """
+        wanted = list(dict.fromkeys(int(i) for i in ids))
+        if not wanted:
+            return 0, 0
+        marks = ",".join("?" * len(wanted))
+        rows = self.conn.execute(
+            f"SELECT * FROM stock_log WHERE id IN ({marks}) AND undone=0"
+            " ORDER BY id DESC",
+            wanted,
+        ).fetchall()
+        if not rows:
+            return 0, 0
+
+        merged: dict[tuple[int, int, int], tuple[dict | None, dict | None]] = {}
+        skipped = 0
+        action = "撤销「" + (rows[0]["action"] or "库存变动") + "」"
+        for r in rows:
+            if not r["before_json"] and not r["after_json"]:
+                skipped += 1
+                continue
+            before = json.loads(r["before_json"]) if r["before_json"] else None
+            after = json.loads(r["after_json"]) if r["after_json"] else None
+            current = self.slot_state(r["box_id"], r["row"], r["col"])
+            if stock_key(current) != stock_key(after):
+                skipped += 1
+                continue
+            self._write_slot(r["box_id"], r["row"], r["col"], before, "撤销")
+            slot = (r["box_id"], r["row"], r["col"])
+            merged[slot] = (
+                merged[slot][0] if slot in merged else current,
+                before,
+            )
+        self.conn.execute(
+            f"UPDATE stock_log SET undone=1 WHERE id IN ({marks})", wanted
+        )
+        if not merged:
+            self.conn.commit()
+            return 0, skipped
+
+        undo_batch = uuid4().hex
+        # _write_slot 写下的 op 归到这条撤销记录上（和 log_stock 的做法一致）
+        for cell in merged:
+            pending = self._pending_slots.pop(cell, [])
+            if not pending:
+                continue
+            cell_marks = ",".join("?" * len(pending))
+            self.conn.execute(
+                f"UPDATE ops SET batch=?, action=? WHERE op_id IN ({cell_marks})"
+                " AND published=0",
+                [undo_batch, action, *[op_id for op_id, _field in pending]],
+            )
+
+        def qty(state: dict | None) -> float:
+            return 0.0 if state is None or state.get("qty") is None else float(
+                state["qty"]
+            )
+
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if len(merged) == 1:
+            (box_id, row, col), (current, before) = next(iter(merged.items()))
+            box = self.box(box_id)
+            if box is not None:
+                pn = (stock_key(before)[0] or stock_key(current)[0]).strip()
+                self.conn.execute(
+                    "INSERT INTO stock_log(ts, action, batch, box_id, box, row, col,"
+                    " label, pn, name, old_qty, new_qty, before_json, after_json,"
+                    " op_id, device)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        ts,
+                        action,
+                        undo_batch,
+                        int(box_id),
+                        box.name,
+                        int(row),
+                        int(col),
+                        cell_label(int(row), int(col), box.cols, box.blocks),
+                        pn,
+                        (self.part(pn) or {}).get("name", "") if pn else "",
+                        None if current is None else current.get("qty"),
+                        None if before is None else before.get("qty"),
+                        "" if current is None else json.dumps(current, ensure_ascii=False),
+                        "" if before is None else json.dumps(before, ensure_ascii=False),
+                        "",
+                        "",
+                    ),
+                )
+        else:
+            first = rows[0]
+            box = self.box(first["box_id"])
+            net = sum(
+                qty(before) - qty(current)
+                for current, before in merged.values()
+            )
+            self.conn.execute(
+                "INSERT INTO stock_log(ts, action, batch, box_id, box, row, col,"
+                " label, pn, name, old_qty, new_qty, before_json, after_json,"
+                " op_id, device)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    ts,
+                    action,
+                    undo_batch,
+                    int(first["box_id"]),
+                    box.name if box is not None else first["box"],
+                    int(first["row"]),
+                    int(first["col"]),
+                    f"{len(merged)} 处",
+                    "",
+                    "",
+                    None,
+                    net,
+                    "",
+                    "",
+                    "",
+                    "",
+                ),
+            )
+        self.conn.commit()
         return len(merged), skipped
 
     # ---------------- 统计 ----------------

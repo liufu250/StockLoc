@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -24,6 +26,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -38,8 +42,19 @@ from .bom import (
     pending_sort_key,
     split_spec,
 )
+from .inventory_match import (
+    BAD,
+    EXACT,
+    NEAR,
+    SAME,
+    build_catalog,
+    candidates_for,
+    catalog_brief,
+    need_from,
+    validate_ai_match,
+)
 from .store import Box, Slot, Store, cell_label, fmt_qty, spec_lines
-from .ui.ai_thread import AIBomThread
+from .ui.ai_thread import AIBomMatchThread, AIBomThread
 from .categories import (
     NAME_PRESETS,
     OTHER_NAME,
@@ -57,6 +72,10 @@ PRESETS: list[tuple[str, tuple[int, int, int] | None]] = [
     ("28 格 · 7 行 × 4 列", (7, 4, 1)),
     ("28 格 · 4 行 × 7 列", (4, 7, 1)),
 ]
+
+# 窗口关掉时后台线程可能还在等 AI 返回；把线程从窗口上摘下来，等它自己结束，
+# 否则 QThread 会跟着窗口一起被销毁（Qt 会直接报 Destroyed while running）。
+_LIVE_THREADS: set = set()
 
 
 class _QtySpin(QDoubleSpinBox):
@@ -624,10 +643,15 @@ class SlotDialog(QDialog):
 
 
 class BomImportDialog(QDialog):
-    def __init__(self, default_parent: str = "", parent: QWidget | None = None):
+    def __init__(
+        self,
+        default_parent: str = "",
+        parent: QWidget | None = None,
+        store: Store | None = None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("导入 BOM")
-        self.resize(760, 560)
+        self.resize(900, 720)
         self.rows: list[tuple[str, str, float]] = []
         self.meta: dict[str, dict] = {}
         self.errors: list[str] = []
@@ -635,19 +659,35 @@ class BomImportDialog(QDialog):
         self.ai_raw = ""
         self._ai_thread: AIBomThread | None = None
         self._ai_progress: AIProgressDialog | None = None
+        self.store = store
+        self._match_records: list[dict] = []
+        self._match_catalog = []
+        self._match_thread: AIBomMatchThread | None = None
+        self._filling_matches = False
+        self._ignore_match_result = False
+        self._match_ai_status = ""
+        self.matched_count = 0
 
         hint = QLabel(
             "每行一条：父件, 子件, 用量；后面可选名称、封装、耐压、介质、精度、立创编号、链接、备注（AI 解析会补齐）。\n"
             "也支持两列：料号, 数量（父件取下方填写值）。\n"
             "电阻/电容带封装时把封装写进子件：10K-0603、100nF-0805，分析会按封装匹配库存；"
             "不写封装则按同值合计。\n"
-            "可从 Excel / CSV 复制粘贴，或点「读取文件」。格式很乱时点「AI 解析」。"
+            "可从 Excel / CSV 复制粘贴，或点「读取文件」。格式很乱时点「AI 解析」；"
+            "AI 会顺手把每行对到库存里的料，也可以单独点「匹配库存」。"
         )
         hint.setWordWrap(True)
         hint.setObjectName("hint")
 
         self.parent_edit = QLineEdit(default_parent)
         self.parent_edit.setPlaceholderText("默认父件，例如 PCB-CTRL-V1")
+
+        self.name_edit = QLineEdit(default_parent)
+        self.name_edit.setPlaceholderText("这份 BOM 的名字，例如 控制板 V2（可以重名，会记时间）")
+        self.name_edit.setToolTip(
+            "导入后按这个名字存一份档案：名字可以重复，板子库里按导入时间区分。"
+        )
+        self.source_name = ""
 
         self.text = QPlainTextEdit()
         self.text.setPlaceholderText(
@@ -672,9 +712,58 @@ class BomImportDialog(QDialog):
         self.ai_btn.setToolTip(
             "把上面的杂乱 BOM 交给 AI 整理成 父件/子件/用量，并补名称、封装、"
             "耐压、电容介质、精度、立创编号、购买链接和特殊备注；"
-            "电阻、电容会带上封装。使用「设置 → AI 识图…」里的模型。"
+            "电阻、电容会带上封装。整理完会继续把每行对到库存里的料。"
+            "使用「设置」页里 AI 识图卡片的模型。"
         )
         self.ai_btn.clicked.connect(self._ai_parse)
+
+        self.match_btn = QPushButton("匹配库存")
+        self.match_btn.setToolTip(
+            "按当前 BOM 行在库存里找对应的料：阻容按值+封装，芯片按型号主体；"
+            "配置了 AI 时，本地没把握的行再让 AI 从库存清单里挑，选完仍会复核。"
+        )
+        self.match_btn.clicked.connect(self._match_current)
+
+        self.match_note = QLabel("")
+        self.match_note.setObjectName("hint")
+        self.match_note.setWordWrap(True)
+        self.match_table = QTableWidget(0, 7)
+        self.match_table.setHorizontalHeaderLabels(
+            ["采用", "BOM 子件", "库存料号", "封装", "库存", "位置", "依据"]
+        )
+        self.match_table.verticalHeader().setVisible(False)
+        self.match_table.verticalHeader().setDefaultSectionSize(27)
+        self.match_table.setAlternatingRowColors(True)
+        self.match_table.setShowGrid(False)
+        self.match_table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.match_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        match_header = self.match_table.horizontalHeader()
+        match_header.setHighlightSections(False)
+        for col, width in (
+            (0, 46),
+            (1, 140),
+            (2, 180),
+            (3, 76),
+            (4, 60),
+            (5, 150),
+            (6, 210),
+        ):
+            match_header.setSectionResizeMode(col, QHeaderView.Interactive)
+            self.match_table.setColumnWidth(col, width)
+        match_header.setSectionResizeMode(6, QHeaderView.Stretch)
+        self.match_table.itemChanged.connect(self._match_item_changed)
+
+        self.match_box = QWidget()
+        match_layout = QVBoxLayout(self.match_box)
+        match_layout.setContentsMargins(0, 0, 0, 0)
+        match_layout.setSpacing(4)
+        match_head = QHBoxLayout()
+        match_head.addWidget(QLabel("库存匹配"))
+        match_head.addWidget(self.match_note, 1)
+        match_layout.addLayout(match_head)
+        match_layout.addWidget(self.match_table)
+        self.match_box.setFixedHeight(180)
+        self.match_box.hide()
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         ok = buttons.button(QDialogButtonBox.Ok)
@@ -689,6 +778,11 @@ class BomImportDialog(QDialog):
         top.addWidget(self.parent_edit, 1)
         top.addWidget(file_btn)
         top.addWidget(self.ai_btn)
+        top.addWidget(self.match_btn)
+
+        name_row = QHBoxLayout()
+        name_row.addWidget(QLabel("板子名"))
+        name_row.addWidget(self.name_edit, 1)
 
         ai_row = QHBoxLayout()
         ai_row.setSpacing(8)
@@ -699,16 +793,29 @@ class BomImportDialog(QDialog):
         layout.setContentsMargins(18, 18, 18, 14)
         layout.setSpacing(10)
         layout.addWidget(hint)
+        layout.addLayout(name_row)
         layout.addLayout(top)
         layout.addWidget(self.text, 1)
         layout.addWidget(self.append)
         layout.addWidget(self.info)
         layout.addLayout(ai_row)
+        layout.addWidget(self.match_box)
         layout.addWidget(buttons)
 
-        self.text.textChanged.connect(self._preview)
+        self.text.textChanged.connect(self._on_text_changed)
         self.parent_edit.textChanged.connect(self._preview)
+        # 父件还没自己填名字时，名字跟着父件走
+        self.parent_edit.textChanged.connect(self._follow_parent)
         self._preview()
+
+    @property
+    def board_name(self) -> str:
+        return (self.name_edit.text().strip() or self.parent_edit.text().strip()
+                or (Path(self.source_name).stem if self.source_name else "")).strip()
+
+    def _follow_parent(self, text: str) -> None:
+        if not self.name_edit.text().strip():
+            self.name_edit.setText(text.strip())
 
     def _load_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -721,8 +828,12 @@ class BomImportDialog(QDialog):
         except Exception as exc:  # noqa: BLE001 - 直接反馈给用户
             QMessageBox.warning(self, "读取失败", str(exc))
             return
+        self.source_name = path
+        self.name_edit.setPlaceholderText(Path(path).stem)
         if not self.parent_edit.text().strip():
             self.parent_edit.setText(Path(path).stem)
+        if not self.name_edit.text().strip():
+            self.name_edit.setText(Path(path).stem)
 
     def _preview(self) -> None:
         rows, meta, errors = importer.parse_bom_meta(
@@ -741,6 +852,521 @@ class BomImportDialog(QDialog):
             text += f"　·　{len(errors)} 行有问题"
         self.info.setText(text)
 
+    def _on_text_changed(self) -> None:
+        self._clear_matches()
+        self._drop_match_thread()
+        self._preview()
+
+    # ---------------- 库存匹配 ----------------
+    def _clear_matches(self) -> None:
+        self.matched_count = 0
+        self._match_records = []
+        self._match_catalog = []
+        self._ignore_match_result = True
+        self._match_ai_status = ""
+        if hasattr(self, "match_table"):
+            self._filling_matches = True
+            try:
+                self.match_table.clearContents()
+                self.match_table.setRowCount(0)
+            finally:
+                self._filling_matches = False
+            self.match_box.hide()
+            self.match_note.setText("")
+
+    def _match_current(self) -> None:
+        text = self.text.toPlainText().strip()
+        if not text:
+            QMessageBox.warning(self, "没有 BOM", "先粘贴 BOM 文本或读取文件。")
+            return
+        self._preview()
+        if not self.rows:
+            QMessageBox.warning(
+                self, "没有 BOM 行", "没有解析出有效的 BOM 行，先检查文本或点「AI 解析」。"
+            )
+            return
+        self._start_match(self.rows, self.meta, use_ai=True)
+        if self.errors:
+            self.match_note.setToolTip("\n".join(self.errors[:12]))
+
+    def _start_match(self, rows, meta, *, use_ai: bool) -> None:
+        """先本地匹配，再让 AI 补本地没把握的行；结果都进确认表。"""
+        self._drop_match_thread()
+        self._clear_matches()
+        if not self.store:
+            self.match_box.hide()
+            return
+        parts = self.store.part_map()
+        catalog = build_catalog(parts, self.store.locations_map())
+        if not catalog:
+            self.match_note.setText("库存里还没有带料号的格位，先入库再匹配。")
+            self.match_box.show()
+            self.match_table.setRowCount(0)
+            return
+
+        self._ignore_match_result = False
+        self._match_catalog = catalog
+        parents = {parent for parent, _child, _qty in rows}
+        records: list[dict] = []
+        seen: set[tuple[str, str]] = set()
+        for parent, child, qty in rows:
+            if (parent, child) in seen:
+                continue
+            seen.add((parent, child))
+            info = dict((meta or {}).get(child, {}) or {})
+            base, spec = split_spec(child)
+            if spec and not PASSIVE_VALUE_RE.match(base):
+                base = child
+            archived = parts.get(base, {}) or {}
+            for field in ("name", "package", "voltage", "dielectric", "tolerance"):
+                if not info.get(field) and archived.get(field):
+                    info[field] = archived[field]
+            need = need_from(
+                child,
+                name=info.get("name", ""),
+                package=info.get("package", ""),
+                voltage=info.get("voltage", ""),
+                dielectric=info.get("dielectric", ""),
+                tolerance=info.get("tolerance", ""),
+                qty=qty,
+            )
+            is_parent = child in parents and child != parent
+            candidates = [] if is_parent else candidates_for(need, catalog)
+            packages = {
+                candidate.part.package
+                for candidate in candidates
+                if candidate.part.package
+            }
+            ambiguous = bool(
+                candidates and not need.package and len(packages) > 1
+            )
+            chosen = None if ambiguous or not candidates else candidates[0]
+            records.append(
+                {
+                    "parent": parent,
+                    "child": child,
+                    "qty": float(qty),
+                    "need": need,
+                    "candidates": candidates,
+                    "chosen": chosen,
+                    "checked": bool(chosen and chosen.auto),
+                    "is_parent": is_parent,
+                    "ambiguous": ambiguous,
+                    "ai_note": (
+                        "BOM 未注明封装，库存有多个封装（"
+                        + "/".join(sorted(packages))
+                        + "），请从下拉里选"
+                        if ambiguous
+                        else ""
+                    ),
+                    "combo": None,
+                }
+            )
+        self._match_records = records
+        self._match_ai_status = ""
+        self._render_matches()
+
+        settings = load_ai_settings()
+        unresolved = [
+            rec
+            for rec in records
+            if not rec["is_parent"] and self._needs_ai_match(rec)
+        ]
+        if use_ai and unresolved and settings.configured:
+            needs = [
+                {
+                    "child": rec["child"],
+                    "name": rec["need"].name,
+                    "package": rec["need"].package,
+                    "voltage": rec["need"].voltage,
+                    "dielectric": rec["need"].dielectric,
+                    "tolerance": rec["need"].tolerance,
+                    "qty": rec["qty"],
+                }
+                for rec in unresolved
+            ]
+            self._match_ai_status = "AI 正在从库存清单里复核没把握/没库存的行…"
+            self._update_match_note()
+            self._start_match_ai(needs, catalog)
+
+    def _needs_ai_match(self, rec: dict) -> bool:
+        """本地只是「需确认/不可用」或对上的料没库存时，再请 AI 找一遍。"""
+        if rec.get("ambiguous"):
+            # BOM 没写封装、库存又有多个封装：让用户自己选，别让 AI 替人拍板。
+            return False
+        chosen = rec["chosen"]
+        if chosen is None:
+            return True
+        if chosen.level in (NEAR, BAD):
+            return True
+        return not chosen.part.has_stock
+
+    def _drop_match_thread(self) -> None:
+        """换文本/重新匹配时，旧 AI 请求的结果不能再落到新表上。"""
+        thread = self._match_thread
+        if thread is None:
+            return
+        self._match_thread = None
+        for signal_name in ("done", "failed", "finished"):
+            signal = getattr(thread, signal_name, None)
+            if signal is None:
+                continue
+            try:
+                signal.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        try:
+            thread.setParent(None)
+        except RuntimeError:
+            pass
+        if thread.isFinished():
+            self.match_btn.setEnabled(True)
+            return
+        _LIVE_THREADS.add(thread)
+        try:
+            thread.finished.connect(
+                lambda thread=thread: _LIVE_THREADS.discard(thread)
+            )
+        except RuntimeError:
+            _LIVE_THREADS.discard(thread)
+        self.match_btn.setEnabled(True)
+
+    def _start_match_ai(self, needs: list[dict], catalog) -> None:
+        if self._match_thread is not None and self._match_thread.isRunning():
+            return
+        self.match_btn.setEnabled(False)
+        thread = AIBomMatchThread(
+            needs, catalog_brief(catalog), load_ai_settings(), self
+        )
+        thread.done.connect(self._match_ai_done)
+        thread.failed.connect(self._match_ai_failed)
+        thread.finished.connect(self._match_ai_finished)
+        self._match_thread = thread
+        thread.start()
+
+    def _match_ai_done(self, payload) -> None:
+        if self._ignore_match_result:
+            return
+        matches, _raw = payload
+        matches = matches or []
+        applied = 0
+        ignored = 0
+        for item in matches:
+            if not isinstance(item, dict):
+                continue
+            records = self._records_for_match_child(item.get("child", ""))
+            for rec in records:
+                candidate, warning = validate_ai_match(
+                    rec["need"],
+                    item.get("stock_pn", ""),
+                    self._match_catalog,
+                    item.get("reason", ""),
+                )
+                if candidate is None:
+                    ignored += 1
+                    rec["ai_note"] = warning
+                    continue
+                rec["candidates"] = [
+                    old
+                    for old in rec["candidates"]
+                    if old.part.key != candidate.part.key
+                ]
+                rec["candidates"].insert(0, candidate)
+                current = rec["chosen"]
+                if (
+                    current is None
+                    or current.level in (NEAR, BAD)
+                    or candidate.level in (EXACT, SAME)
+                ):
+                    rec["chosen"] = candidate
+                    rec["checked"] = candidate.auto and candidate.applicable
+                    rec["ambiguous"] = False
+                rec["ai_note"] = "AI 建议已由本地规则复核"
+                applied += 1
+        self._match_ai_status = (
+            f"AI 复核完成：通过 {applied} 条建议"
+            + (f"，忽略 {ignored} 条不靠谱的" if ignored else "")
+            + "。"
+        )
+        self._render_matches()
+
+    def _match_ai_failed(self, message: str, _raw: str = "") -> None:
+        if self._ignore_match_result:
+            return
+        self._match_ai_status = f"AI 匹配失败：{message}；已保留本地匹配结果。"
+        self._update_match_note()
+
+    def _match_ai_finished(self) -> None:
+        self._match_thread = None
+        self.match_btn.setEnabled(True)
+
+    def _records_for_match_child(self, child: str) -> list[dict]:
+        text = (child or "").strip()
+        if not text:
+            return []
+        records = [
+            rec
+            for rec in self._match_records
+            if rec["child"] == text and not rec["is_parent"]
+        ]
+        if records:
+            return records
+        folded = text.casefold()
+        records = [
+            rec
+            for rec in self._match_records
+            if rec["child"].casefold() == folded and not rec["is_parent"]
+        ]
+        if records:
+            return records
+        base, _spec = split_spec(text)
+        return [
+            rec
+            for rec in self._match_records
+            if not rec["is_parent"]
+            and (rec["child"] == base or rec["need"].base == base)
+        ]
+
+    def _set_check_enabled(self, item: QTableWidgetItem, rec: dict) -> None:
+        applicable = any(c.applicable for c in rec["candidates"])
+        can_check = (
+            applicable
+            and not rec["is_parent"]
+            and rec["chosen"] is not None
+            and rec["chosen"].applicable
+        )
+        flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+        if can_check:
+            flags |= Qt.ItemIsUserCheckable
+        item.setFlags(flags)
+        if not can_check:
+            rec["checked"] = False
+        item.setCheckState(Qt.Checked if rec["checked"] else Qt.Unchecked)
+
+    def _render_matches(self) -> None:
+        self._filling_matches = True
+        try:
+            self.match_table.clearContents()
+            self.match_table.setRowCount(len(self._match_records))
+            for row, rec in enumerate(self._match_records):
+                check = QTableWidgetItem("")
+                self._set_check_enabled(check, rec)
+                check.setTextAlignment(Qt.AlignCenter)
+                self.match_table.setItem(row, 0, check)
+
+                child = QTableWidgetItem(
+                    rec["child"] + ("（父件）" if rec["is_parent"] else "")
+                )
+                child.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                child.setToolTip(f"父件：{rec['parent']}　用量 {fmt_qty(rec['qty'])}")
+                self.match_table.setItem(row, 1, child)
+
+                combo = QComboBox()
+                combo.setStyleSheet("QComboBox { padding: 0 4px; }")
+                combo.addItem("（不匹配）", None)
+                for candidate in rec["candidates"]:
+                    combo.addItem(
+                        f"{candidate.part.pn} · {candidate.part.package or '封装?'} · "
+                        f"库存{candidate.part.qty_text}",
+                        candidate,
+                    )
+                chosen = rec["chosen"]
+                if chosen is not None:
+                    for index, candidate in enumerate(rec["candidates"], start=1):
+                        if candidate.part.key == chosen.part.key:
+                            combo.setCurrentIndex(index)
+                            break
+                combo.setEnabled(bool(rec["candidates"]) and not rec["is_parent"])
+                combo.currentIndexChanged.connect(
+                    lambda _index, rec=rec: self._match_combo_changed(rec)
+                )
+                rec["combo"] = combo
+                self.match_table.setCellWidget(row, 2, combo)
+
+                for col in (3, 4, 5, 6):
+                    item = QTableWidgetItem("")
+                    item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    self.match_table.setItem(row, col, item)
+                self._update_match_row(rec, row)
+        finally:
+            self._filling_matches = False
+        self.match_box.show()
+        self._update_match_note()
+
+    def _update_match_row(self, rec: dict, row: int | None = None) -> None:
+        if row is None:
+            row = self._match_records.index(rec)
+        chosen = rec["chosen"]
+        values = {
+            3: chosen.part.package if chosen else "—",
+            4: chosen.part.qty_text if chosen else "—",
+            5: chosen.part.location_text if chosen else "—",
+            6: (
+                chosen.reason_text
+                if chosen
+                else (
+                    "父件，不参与匹配"
+                    if rec["is_parent"]
+                    else rec.get("ai_note") or "库存里没有候选"
+                )
+            ),
+        }
+        if chosen and rec.get("ai_note") and chosen.source != "ai":
+            values[6] = f"{values[6]}；{rec['ai_note']}"
+        for col, text in values.items():
+            item = self.match_table.item(row, col)
+            if item is None:
+                item = QTableWidgetItem("")
+                item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                self.match_table.setItem(row, col, item)
+            item.setText(text)
+            if col == 6 and chosen is not None:
+                if chosen.level == BAD:
+                    item.setForeground(QColor("#c62828"))
+                elif chosen.level == NEAR:
+                    item.setForeground(QColor("#b26a00"))
+                elif chosen.level in (EXACT, SAME):
+                    item.setForeground(QColor("#197a45"))
+            item.setToolTip(text)
+
+    def _match_combo_changed(self, rec: dict) -> None:
+        if self._filling_matches:
+            return
+        combo = rec.get("combo")
+        if combo is None:
+            return
+        chosen = combo.currentData()
+        rec["chosen"] = chosen
+        rec["ambiguous"] = False
+        if chosen:
+            rec["ai_note"] = ""
+        rec["checked"] = bool(chosen and chosen.auto and chosen.applicable)
+        row = self._match_records.index(rec)
+        self._filling_matches = True
+        try:
+            item = self.match_table.item(row, 0)
+            if item is not None:
+                self._set_check_enabled(item, rec)
+        finally:
+            self._filling_matches = False
+        self._update_match_row(rec, row)
+        self._update_match_note()
+
+    def _match_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._filling_matches or item.column() != 0:
+            return
+        row = item.row()
+        if not (0 <= row < len(self._match_records)):
+            return
+        rec = self._match_records[row]
+        chosen = rec["chosen"]
+        if item.checkState() == Qt.Checked and (chosen is None or not chosen.applicable):
+            self._filling_matches = True
+            try:
+                item.setCheckState(Qt.Unchecked)
+            finally:
+                self._filling_matches = False
+            rec["checked"] = False
+        else:
+            rec["checked"] = item.checkState() == Qt.Checked
+        self._update_match_note()
+
+    def _update_match_note(self) -> None:
+        records = self._match_records
+        ready = sum(
+            1
+            for rec in records
+            if rec["chosen"]
+            and rec["chosen"].applicable
+            and not rec["is_parent"]
+        )
+        checked = sum(
+            1
+            for rec in records
+            if rec["checked"]
+            and rec["chosen"]
+            and rec["chosen"].applicable
+        )
+        uncertain = sum(
+            1
+            for rec in records
+            if rec["chosen"]
+            and not rec["chosen"].applicable
+            and not rec["is_parent"]
+        )
+        ambiguous = sum(
+            1 for rec in records if rec.get("ambiguous") and not rec["is_parent"]
+        )
+        missing = sum(
+            1
+            for rec in records
+            if not rec["is_parent"] and not rec["candidates"]
+        )
+        text = (
+            f"对到库存 {ready} 行（默认采用 {checked} 行）"
+            if records
+            else ""
+        )
+        if ambiguous:
+            text += f"，{ambiguous} 行库存有多个封装待选"
+        if uncertain:
+            text += f"，{uncertain} 行封装不同/需人工确认"
+        if missing:
+            text += f"，{missing} 行没有候选"
+        if text:
+            text += "；导入时按勾选替换成库存料号。"
+        if getattr(self, "_match_ai_status", ""):
+            text = f"{self._match_ai_status}　{text}".strip()
+        self.match_note.setText(text)
+        self.matched_count = checked
+
+    def _apply_match_choices(self) -> int:
+        """把勾选的库存料号写进导入行；同一库存料号的多行合并数量。"""
+        choices = {
+            (rec["parent"], rec["child"]): rec["chosen"]
+            for rec in self._match_records
+            if rec["checked"]
+            and rec["chosen"]
+            and rec["chosen"].applicable
+            and not rec["is_parent"]
+        }
+        if not choices or not self.rows:
+            return 0
+        merged: dict[tuple[str, str], float] = {}
+        order: list[tuple[str, str]] = []
+        new_meta: dict[str, dict] = {}
+        for parent, child, qty in self.rows:
+            candidate = choices.get((parent, child))
+            new_child = candidate.part.bom_child if candidate else child
+            key = (parent, new_child)
+            if key not in merged:
+                order.append(key)
+                merged[key] = 0.0
+            merged[key] += float(qty)
+            incoming = self.meta.get(child, {}) or {}
+            meta = new_meta.setdefault(new_child, {})
+            for name, value in incoming.items():
+                if value and not meta.get(name):
+                    meta[name] = value
+            if candidate:
+                part = candidate.part
+                for name, value in (
+                    ("name", part.name),
+                    ("package", part.package),
+                    ("voltage", part.voltage),
+                    ("dielectric", part.dielectric),
+                    ("tolerance", part.tolerance),
+                    ("lcsc", part.lcsc),
+                ):
+                    if value and not meta.get(name):
+                        meta[name] = value
+                if part.package:
+                    meta["package"] = part.package
+        self.rows = [(parent, child, merged[(parent, child)]) for parent, child in order]
+        self.meta = new_meta
+        self.matched_count = len(choices)
+        return len(choices)
+
     # ---------------- AI 解析 ----------------
     def _ai_parse(self) -> None:
         text = self.text.toPlainText().strip()
@@ -752,12 +1378,15 @@ class BomImportDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "AI 未配置",
-                "先在主窗口「设置 → AI 识图…」填接口地址、模型和 API Key，"
+                "先在主窗口「设置」页的 AI 识图卡片填接口地址、模型和 API Key，"
                 "再回来点「AI 解析」。",
             )
             return
         if self._ai_thread is not None and self._ai_thread.isRunning():
             return
+        self._clear_matches()
+        self._drop_match_thread()
+        self.match_btn.setEnabled(False)
         self.ai_btn.setEnabled(False)
         self.ai_info.setStyleSheet("")
         self.ai_info.setText("正在让 AI 解析…")
@@ -788,14 +1417,30 @@ class BomImportDialog(QDialog):
         if not rows:
             self._ai_failed("AI 没有解析出有效的 BOM 行。", raw)
             return
-        self.text.setPlainText(
-            "\n".join(
-                ",".join(
-                    _csv_cell(x)
-                    for x in (
+        self.text.blockSignals(True)
+        try:
+            self.text.setPlainText(
+                "\n".join(
+                    ",".join(
+                        _csv_cell(x)
+                        for x in (
+                            parent,
+                            child,
+                            fmt_qty(qty),
+                            name,
+                            package,
+                            voltage,
+                            dielectric,
+                            tolerance,
+                            lcsc,
+                            link,
+                            note,
+                        )
+                    )
+                    for (
                         parent,
                         child,
-                        fmt_qty(qty),
+                        qty,
                         name,
                         package,
                         voltage,
@@ -804,23 +1449,12 @@ class BomImportDialog(QDialog):
                         lcsc,
                         link,
                         note,
-                    )
+                    ) in rows
                 )
-                for (
-                    parent,
-                    child,
-                    qty,
-                    name,
-                    package,
-                    voltage,
-                    dielectric,
-                    tolerance,
-                    lcsc,
-                    link,
-                    note,
-                ) in rows
             )
-        )
+        finally:
+            self.text.blockSignals(False)
+        self._preview()
         text = (
             f"AI 解析出 {len(rows)} 行，已补名称/封装/耐压/介质/精度/立创编号/"
             "购买链接/备注并替换上方内容；请核对后点「导入」。"
@@ -832,6 +1466,7 @@ class BomImportDialog(QDialog):
             self.ai_info.setToolTip("")
         self.ai_info.setText(text)
         self.raw_btn.show()
+        self._start_match(self.rows, self.meta, use_ai=True)
 
     def _ai_failed(self, message: str, raw: str = "") -> None:
         self._close_ai_progress()
@@ -845,6 +1480,7 @@ class BomImportDialog(QDialog):
     def _ai_finished(self) -> None:
         self._ai_thread = None
         self.ai_btn.setEnabled(True)
+        self.match_btn.setEnabled(True)
 
     def apply_metadata(self, store: Store) -> None:
         """把 AI 解析出的名称/封装/耐压/介质/精度/立创/链接/备注写进料号档案。"""
@@ -900,6 +1536,41 @@ class BomImportDialog(QDialog):
             self._ai_progress.deleteLater()
             self._ai_progress = None
 
+    def _detach_threads(self) -> None:
+        """窗口关闭时把还在跑的 AI 线程摘下来，避免 QThread 被窗口带走。"""
+        self._close_ai_progress()
+        for attr in ("_match_thread", "_ai_thread"):
+            thread = getattr(self, attr, None)
+            if thread is None:
+                continue
+            setattr(self, attr, None)
+            for signal_name in ("chunk", "reason", "done", "failed", "finished"):
+                signal = getattr(thread, signal_name, None)
+                if signal is None:
+                    continue
+                try:
+                    signal.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+            try:
+                thread.setParent(None)
+            except RuntimeError:
+                pass
+            if thread.isFinished():
+                continue
+            _LIVE_THREADS.add(thread)
+            try:
+                thread.finished.connect(
+                    lambda thread=thread: _LIVE_THREADS.discard(thread)
+                )
+            except RuntimeError:
+                _LIVE_THREADS.discard(thread)
+
+    def done(self, result: int) -> None:
+        self._ignore_match_result = True
+        self._detach_threads()
+        super().done(result)
+
     def accept(self) -> None:
         self.append_mode = self.append.isChecked()
         if not self.rows:
@@ -938,6 +1609,11 @@ class BomImportDialog(QDialog):
                 return
             if clicked != skip_btn:
                 return
+        matched = self._apply_match_choices()
+        if matched:
+            self.info.setText(
+                f"已按库存匹配替换 {matched} 行，导入 {len(self.rows)} 行。"
+            )
         super().accept()
 
 

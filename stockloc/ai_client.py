@@ -66,6 +66,27 @@ def _thinking_extra(level: str) -> dict | None:
     return None
 
 
+THINKING_LEVELS = ("off", "low", "high")
+THINKING_LABELS = {
+    "off": "关（省 token，默认）",
+    "low": "低（复杂/模糊时）",
+    "high": "高（最准，token 更多）",
+}
+
+
+def _thinking_level(value: str) -> str:
+    level = str(value or "off").strip().lower()
+    return level if level in THINKING_LEVELS else "off"
+
+
+def _thinking_unsupported(error: Exception) -> bool:
+    text = str(error).lower()
+    return any(
+        mark in text
+        for mark in ("http 400", "thinking", "reasoning", "思考", "空内容")
+    )
+
+
 def _photo_budget(rows: int, cols: int, thinking: str = "off") -> tuple[int, int]:
     cells = max(1, rows * cols)
     max_side = PHOTO_MAX_SIDE_SMALL if cells <= 30 else PHOTO_MAX_SIDE_LARGE
@@ -139,7 +160,7 @@ BOM_PROMPT = """你在把一份杂乱的电子元件 BOM 表格整理成程序�
 4. 电阻值归一化：0.1Ω→0.1R，51Ω→51R，1KΩ→1K，4K7→4.7K；纯数字的电阻值补 R（330→330R）。电容统一成数值 1~999 的 pF/nF/uF（µ/μ→u；0.1uF→100nF，1000pF→1nF，0.001uF→1nF）。不要改其他料号。
 5. qty 是数量：优先取数量/用量/Qty 列；没有数量列时，位号列表（如 R8,R9,R12）按位号个数计；数字+单位（如“10 只”）取数字。无法确定数量的行不要编造，放进 skipped。
 6. 同一 parent + child 的多行合并，qty 相加；名称/封装/耐压/介质/精度/立创编号/链接取第一个非空值，特殊备注合并。不要输出重复行。
-7. name 是元件分类，用立创商城目录的实际小类名，能细分就选最具体的，例如：贴片电阻 / 可调电阻 / 电位器 / 贴片电容(MLCC) / 直插铝电解电容 / 贴片型铝电解电容 / 贴片电感 / 磁珠 / 通用二极管 / 肖特基二极管 / 稳压二极管 / 静电和浪涌保护(TVS / ESD) / 三极管(BJT) / 场效应管(MOSFET) / 单片机(MCU / MPU / SOC) / DC-DC电源芯片 / 线性稳压器(LDO) / 运算放大器 / 比较器 / 模数转换芯片ADC / 数模转换芯片DAC / 电压基准芯片 / EEPROM / 触摸芯片 / USB转换芯片 / 一次性保险丝 / 自恢复保险丝 / 温度传感器 / 蜂鸣器；不知道就留空，不要用“传感器/存储器/连接器/开关/芯片”这种大类泛称。
+7. name 是元件分类，用立创商城目录的实际小类名，能细分就选最具体的，例如：贴片电阻 / 可调电阻 / 电位器 / 贴片电容(MLCC) / 直插铝电解电容 / 贴片型铝电解电容 / 贴片电感 / 磁珠 / 无源晶振 / 有源晶振 / 通用二极管 / 肖特基二极管 / 稳压二极管 / 静电和浪涌保护(TVS / ESD) / 三极管(BJT) / 场效应管(MOSFET) / 单片机(MCU / MPU / SOC) / DC-DC电源芯片 / 线性稳压器(LDO) / 运算放大器 / 比较器 / 模数转换芯片ADC / 数模转换芯片DAC / 电压基准芯片 / EEPROM / 触摸芯片 / USB转换芯片 / 一次性保险丝 / 自恢复保险丝 / 温度传感器 / 蜂鸣器；不知道就留空，不要用“传感器/存储器/连接器/开关/芯片”这种大类泛称。注意 24MHz、32.768kHz 这类纯频率值是晶振，绝不是电阻。
 8. package 是封装/Footprint，例如 0603、0805、LQFP48、USB-C；只从表里的封装/Footprint/规格列取，不要从数值猜；没有就留空。
 9. voltage 是耐压/额定电压，例如 50V、16V；只从表里明确写出的值取，没有就留空；电阻通常留空。
 10. dielectric 是电容的介质/温度特性：C0G、NP0、X7R、X5R、X6S、Y5V 等；只从表里明确写出的值取并统一成大写；没有就留空。BOM 里只要有，就必须保留，不能省略。
@@ -152,6 +173,24 @@ BOM_PROMPT = """你在把一份杂乱的电子元件 BOM 表格整理成程序�
 默认父件：{parent}
 BOM 原文：
 {text}"""
+
+BOM_MATCH_PROMPT = """你在把一份 BOM 的物料需求匹配到本地库存里已有的元件。
+只返回 JSON，不要 Markdown：
+{"matches":[{"child":"10K-0603","stock_pn":"10K","reason":"同值同封装"}]}
+
+规则：
+1. 只能从下面的「库存清单」里选，stock_pn 必须原样照抄清单里的料号，不能编造；没有合适就整条不要返回。
+2. child 必须原样照抄「BOM 需求」里的 child，不要改写。
+3. 电阻/电容：值和封装都要对得上。4K7=4.7K，100N=0.1uF=100nF；0603 和 0805 不能互相顶用。需求写了耐压/精度时，库存低于需求的不要选。
+4. 芯片/连接器/其他：型号相同，或能确认只是包装/后缀差异（TR、T6、NOPB、ROHS 等）才算；只是名字像、类别像都不算，不确定就留空。
+5. 优先选有库存、参数完全一致的；库存数量为 0 的也可以选，但 reason 要写明「无库存」。
+6. reason 用一句短话说明依据，例如：同值同封装、型号主体一致、耐压满足。
+7. 不要输出解释、Markdown 或清单以外的内容。
+
+BOM 需求：
+{needs}
+库存清单：
+{inventory}"""
 
 ORDER_PROMPT = """你在把立创商城 / 淘宝的购买订单整理成元件入库清单。
 输入可能是订单详情、CSV、Excel 复制文本或商品标题，列顺序不固定，可能有表头、订单号、价格、运费、优惠、收货地址和空行。
@@ -185,6 +224,7 @@ class AISettings:
     base_url: str = ""
     model: str = ""
     api_key: str = field(default="", repr=False)
+    thinking: str = "off"
 
     @property
     def configured(self) -> bool:
@@ -287,6 +327,7 @@ def load_ai_settings() -> AISettings:
         base_url=str(s.value("base_url", "") or ""),
         model=str(s.value("model", "") or ""),
         api_key=key,
+        thinking=_thinking_level(str(s.value("thinking", "off") or "off")),
     )
 
 
@@ -297,6 +338,7 @@ def save_ai_settings(settings: AISettings) -> None:
     s.setValue("enabled", "true" if settings.enabled else "false")
     s.setValue("base_url", settings.base_url.strip().rstrip("/"))
     s.setValue("model", settings.model.strip())
+    s.setValue("thinking", _thinking_level(settings.thinking))
     if settings.api_key:
         s.setValue("api_key_enc", _protect_key(settings.api_key))
     else:
@@ -317,8 +359,9 @@ class AIError(RuntimeError):
 class AIClient:
     def __init__(self, settings: AISettings):
         if not settings.base_url.strip():
-            raise AIError("AI 未配置：先在「设置 → AI 识图」填接口地址")
+            raise AIError("AI 未配置：先在「设置」页的 AI 识图卡片填接口地址")
         self.settings = settings
+        self.thinking = _thinking_level(settings.thinking)
 
     # ---------------- HTTP ----------------
     def _request(self, method: str, path: str, payload: dict | None = None, timeout: int = 120):
@@ -411,6 +454,38 @@ class AIClient:
         if on_chunk is not None and result:
             on_chunk(result)
         return result
+
+    def _text_chat(
+        self,
+        text: str,
+        *,
+        max_tokens: int = 1200,
+        on_chunk=None,
+        on_reason=None,
+        thinking: str | None = None,
+    ) -> str:
+        """纯文本请求按「AI 设置」里的思考等级走；接口不认参数时自动退回普通请求。"""
+        level = _thinking_level(self.thinking if thinking is None else thinking)
+        extra = _thinking_extra(level)
+        try:
+            return self._chat(
+                text,
+                max_tokens=max_tokens,
+                on_chunk=on_chunk,
+                on_reason=on_reason,
+                extra=extra,
+            )
+        except AIError as exc:
+            if extra is None or not _thinking_unsupported(exc):
+                raise
+            if on_chunk is not None:
+                on_chunk("\n\n--- 思考等级不支持，改为普通请求 ---\n\n")
+            return self._chat(
+                text,
+                max_tokens=max_tokens,
+                on_chunk=on_chunk,
+                on_reason=on_reason,
+            )
 
     def _stream_chat(self, payload: dict, on_chunk, on_reason=None) -> str:
         payload = dict(payload, stream=True)
@@ -852,7 +927,9 @@ class AIClient:
             "{text}",
             text[:30000] + ("\n…（文本过长，已截断）" if len(text) > 30000 else ""),
         )
-        raw = self._chat(prompt, max_tokens=30000, on_chunk=on_chunk, on_reason=on_reason)
+        raw = self._text_chat(
+            prompt, max_tokens=30000, on_chunk=on_chunk, on_reason=on_reason
+        )
         try:
             data = _extract_json(raw)
         except AIError:
@@ -860,12 +937,13 @@ class AIClient:
             if on_chunk is not None:
                 on_chunk("\n\n--- 第二次 AI 返回 ---\n\n")
             try:
-                second_raw = self._chat(
+                second_raw = self._text_chat(
                     prompt
                     + "\n上次输出无法解析。只输出一个 JSON 对象，rows 数组要完整闭合。",
                     max_tokens=30000,
                     on_chunk=on_chunk,
                     on_reason=on_reason,
+                    thinking="off",
                 )
             except AIError as exc:
                 raise AIError(
@@ -894,6 +972,57 @@ class AIClient:
             )
         return rows, display_raw, skipped
 
+    def match_bom(
+        self,
+        needs: list[dict],
+        inventory: str,
+        on_chunk=None,
+        on_reason=None,
+    ) -> tuple[list[dict], str]:
+        """让 AI 从库存清单里给 BOM 需求挑料；只返回建议，落库前还要本地复核。"""
+        needs = [item for item in (needs or []) if isinstance(item, dict)]
+        inventory = (inventory or "").strip()
+        if not needs or not inventory:
+            return [], ""
+
+        def line(item: dict) -> str:
+            values = (
+                str(item.get("child") or "").strip(),
+                str(item.get("name") or "").strip() or "-",
+                str(item.get("package") or "").strip() or "-",
+                str(item.get("voltage") or "").strip() or "-",
+                str(item.get("dielectric") or "").strip() or "-",
+                str(item.get("tolerance") or "").strip() or "-",
+                str(item.get("qty") or "").strip() or "-",
+            )
+            return "- " + " | ".join(values)
+
+        prompt = BOM_MATCH_PROMPT.replace(
+            "{needs}", "\n".join(line(item) for item in needs[:200])
+        ).replace("{inventory}", inventory)
+        max_tokens = min(12000, max(4000, 400 + 150 * len(needs)))
+        if _thinking_level(self.thinking) != "off":
+            # 思考内容也占输出预算；留给正式 JSON 足够空间。
+            max_tokens = 30000
+        raw = self._text_chat(
+            prompt,
+            max_tokens=max_tokens,
+            on_chunk=on_chunk,
+            on_reason=on_reason,
+        )
+        try:
+            data = _extract_json(raw)
+        except AIError as exc:
+            raise AIError(str(exc), raw) from exc
+        matches = _clean_bom_matches(data)
+        reasoning = getattr(self, "_last_reasoning", "")
+        display_raw = (
+            f"【AI 思考】\n{reasoning}\n\n【AI 正式输出】\n{raw}"
+            if reasoning
+            else raw
+        )
+        return matches, display_raw
+
     def parse_order(
         self,
         text: str,
@@ -912,7 +1041,9 @@ class AIClient:
             "{text}",
             text[:30000] + ("\n（订单文本过长，已截断）" if len(text) > 30000 else ""),
         )
-        raw = self._chat(prompt, max_tokens=30000, on_chunk=on_chunk, on_reason=on_reason)
+        raw = self._text_chat(
+            prompt, max_tokens=30000, on_chunk=on_chunk, on_reason=on_reason
+        )
         try:
             data = _extract_json(raw)
         except AIError as exc:
@@ -1417,6 +1548,44 @@ def _clean_cell(item: dict) -> dict:
         "handwritten": bool(item.get("handwritten", False)),
         "confidence": max(0.0, min(1.0, confidence)),
     }
+
+
+def _clean_bom_matches(data) -> list[dict]:
+    """清洗 AI 的库存匹配结果；只保留 child + stock_pn 都有的条目。"""
+    if isinstance(data, list):
+        data = {"matches": data}
+    if not isinstance(data, dict):
+        raise AIError("BOM 库存匹配结果不是 JSON 对象")
+    items = data.get("matches") or data.get("rows") or []
+    if isinstance(items, dict):
+        items = list(items.values())
+    if not isinstance(items, list):
+        raise AIError("BOM 库存匹配结果缺少 matches 数组")
+    result: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        child = str(
+            item.get("child") or item.get("pn") or item.get("value") or ""
+        ).strip()
+        stock_pn = str(
+            item.get("stock_pn")
+            or item.get("stock")
+            or item.get("match")
+            or item.get("inventory_pn")
+            or ""
+        ).strip()
+        if not child or not stock_pn:
+            continue
+        reason = re.sub(
+            r"\s+",
+            " ",
+            str(item.get("reason") or item.get("why") or item.get("note") or "").strip(),
+        )
+        result.append(
+            {"child": child, "stock_pn": stock_pn, "reason": reason[:200]}
+        )
+    return result
 
 
 def _clean_bom_rows(

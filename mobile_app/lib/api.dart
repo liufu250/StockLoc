@@ -289,12 +289,19 @@ class ApiClient {
   /// 只有错误体（很小）才整读；成功时调用方自己按块写盘，不占整包内存。
   /// `from > 0` 时带 `Range: bytes=from-`，服务端不支持会照常回 200 整包。
   /// 401 照旧通知上层回配对页。
+  ///
+  /// 指向别的域名（公网 Gitee 上的安装包）时**不带**配对 token 和写入头：
+  /// token 只在电脑端有效，发到公网没有任何好处。
   Future<http.StreamedResponse> openDownload(
     String path, {
     int from = 0,
   }) async {
-    final request = http.Request('GET', _uri(path))
-      ..headers.addAll(_headers());
+    final uri = _uri(path);
+    final foreign = uri.host != Uri.parse(baseUrl).host;
+    final request = http.Request('GET', uri)
+      ..headers.addAll(
+        foreign ? const {'Accept': '*/*'} : _headers(),
+      );
     if (from > 0) request.headers['Range'] = 'bytes=$from-';
     final http.StreamedResponse response;
     try {
@@ -314,7 +321,9 @@ class ApiClient {
       } catch (_) {
         body = null;
       }
-      if (response.statusCode == 401 && token != null) onUnauthorized?.call();
+      if (response.statusCode == 401 && token != null && !foreign) {
+        onUnauthorized?.call();
+      }
       throw ApiException.fromResponse(response.statusCode, body);
     }
     return response;

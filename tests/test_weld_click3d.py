@@ -45,6 +45,9 @@ class Click3DTest(unittest.TestCase):
         _app.processEvents()
         self.panel = self.page.panel
         self.table = self.panel.table
+        # 整机测试跑到这里可能被系统卡住几百毫秒：把闪烁时长拉长，断言才不会
+        # 因为「闪烁已经自然结束」而随机失败（真实界面仍是 900ms）。
+        self.panel.FLASH_MS = 2000
 
     def tearDown(self) -> None:
         self.page.close()
@@ -79,8 +82,8 @@ class Click3DTest(unittest.TestCase):
         self._pick("C12", 102)
         self.assertEqual(self.panel._flash_token, before + 2)
 
-        # 900ms 后底色恢复
-        QTest.qWait(950)
+        # 闪烁时长过后底色恢复
+        QTest.qWait(2050)
         self.assertEqual(self.panel._flash_row, -1)
 
     def test_hidden_row_clears_filters_and_tells_user(self) -> None:

@@ -126,6 +126,44 @@ final RegExp _sizeRe = RegExp(
 
 final RegExp _pinRe = RegExp(r'(\d{1,3})');
 
+/// 贴装方式标记：明确写 SMD/SMT/SMTD 当贴片；明确写 TH/THT/直插/通孔当直插。
+const Set<String> _smdSegments = {'SMD', 'SMT', 'SMTD', 'SMDT'};
+const Set<String> _thSegments = {'TH', 'THT', 'PTH'};
+
+/// 能上回流焊台的封装族：判定贴片/直插看这个，而不是看零散关键词。
+const List<String> _reflowFamilies = [
+  'SMD', 'SMT', 'SMTD', 'SMDT',
+  'SOT', 'SOD', 'SC70', 'SC88', 'SC75', 'MELF', 'LL34',
+  'SMA', 'SMB', 'SMC', 'DO214',
+  'SOIC', 'SOP', 'SSOP', 'MSOP', 'TSSOP', 'VSSOP', 'ESSOP', 'HSOP', 'QSOP',
+  'LFCSP', 'QFN', 'DFN', 'VQFN', 'WQFN', 'TDFN',
+  'QFP', 'LQFP', 'TQFP', 'PQFP', 'MQFP',
+  'BGA', 'WLCSP', 'CSP', 'LGA',
+  'TO252', 'TO263', 'DPAK', 'D2PAK',
+];
+
+/// 按 - _ / 空格 切段并大写；`SMD_4P` → {SMD, 4P}。
+Set<String> _footprintSegments(String raw) => raw
+    .split(RegExp(r'[^A-Za-z0-9]+'))
+    .where((segment) => segment.isNotEmpty)
+    .toSet();
+
+/// 能不能上回流焊台：true 能 / false 不能 / null 认不出。
+bool? _reflowCapable(String raw) {
+  final full = _normalizeFull(raw);
+  final compact =
+      _normalizeFull(raw).replaceAll(RegExp(r'[^A-Z0-9]+'), '');
+  final segments = _footprintSegments(full);
+  if (segments.any(_smdSegments.contains)) return true;
+  if (const ['贴片', '表面贴装', '表面安装', '片式'].any(full.contains)) {
+    return true;
+  }
+  if (_matchesAny(compact, _reflowFamilies)) return true;
+  if (segments.any(_thSegments.contains)) return false;
+  if (const ['直插', '插件', '通孔'].any(full.contains)) return false;
+  return null;
+}
+
 /// 封装 → 尺寸秩（0 最小 … 13 最后焊）。
 int weldPackageRank(String footprint) {
   final full = _normalizeFull(footprint);
@@ -142,6 +180,9 @@ int weldPackageRank(String footprint) {
     final index = _sizeOrder.indexOf(imperial);
     if (index >= 0) return index;
   }
+
+  // 贴装方式：能上回流焊台的一律算贴片；明确通孔/直插的才算直插。
+  final reflow = _reflowCapable(full);
 
   // 2) 最后焊：BGA / 屏蔽罩 / 大连接器 / 模组
   if (_matchesAny(compact, const [
@@ -172,30 +213,34 @@ int weldPackageRank(String footprint) {
   }
 
   // 3) 插件（直插 / 通孔 / 端子 / 排针 / 大电解）
-  if (_matchesAny(compact, const [
-    'DIP',
-    'TO220',
-    'TO247',
-    'CONNTH',
-    'CONN',
-    'HDR',
-    'HEADER',
-    'PWRMTH',
-    'CAPTH',
-    'RESTH',
-    'CAPSMD',
-    'TERMINAL',
-    'SCREW',
-    '端子',
-    '排针',
-    '直插',
-    'THT',
-    'RELAY',
-    'BUZZER',
-    'SW',
-    'FPC',
-    'BAT',
-  ])) {
+  if (reflow == false ||
+      (reflow == null &&
+          _matchesAny(compact, const [
+            'DIP',
+            'SIP',
+            'TO220',
+            'TO247',
+            'TO92',
+            'CONNTH',
+            'CONN',
+            'HDR',
+            'HEADER',
+            'PWRMTH',
+            'CAPTH',
+            'RESTH',
+            'TERMINAL',
+            'SCREW',
+            '端子',
+            '排针',
+            '直插',
+            'THT',
+            'RELAY',
+            'BUZZER',
+            'SWTH',
+            'DIPSW',
+            'FPCTH',
+            'BAT',
+          ]))) {
     return 12;
   }
 
@@ -229,7 +274,7 @@ int weldPackageRank(String footprint) {
   }
 
   // 5) 中等 IC
-  if (_matchesAny(compact, const ['SOT89', 'SOT223', 'SOT227', 'SIP'])) {
+  if (_matchesAny(compact, const ['SOT89', 'SOT223', 'SOT227'])) {
     return 10;
   }
 
@@ -263,6 +308,56 @@ int weldPackageRank(String footprint) {
   return 11;
 }
 
+/// 能不能上回流焊台：能回流的算贴片，不能的算直插。
+bool weldCanReflow(String footprint) {
+  final reflow = _reflowCapable(footprint);
+  if (reflow != null) return reflow;
+  return weldPackageRank(footprint) != 12;
+}
+
+/// 不能上回流焊台（直插/通孔）返回 true。
+bool weldIsThroughHole(String footprint) => !weldCanReflow(footprint);
+
+/// BOM 行所在的板面：`top` / `bottom` / `both` / 空（没有位号）。
+const String weldSideTop = 'top';
+const String weldSideBottom = 'bottom';
+
+String weldRowSide(WeldBomRow row) {
+  final top = row.topRefs.isNotEmpty;
+  final bottom = row.bottomRefs.isNotEmpty;
+  if (top && bottom) return 'both';
+  if (bottom) return weldSideBottom;
+  if (top) return weldSideTop;
+  return '';
+}
+
+/// 卡片上显示的板面：正面 / 反面 / 双面 / 直插。
+String weldSideLabel(WeldBomRow row) {
+  if (weldIsThroughHole(row.footprint)) return '直插';
+  switch (weldRowSide(row)) {
+    case weldSideTop:
+      return '正面';
+    case weldSideBottom:
+      return '反面';
+    case 'both':
+      return '正反面';
+    default:
+      return '';
+  }
+}
+
+/// 推荐阶段：0 先贴的一面 / 1 另一面 / 2 直插。
+///
+/// 正反两面都有位号的行放到第二面（翻板后一起做）。
+int weldRowPhase(WeldBomRow row, {String firstSide = weldSideTop}) {
+  if (weldIsThroughHole(row.footprint)) return 2;
+  final side = weldRowSide(row);
+  if (side == 'both') return 1;
+  final first = firstSide == weldSideBottom ? weldSideBottom : weldSideTop;
+  if (side.isEmpty || side == first) return 0;
+  return 1;
+}
+
 int? _pinCount(String compact) {
   // SOT-23-6 / QFN-32 / SOIC-16：取最后一个 1~3 位数字
   final matches = _pinRe.allMatches(compact).toList();
@@ -277,17 +372,21 @@ bool _matchesAny(String compact, List<String> needles) {
   return false;
 }
 
-/// 推荐顺序：量大的阻容先，同封装（`0603` / `0603S`）始终排在一起。
+/// 推荐顺序：先贴的一面 → 另一面 → 直插；量大的阻容先，同封装（`0603` / `0603S`）始终排在一起。
 ///
-/// - 贴片小件（0201~2512）按「整组用量」从多到少排；
-/// - 组内同值相邻，值组也按用量从多到少；
-/// - 其余件保持原来的工艺顺序（小信号管 → IC → 插件 → 大件），同封装同值相邻。
-List<WeldBomRow> sortWeldRecommended(Iterable<WeldBomRow> rows) {
+/// - 第一段：先贴的那一面（默认正面）的贴片，阻容小件按「整组用量」从多到少；
+/// - 第二段：另一面的贴片，规则同上；
+/// - 第三段：直插/通孔件，保持原来的工艺顺序（小信号管 → IC → 插件 → 大件）。
+List<WeldBomRow> sortWeldRecommended(
+  Iterable<WeldBomRow> rows, {
+  String firstSide = weldSideTop,
+}) {
   final list = rows.toList();
   final families = Map<WeldBomRow, String>.identity();
   final values =
       Map<WeldBomRow, ({int kind, String text, double value})>.identity();
   final valueIds = Map<WeldBomRow, String>.identity();
+  final phases = Map<WeldBomRow, int>.identity();
   final totals = <String, int>{};
   final valueTotals = <String, int>{};
   for (final row in list) {
@@ -298,6 +397,7 @@ List<WeldBomRow> sortWeldRecommended(Iterable<WeldBomRow> rows) {
     families[row] = family;
     values[row] = value;
     valueIds[row] = valueId;
+    phases[row] = weldRowPhase(row, firstSide: firstSide);
     if (weldIsChipFamily(family)) {
       totals[family] = (totals[family] ?? 0) + row.need;
     }
@@ -307,6 +407,10 @@ List<WeldBomRow> sortWeldRecommended(Iterable<WeldBomRow> rows) {
   int compare(WeldBomRow a, WeldBomRow b) {
     final familyA = families[a]!;
     final familyB = families[b]!;
+    // 先按「先贴面 / 另一面 / 直插」分三段。
+    final phaseA = phases[a]!;
+    final phaseB = phases[b]!;
+    if (phaseA != phaseB) return phaseA.compareTo(phaseB);
     final chipA = weldIsChipFamily(familyA);
     final chipB = weldIsChipFamily(familyB);
     if (chipA != chipB) return chipA ? -1 : 1;
@@ -343,11 +447,12 @@ List<WeldBomRow> sortWeldRecommended(Iterable<WeldBomRow> rows) {
 /// 把任意「带一行 BOM」的列表按推荐顺序排好，返回同一批对象。
 List<T> sortWeldRecommendedBy<T>(
   Iterable<T> items,
-  WeldBomRow Function(T item) rowOf,
-) {
+  WeldBomRow Function(T item) rowOf, {
+  String firstSide = weldSideTop,
+}) {
   final list = items.toList();
   final order = Map<WeldBomRow, int>.identity();
-  final sorted = sortWeldRecommended(list.map(rowOf));
+  final sorted = sortWeldRecommended(list.map(rowOf), firstSide: firstSide);
   for (var index = 0; index < sorted.length; index++) {
     order[sorted[index]] = index;
   }
@@ -357,9 +462,10 @@ List<T> sortWeldRecommendedBy<T>(
 
 /// 推荐顺序里的分组：贴片小件按封装组（0603/0603S 同组），其余按尺寸秩。
 List<({int rank, String label, List<WeldBomRow> rows})> weldRecommendedGroups(
-  Iterable<WeldBomRow> rows,
-) {
-  final sorted = sortWeldRecommended(rows);
+  Iterable<WeldBomRow> rows, {
+  String firstSide = weldSideTop,
+}) {
+  final sorted = sortWeldRecommended(rows, firstSide: firstSide);
   final out = <({int rank, String label, List<WeldBomRow> rows})>[];
   String? group;
   for (final row in sorted) {

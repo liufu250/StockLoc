@@ -5,6 +5,9 @@ import 'package:stockloc_mobile/weld/weld_order.dart';
 WeldBomRow _row(String refs, String footprint, {String value = ''}) =>
     WeldBomRow(topRefs: refs.split(','), value: value, footprint: footprint);
 
+WeldBomRow _bottomRow(String refs, String footprint, {String value = ''}) =>
+    WeldBomRow(bottomRefs: refs.split(','), value: value, footprint: footprint);
+
 void main() {
   group('封装归一', () {
     test('去 _NEW、去尾部尺寸串、大小写与分隔符统一', () {
@@ -67,6 +70,25 @@ void main() {
       expect(weldPackageRank('CONN-TH_2P-P5.08'), 12);
       expect(weldPackageRank('CAP-TH_L6.5'), 12);
       expect(weldPackageRank('RES-TH_L16.5'), 12);
+
+      // 判据：能不能上回流焊台。能回流的一律算贴片
+      expect(weldPackageRank('SW-SMD_4P-L4.2'), lessThan(12));
+      expect(weldPackageRank('FPC-SMD_6P-P0.50'), lessThan(12));
+      expect(weldPackageRank('CAP-SMD_BD6.3'), lessThan(12));
+      expect(weldPackageRank('SW-4.5x4.5'), lessThan(12));
+      expect(weldPackageRank('SMTD-CONN-2P'), lessThan(12));
+      expect(weldPackageRank('CONN-表面贴装-2P'), lessThan(12));
+      expect(weldPackageRank('CONN-SMD_1.0T-4P-WT'), lessThan(12));
+      expect(weldPackageRank('FPC_P1.00-10P_软排'), lessThan(12));
+      expect(weldPackageRank('SOT-89-3'), lessThan(12));
+      expect(weldPackageRank('SOIC-8_L5.3'), lessThan(12));
+      expect(weldPackageRank('QFN-32_L4.0'), lessThan(12));
+      expect(weldPackageRank('USB-C_SMD-TYPE-C'), isNot(12));
+      expect(weldPackageRank('SW-TH_4.5'), 12);
+      expect(weldPackageRank('HDR-TH_1P-V-M'), 12);
+      expect(weldPackageRank('SIP-3'), 12);
+      // 模组/大件仍排在最后（13），不被 TH 标记抢到 12 之前
+      expect(weldPackageRank('PWRM-TH_B0505S-1WR3'), 13);
 
       expect(weldPackageRank('BGA-64'), 13);
       expect(weldPackageRank('WLCSP-9'), 13);
@@ -139,6 +161,57 @@ void main() {
       final sorted = sortWeldRecommended([matchedBig, unmatchedSmall]);
       expect(sorted.first.refs, ['R5']);
       expect(sorted.last.refs, ['C1']);
+    });
+
+    test('能上回流焊的全部排在直插之前', () {
+      final sorted = sortWeldRecommended([
+        _row('J1', 'HDR-TH_1P-V-M'),
+        _row('U1', 'LQFP-48'),
+        _row('CN1', 'CONN-SMD_1.0T-4P-WT'),
+        _row('R3', 'RES-TH_L16.5-W3.5'),
+        _row('FPC1', 'FPC_P1.00-10P_软排'),
+        _row('C1', '0603', value: '100nF'),
+      ]);
+      final order = sorted.map((row) => row.refs.first).toList();
+      expect(order.sublist(order.length - 2), ['J1', 'R3']);
+      expect(order.first, 'C1');
+    });
+
+    test('正反面分开排：先贴面 → 另一面 → 直插', () {
+      final top = _row('R1', '0603', value: '10K');
+      final bottom = _bottomRow('R9', '0603', value: '4K7');
+      final through = _row('J1', 'HDR-TH_1P-V-M');
+      final topFirst = sortWeldRecommended([through, bottom, top]);
+      expect(topFirst.map((row) => row.refs.first).toList(), ['R1', 'R9', 'J1']);
+
+      final bottomFirst = sortWeldRecommended(
+        [through, bottom, top],
+        firstSide: weldSideBottom,
+      );
+      expect(
+        bottomFirst.map((row) => row.refs.first).toList(),
+        ['R9', 'R1', 'J1'],
+      );
+    });
+
+    test('板面标签与阶段：正/反/正反面/直插', () {
+      final top = _row('R1', '0603', value: '10K');
+      final bottom = _bottomRow('R9', '0603', value: '4K7');
+      final both = WeldBomRow(
+        topRefs: const ['R2'],
+        bottomRefs: const ['R3'],
+        footprint: '0603',
+      );
+      final through = _row('J1', 'HDR-TH_1P-V-M');
+      expect(weldSideLabel(top), '正面');
+      expect(weldSideLabel(bottom), '反面');
+      expect(weldSideLabel(both), '正反面');
+      expect(weldSideLabel(through), '直插');
+      expect(weldRowPhase(top), 0);
+      expect(weldRowPhase(bottom), 1);
+      expect(weldRowPhase(both), 1);
+      expect(weldRowPhase(through), 2);
+      expect(weldRowPhase(bottom, firstSide: weldSideBottom), 0);
     });
 
     test('分组头：0603/0603S 同组 + 组内颗数', () {

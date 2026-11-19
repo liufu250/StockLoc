@@ -23,85 +23,35 @@ os.environ.setdefault(
     "--ignore-gpu-blocklist --enable-webgl --enable-accelerated-2d-canvas",
 )
 
-QSS = """
-QWidget { font-family: "Microsoft YaHei UI"; font-size: 9pt; }
-QMainWindow, QDialog { background: #f4f6f9; }
-QLabel#hint { color: #7a8497; }
-QLabel#section { font-weight: 600; font-size: 11pt; color: #1b2331; }
-QLabel#summary { font-size: 10.5pt; font-weight: 600; color: #1b2331; }
-QLabel#warn { color: #9a5b00; background: #fff7e6; border-radius: 6px; padding: 7px 10px; }
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
-    background: #ffffff; border: 1px solid #d7dde7; border-radius: 6px;
-    padding: 5px 8px; selection-background-color: #2f6fed;
-}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {
-    border-color: #2f6fed;
-}
-QPushButton {
-    background: #ffffff; border: 1px solid #d7dde7; border-radius: 6px; padding: 6px 14px;
-}
-QPushButton:hover { background: #eef3fc; }
-QPushButton:pressed { background: #e2ebfa; }
-QPushButton:disabled { color: #aeb6c4; background: #f7f8fa; border-color: #e6eaf1; }
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
-    color: #a9b2c1; background: #f3f5f8; border-color: #e3e8ef;
-}
-QPushButton#accent { background: #2f6fed; color: #ffffff; border-color: #2f6fed; font-weight: 600; }
-QPushButton#accent:hover { background: #265fd6; }
-QPushButton#accent:disabled { background: #b9cdf5; border-color: #b9cdf5; color: #ffffff; }
-QPushButton#danger { color: #c62828; }
-QTableWidget {
-    background: #ffffff; border: 1px solid #e2e7ef; border-radius: 8px;
-    gridline-color: #eef1f6;
-}
-QTableWidget::item { padding: 0 6px; }
-QTableWidget::item:selected { background: #e8f0ff; color: #1b2331; }
-QTreeWidget {
-    background: #ffffff; border: 1px solid #e2e7ef; border-radius: 8px;
-}
-QTreeWidget::item { padding: 3px 0; }
-QTreeWidget::item:selected { background: #e8f0ff; color: #1b2331; }
-QHeaderView::section {
-    background: #f6f8fb; border: 0; border-bottom: 1px solid #e2e7ef;
-    padding: 6px 8px; font-weight: 600; color: #55607a;
-}
-QTabWidget::pane { border: 0; }
-QTabWidget::tab-bar { left: 6px; }
-QTabBar::tab {
-    background: transparent; color: #65708a; padding: 7px 16px;
-    margin: 6px 4px 0 0; border-radius: 7px;
-}
-QTabBar::tab:selected { background: #ffffff; color: #1b2331; font-weight: 600; }
-QTabBar::tab:hover { background: #e9eef7; }
-QStatusBar { background: #f4f6f9; color: #7a8497; }
-QSplitter::handle { background: transparent; }
-QMenu { background: #ffffff; border: 1px solid #e2e7ef; padding: 4px; }
-QMenu::item { padding: 6px 18px; border-radius: 5px; }
-QMenu::item:selected { background: #eef3fc; }
-QToolTip { background: #ffffff; color: #1b2331; border: 1px solid #d7dde7; padding: 4px 6px; }
-"""
-
 
 def apply_theme(app) -> None:
+    """装全局主题：Fusion 风格 + 统一调色板 + QSS（见 stockloc/ui/theme.py）。"""
     from PySide6.QtGui import QColor, QFont, QPalette
 
+    from stockloc.ui import theme
+
     app.setStyle("Fusion")
-    app.setFont(QFont(UI_FONT, 9))
+    app.setFont(QFont(theme.FONT_FAMILY if sys.platform == "win32" else UI_FONT, 9))
+
     pal = QPalette()
-    pal.setColor(QPalette.Window, QColor("#f4f6f9"))
-    pal.setColor(QPalette.WindowText, QColor("#1b2331"))
-    pal.setColor(QPalette.Base, QColor("#ffffff"))
-    pal.setColor(QPalette.AlternateBase, QColor("#fafbfd"))
-    pal.setColor(QPalette.Text, QColor("#1b2331"))
-    pal.setColor(QPalette.Button, QColor("#ffffff"))
-    pal.setColor(QPalette.ButtonText, QColor("#1b2331"))
-    pal.setColor(QPalette.Highlight, QColor("#2f6fed"))
+    pal.setColor(QPalette.Window, QColor(theme.BG))
+    pal.setColor(QPalette.WindowText, QColor(theme.TEXT))
+    pal.setColor(QPalette.Base, QColor(theme.SURFACE))
+    pal.setColor(QPalette.AlternateBase, QColor(theme.SURFACE_SOFT))
+    pal.setColor(QPalette.Text, QColor(theme.TEXT))
+    pal.setColor(QPalette.Button, QColor(theme.SURFACE))
+    pal.setColor(QPalette.ButtonText, QColor(theme.TEXT))
+    pal.setColor(QPalette.Highlight, QColor(theme.ACCENT))
     pal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
-    pal.setColor(QPalette.PlaceholderText, QColor("#9aa3b2"))
-    pal.setColor(QPalette.ToolTipBase, QColor("#ffffff"))
-    pal.setColor(QPalette.ToolTipText, QColor("#1b2331"))
+    pal.setColor(QPalette.PlaceholderText, QColor(theme.TEXT_FAINT))
+    pal.setColor(QPalette.ToolTipBase, QColor(theme.SURFACE))
+    pal.setColor(QPalette.ToolTipText, QColor(theme.TEXT))
+    pal.setColor(QPalette.Disabled, QPalette.Text, QColor(theme.TEXT_FAINT))
+    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(theme.TEXT_FAINT))
     app.setPalette(pal)
-    app.setStyleSheet(QSS if sys.platform == "win32" else QSS.replace('"Microsoft YaHei UI"', f'"{UI_FONT}"'))
+
+    qss = theme.app_qss(UI_FONT if sys.platform != "win32" else None)
+    app.setStyleSheet(qss)
 
 
 def main(argv: list[str] | None = None) -> int:

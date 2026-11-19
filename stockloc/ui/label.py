@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QMarginsF, QRectF, QSettings, QSizeF, Qt
+from PySide6.QtCore import QMarginsF, QRectF, QSettings, QSizeF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -410,6 +410,134 @@ def draw_label(
     painter.restore()
 
 
+# 打印位图的超采样倍数：先在 4 倍画布上排版，再按 4×4 面积平均成打印机分辨率。
+# 2×2 只有 5 级灰度，1bit 化后斜线和中文笔画仍有明显台阶；4×4 有 17 级，边缘更平顺。
+PRINT_SUPERSAMPLE = 4
+
+
+def render_label_gray(
+    slot: Slot,
+    width: int,
+    height: int,
+    dpi: int,
+    supersample: int = PRINT_SUPERSAMPLE,
+    offset_x_mm: float = 0.0,
+    offset_y_mm: float = 0.0,
+) -> QImage:
+    """把标签渲染成 width×height 的灰度图（超采样后按面积平均）。
+
+    BLE 打印再阈值成 1bit；USB 打印直接把这张灰度图交给驱动做半色调。
+    """
+    width = max(1, int(width))
+    height = max(1, int(height))
+    scale = max(1, int(supersample))
+    image = QImage(width * scale, height * scale, QImage.Format_Grayscale8)
+    if image.isNull():
+        raise RuntimeError("标签位图分配失败")
+
+    # 让 QFont 按目标 dpi 计算字号，和 QPrinter 实际打印一致。
+    dpm = int(round(dpi / 0.0254))
+    image.setDotsPerMeterX(dpm)
+    image.setDotsPerMeterY(dpm)
+    image.fill(Qt.white)
+    painter = QPainter(image)
+    painter.scale(scale, scale)
+    painter.translate(offset_x_mm / 25.4 * dpi, offset_y_mm / 25.4 * dpi)
+    draw_label(painter, QRectF(0, 0, width, height), slot)
+    painter.end()
+
+    area = scale * scale
+    pixels = bytes(image.constBits())
+    stride = image.bytesPerLine()
+    gray = bytearray(width * height)
+    for y in range(height):
+        for x in range(width):
+            total = 0
+            left = x * scale
+            for dy in range(scale):
+                base = (y * scale + dy) * stride + left
+                total += sum(pixels[base : base + scale])
+            gray[y * width + x] = total // area
+    return QImage(bytes(gray), width, height, width, QImage.Format_Grayscale8).copy()
+
+
+# 打印时的灰度 → 黑白处理。auto 对 USB 保留灰度交给驱动半色调，蓝牙则按阈值。
+HALFTONE_CHOICES = (
+    ("auto", "自动（推荐）"),
+    ("threshold", "清晰阈值"),
+    ("floyd", "误差扩散"),
+    ("bayer", "有序抖动"),
+)
+HALFTONE_LABELS = dict(HALFTONE_CHOICES)
+DEFAULT_HALFTONE = "auto"
+
+
+def halftone_key(value: object) -> str:
+    """把设置里存的算法名收敛到有效值，认不出回「自动」。"""
+    key = str(value or "").lower()
+    return key if key in HALFTONE_LABELS else DEFAULT_HALFTONE
+
+_BAYER8 = (
+    0, 48, 12, 60, 3, 51, 15, 63,
+    32, 16, 44, 28, 35, 19, 47, 31,
+    8, 56, 4, 52, 11, 59, 7, 55,
+    40, 24, 36, 20, 43, 27, 39, 23,
+    2, 50, 14, 62, 1, 49, 13, 61,
+    34, 18, 46, 30, 33, 17, 45, 29,
+    10, 58, 6, 54, 9, 57, 5, 53,
+    42, 26, 38, 22, 41, 25, 37, 21,
+)
+
+
+def halftone_image(image: QImage, algorithm: str) -> QImage:
+    """把灰度图转成 0（黑）/ 255（白）；auto 原样返回。
+
+    BLE 打印机只收 1bit，auto 会再走清晰阈值；USB 由驱动做半色调。
+    """
+    key = (algorithm or DEFAULT_HALFTONE).lower()
+    if key in ("auto", "smooth", "gray"):
+        return image
+
+    width, height = image.width(), image.height()
+    stride = image.bytesPerLine()
+    source = bytes(image.constBits())
+    out = bytearray(width * height)
+
+    if key == "floyd":
+        work = [float(source[y * stride + x]) for y in range(height) for x in range(width)]
+        for y in range(height):
+            row = y * width
+            for x in range(width):
+                index = row + x
+                value = work[index]
+                black = value < 128
+                out[index] = 0 if black else 255
+                error = value - (0 if black else 255)
+                if x + 1 < width:
+                    work[index + 1] += error * 7 / 16
+                if y + 1 < height:
+                    below = index + width
+                    if x > 0:
+                        work[below - 1] += error * 3 / 16
+                    work[below] += error * 5 / 16
+                    if x + 1 < width:
+                        work[below + 1] += error / 16
+    elif key == "bayer":
+        for y in range(height):
+            row = y * width
+            matrix_row = (y & 7) * 8
+            for x in range(width):
+                limit = (_BAYER8[matrix_row + (x & 7)] + 0.5) / 64 * 255
+                out[row + x] = 0 if source[y * stride + x] < limit else 255
+    else:
+        for y in range(height):
+            row = y * width
+            for x in range(width):
+                out[row + x] = 0 if source[y * stride + x] < 128 else 255
+
+    return QImage(bytes(out), width, height, width, QImage.Format_Grayscale8).copy()
+
+
 class LabelPreview(QWidget):
     def __init__(self, slot: Slot, parent: QWidget | None = None):
         super().__init__(parent)
@@ -448,6 +576,7 @@ class LabelPanel(QWidget):
         super().__init__(parent)
         self.slot = slot
         self.settings = QSettings("stockloc", "label")
+        self._preconnect_tried = False
         self.setFixedWidth(300)
 
         width = float(self.settings.value("width", 20))
@@ -531,11 +660,32 @@ class LabelPanel(QWidget):
             widget.valueChanged.connect(self._remember)
         self._refresh()
         self.refresh_printer_info()
+        QTimer.singleShot(0, self._preconnect)
 
     def set_slot(self, slot: Slot) -> None:
         self.slot = slot
         self.preview.update_label(slot, self.width_box.value(), self.height_box.value())
         self.print_btn.setEnabled(bool(slot.pn.strip()))
+        if slot.pn.strip():
+            QTimer.singleShot(0, self._preconnect)
+
+    def _preconnect(self) -> None:
+        """打开标签面板就先连蓝牙，等点打印时链路通常已就绪。"""
+        self.settings.sync()
+        if str(self.settings.value("transport", "bt")).lower() != "bt":
+            return
+        address = str(self.settings.value("ble_address", ""))
+        if not address or not self.slot.pn.strip():
+            return
+        from .printer_ble import get_ble_session
+
+        session = get_ble_session()
+        if session.manual_disconnected or session.is_ready(address):
+            return
+        if self._preconnect_tried:
+            return
+        self._preconnect_tried = True
+        session.connect_device(address)
 
 
     # ---------------- 参数 ----------------
@@ -555,11 +705,17 @@ class LabelPanel(QWidget):
     def _current_dpi(self) -> int:
         return int(self.settings.value("dpi", 203))
 
+    def _current_halftone(self) -> str:
+        return halftone_key(self.settings.value("halftone", DEFAULT_HALFTONE))
+
     def _update_size_info(self) -> None:
         dpi = self._current_dpi()
         width = int(round(self.width_box.value() / 25.4 * dpi))
         height = int(round(self.height_box.value() / 25.4 * dpi))
-        self.size_info.setText(f"输出 {width} × {height} 点 · {dpi} dpi")
+        algo = HALFTONE_LABELS[self._current_halftone()]
+        self.size_info.setText(
+            f"输出 {width} × {height} 点 · {dpi} dpi · 抗锯齿 {algo}"
+        )
 
     def _remember(self) -> None:
         self.settings.setValue("width", self.width_box.value())
@@ -592,6 +748,8 @@ class LabelPanel(QWidget):
             self.settings.sync()
             self.refresh_printer_info()
             self._update_size_info()
+            self._preconnect_tried = False
+            self._preconnect()
 
     # ---------------- 打印 ----------------
     def print_label(self) -> None:
@@ -601,6 +759,7 @@ class LabelPanel(QWidget):
         offset_x = float(self.settings.value("offset_x", 0.0) or 0.0)
         offset_y = float(self.settings.value("offset_y", 0.0) or 0.0)
         copies = max(1, int(self.settings.value("copies", 1) or 1))
+        halftone = self._current_halftone()
 
         if transport == "usb":
             from .printer_link import get_printer_link
@@ -638,7 +797,7 @@ class LabelPanel(QWidget):
             error_hint = "检查打印机电源、USB 线和系统打印队列。"
 
             def send() -> None:
-                self._print_usb(name, dpi, offset_x, offset_y, copies)
+                self._print_usb(name, dpi, offset_x, offset_y, copies, halftone)
 
         else:
             address = str(self.settings.value("ble_address", ""))
@@ -668,6 +827,7 @@ class LabelPanel(QWidget):
                     invert=invert,
                     offset_x_mm=offset_x,
                     offset_y_mm=offset_y,
+                    halftone=halftone,
                 )
             except Exception as exc:  # noqa: BLE001 - 缺 lzokay 等依赖
                 QMessageBox.critical(self, "打印失败", f"蓝牙打印组件加载失败：{exc}")
@@ -704,6 +864,7 @@ class LabelPanel(QWidget):
 
         session = get_ble_session()
         session.job_finished.connect(self._ble_job_finished, Qt.UniqueConnection)
+        session.job_retry.connect(self._ble_job_retry, Qt.UniqueConnection)
         self._print_target = target
         self._print_dpi = dpi
         self._print_hint = error_hint
@@ -718,6 +879,10 @@ class LabelPanel(QWidget):
             self._print_ok(message)
         else:
             self._print_failed(message)
+
+    def _ble_job_retry(self, attempt: int) -> None:
+        if self.print_btn.text() == "正在打印…":
+            self.status.setText(f"蓝牙断线，正在重连（第 {attempt} 次）…")
 
     def _print_ok(self, result: str | None = None) -> None:
         self.print_btn.setEnabled(True)
@@ -748,6 +913,7 @@ class LabelPanel(QWidget):
         offset_x_mm: float,
         offset_y_mm: float,
         copies: int,
+        halftone: str = DEFAULT_HALFTONE,
     ) -> None:
         info = QPrinterInfo.printerInfo(name)
         if info.isNull():
@@ -781,19 +947,30 @@ class LabelPanel(QWidget):
         else:
             target = QRectF(rect.x(), rect.y(), label_w, label_h)
 
+        # 和蓝牙打印共用同一套超采样：先把标签画在 4 倍画布上再平均成灰度。
+        # auto 保留灰度交给驱动做半色调；其它算法先自己转成 1bit。
+        key = halftone_key(halftone)
+        image = halftone_image(
+            render_label_gray(
+                self.slot,
+                max(1, int(round(label_w))),
+                max(1, int(round(label_h))),
+                dpi,
+                offset_x_mm=offset_x_mm,
+                offset_y_mm=offset_y_mm,
+            ),
+            key,
+        )
+
         painter = QPainter(printer)
         if not painter.isActive():
             raise RuntimeError(f"无法连接打印机「{name}」，任务已取消。")
-        offset_x = offset_x_mm / 25.4 * dpi
-        offset_y = offset_y_mm / 25.4 * dpi
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, key == DEFAULT_HALFTONE)
         try:
             for index in range(max(1, copies)):
                 if index and not printer.newPage():
                     raise RuntimeError("打印下一页失败，任务已中止。")
-                painter.save()
-                painter.translate(offset_x, offset_y)
-                draw_label(painter, target, self.slot)
-                painter.restore()
+                painter.drawImage(target, image)
         finally:
             painter.end()
 

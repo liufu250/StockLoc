@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -39,6 +40,7 @@ from .ai_settings import AISettingsDialog
 from .ai_thread import AIReorderThread, AIOcrThread
 from .ocr_review import OcrReviewDialog
 from .ocr_thread import OcrThread
+from .panels import Toolbar, page_layout
 from .quad_dialog import QuadDialog
 from .raw_dialogs import AIFailureDialog, AIProgressDialog
 from .reorder_review import ReorderReviewDialog, ReorderRow
@@ -281,7 +283,7 @@ class MapPage(QWidget):
         self.think_combo.setFixedWidth(96)
         self.think_combo.setToolTip(
             "AI 识图的思考等级。关最省 token；低适合复杂/模糊标签；"
-            "高最准，但输出 token 会明显增加。选择会记住。"
+            "高最准，但输出 token 会明显增加。和「AI 设置」里的思考等级是同一项，选择会记住。"
         )
         saved_think = str(QSettings("stockloc", "ai").value("thinking", "off") or "off")
         if saved_think not in ("off", "low", "high"):
@@ -293,9 +295,13 @@ class MapPage(QWidget):
         self.ai_settings_btn.setToolTip("配置 AI 接口地址、API Key 和模型")
         self.ai_settings_btn.clicked.connect(self.ai_settings)
 
-        self.more_btn = QPushButton("⋯")
-        self.more_btn.setFixedWidth(38)
-        menu = QMenu(self)
+        self.more_btn = QToolButton()
+        self.more_btn.setObjectName("menuButton")
+        self.more_btn.setText("⋯")
+        self.more_btn.setToolTip("更多：识图设置、照片纠正、缩放、盒子信息")
+        self.more_btn.setFixedWidth(40)
+        self.more_btn.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(self.more_btn)
         menu.addAction("AI 识图设置…", self.ai_settings)
         menu.addAction("自动纠正照片…", self.auto_rectify)
         menu.addAction("照片转 180°（方向反了）", self.flip_photo)
@@ -309,19 +315,18 @@ class MapPage(QWidget):
         menu.addAction("删除此盒", self.delete_box)
         self.more_btn.setMenu(menu)
 
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        top.addWidget(self.new_btn)
-        top.addWidget(self.combo)
-        top.addWidget(self.meta)
-        top.addStretch(1)
-        top.addWidget(self.offline_btn)
-        top.addWidget(self.think_combo)
-        top.addWidget(self.photo_btn)
-        top.addWidget(self.reorder_btn)
-        top.addWidget(self.delete_photo_btn)
-        top.addWidget(self.ai_settings_btn)
-        top.addWidget(self.more_btn)
+        top = Toolbar(margins=(10, 8, 10, 8))
+        top.add(self.new_btn)
+        top.add(self.combo)
+        top.add(self.meta)
+        top.stretch()
+        top.add(self.offline_btn)
+        top.add(self.think_combo)
+        top.add(self.photo_btn)
+        top.add(self.reorder_btn)
+        top.add(self.delete_photo_btn)
+        top.add(self.ai_settings_btn)
+        top.add(self.more_btn)
 
         self.grid = SlotGrid()
         self.grid.slotActivated.connect(self.edit_slot)
@@ -372,10 +377,8 @@ class MapPage(QWidget):
         self.footer = QLabel(MAP_HINT)
         self.footer.setObjectName("hint")
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(10)
-        layout.addLayout(top)
+        layout = page_layout(self)
+        layout.addWidget(top)
         layout.addWidget(self.grid, 1)
         layout.addWidget(self.footer)
 
@@ -689,6 +692,13 @@ class MapPage(QWidget):
     def _thinking_changed(self, _index: int) -> None:
         QSettings("stockloc", "ai").setValue("thinking", self._thinking_level())
 
+    def sync_thinking_setting(self) -> None:
+        """AI 设置里改了思考等级后，把识图页顶部这一项同步过来。"""
+        level = load_ai_settings().thinking
+        index = self.think_combo.findData(level)
+        if index >= 0 and index != self.think_combo.currentIndex():
+            self.think_combo.setCurrentIndex(index)
+
     def _thinking_level(self) -> str:
         level = str(self.think_combo.currentData() or "off")
         return level if level in ("off", "low", "high") else "off"
@@ -700,6 +710,7 @@ class MapPage(QWidget):
         dlg = AISettingsDialog(self)
         if dlg.exec() != QDialog.Accepted:
             return False
+        self.sync_thinking_setting()
         self.footer.setText("AI 设置已保存")
         return True
 

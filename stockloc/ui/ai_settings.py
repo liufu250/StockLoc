@@ -18,21 +18,28 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..ai_client import AIClient, AISettings, load_ai_settings, save_ai_settings
+from ..ai_client import (
+    AIClient,
+    AISettings,
+    THINKING_LABELS,
+    THINKING_LEVELS,
+    load_ai_settings,
+    save_ai_settings,
+)
 from .ai_thread import AIWorker
 
 
 class AISettingsDialog(QDialog):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setWindowTitle("AI 识图设置")
+        self.setWindowTitle("AI 设置")
         self.setMinimumWidth(560)
         self._worker: AIWorker | None = None
         current = load_ai_settings()
         self._stored_key = current.api_key
         self._key_cleared = False
 
-        self.enabled = QCheckBox("启用 AI 识图（自动对格 + 读数）")
+        self.enabled = QCheckBox("启用 AI（识图 / BOM 解析 / 订单解析）")
         self.enabled.setChecked(current.enabled or not current.base_url)
 
         self.base_url = QLineEdit(current.base_url)
@@ -72,6 +79,17 @@ class AISettingsDialog(QDialog):
         model_row.addWidget(self.model, 1)
         model_row.addWidget(fetch_btn)
 
+        self.thinking = QComboBox()
+        for level in THINKING_LEVELS:
+            self.thinking.addItem(THINKING_LABELS[level], level)
+        self.thinking.setCurrentIndex(
+            max(0, self.thinking.findData(current.thinking))
+        )
+        self.thinking.setToolTip(
+            "AI 的思考等级：关最省 token；低适合复杂/模糊内容；"
+            "高最准，但输出预算会明显增加。识图页顶部的「思考」和这里是同一项。"
+        )
+
         self.status = QLabel("")
         self.status.setObjectName("hint")
         self.status.setWordWrap(True)
@@ -85,12 +103,11 @@ class AISettingsDialog(QDialog):
             "接口按 OpenAI 兼容格式调用（/chat/completions、/models）。\n"
             "照片会发送到上面的接口；API Key 用系统凭据（Windows DPAPI / macOS 钥匙串）加密后只存本机，"
             "不会写进库存数据库或导出文件。\n"
+            "思考等级对 BOM 解析、库存匹配、订单解析等文本请求生效；识图页顶部的「思考」和这里是同一项。"
+            "关最省 token；低适合复杂/模糊内容；高最准，但输出预算会明显增加。"
+            "接口不认思考参数时会自动退回普通请求，输出会变多。\n"
             "测试连接会生成随机字符图，验证模型是否真的能看图；推理模型会先思考，"
-            "识图进度窗口会实时显示思考内容和正式输出。\n"
-            "识图默认「思考:关」，只返回有字的格子（每格 4 个值），空格不占输出；"
-            "复杂/模糊标签可在库位图顶部切「思考:低/高」。"
-            "只有型号的芯片会额外发一次很小的文本请求查类型。"
-            "接口不认思考参数时会自动退回普通请求，输出会变多。"
+            "识图进度窗口会实时显示思考内容和正式输出。"
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -101,6 +118,7 @@ class AISettingsDialog(QDialog):
         form.addRow("接口地址", self.base_url)
         form.addRow("API Key", key_row)
         form.addRow("模型", model_row)
+        form.addRow("思考等级", self.thinking)
         form.addRow("状态", self.status)
         form.addRow("", test_btn)
 
@@ -142,6 +160,7 @@ class AISettingsDialog(QDialog):
             base_url=self.base_url.text().strip().rstrip("/"),
             model=self.model.currentText().strip(),
             api_key=key,
+            thinking=str(self.thinking.currentData() or "off"),
         )
 
     def _start(self, fn, done) -> None:
@@ -215,6 +234,7 @@ class AISettingsDialog(QDialog):
                 base_url=settings.base_url,
                 model=settings.model,
                 api_key=settings.api_key,
+                thinking=settings.thinking,
             )
         )
         self.accept()

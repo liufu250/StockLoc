@@ -58,6 +58,7 @@ from ..dav.config import (
     save_local_mode,
     save_settings,
 )
+from . import theme
 
 LIBRARY_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 LOGIN_TIMEOUT = 15.0
@@ -69,12 +70,14 @@ LOGIN_TIMEOUT = 15.0
 REGISTER_URL = SIGNUP_URL
 APP_PASSWORD_URL = ACCOUNT_URL
 
-LOGIN_QSS = """
-QFrame#card { background: #ffffff; border: 1px solid #e2e7ef; border-radius: 12px; }
-QLabel#loginTitle { font-size: 16pt; font-weight: 600; color: #1b2331; }
-QLabel#stepTitle { font-size: 11.5pt; font-weight: 600; color: #1b2331; }
-QLabel#hint { color: #7a8497; }
-QLabel#warn { color: #9a5b00; background: #fff7e6; border-radius: 6px; padding: 7px 10px; }
+LOGIN_QSS = f"""
+QFrame#card {{ background: {theme.SURFACE}; border: 1px solid {theme.BORDER};
+    border-radius: {theme.RADIUS}px; }}
+QLabel#loginTitle {{ font-size: 16pt; font-weight: 600; color: {theme.TEXT}; }}
+QLabel#stepTitle {{ font-size: 11.5pt; font-weight: 600; color: {theme.TEXT}; }}
+QLabel#hint {{ color: {theme.TEXT_MUTED}; }}
+QLabel#warn {{ color: {theme.WARN}; background: #fff7e6;
+    border-radius: {theme.RADIUS_SM}px; padding: 7px 10px; }}
 """
 
 

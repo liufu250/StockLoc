@@ -39,6 +39,8 @@ class SyncState:
         self.base_url = (base_url or "").rstrip("/")
         self.cursors: dict[str, int] = {}
         self.published: list[dict] = []
+        # 已经确认在远端存在（上传成功或远端 412）的板图 sha1；换库/换服务器时清空
+        self.board_images: set[str] = set()
         self.need_upgrade = False
         self.last_run = ""
         self.last_result: dict = {}
@@ -69,6 +71,9 @@ class SyncState:
         published = raw.get("published")
         if isinstance(published, list):
             self.published = [item for item in published if isinstance(item, dict)]
+        images = raw.get("board_images")
+        if isinstance(images, list):
+            self.board_images = {str(sha) for sha in images if sha}
         self.need_upgrade = bool(raw.get("need_upgrade"))
         self.last_run = str(raw.get("last_run") or "")
         result = raw.get("last_result")
@@ -84,6 +89,7 @@ class SyncState:
             "base_url": self.base_url,
             "cursors": {key: int(value) for key, value in sorted(self.cursors.items())},
             "published": self.published,
+            "board_images": sorted(self.board_images),
             "need_upgrade": bool(self.need_upgrade),
             "last_run": self.last_run,
             "last_result": self.last_result,
@@ -114,6 +120,7 @@ class SyncState:
         self.base_url = base_url
         self.cursors = {}
         self.published = []
+        self.board_images = set()
         self.need_upgrade = False
         self.last_result = {}
         return True

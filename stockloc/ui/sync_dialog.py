@@ -42,17 +42,21 @@ from ..dav.config import (
 )
 from ..dav.state import state_path
 from ..store import Store
+from . import theme
 
-CARD_QSS = """
-QFrame#card { background: #ffffff; border: 1px solid #e2e7ef; border-radius: 12px; }
-QLabel#syncTitle { font-size: 16pt; font-weight: 600; color: #1b2331; }
-QLabel#cardTitle { font-weight: 600; font-size: 10.5pt; color: #1b2331; }
-QLabel#summary { font-size: 10.5pt; font-weight: 600; color: #1b2331; }
-QCheckBox#power { font-size: 10.5pt; font-weight: 600; }
-QPlainTextEdit#log {
-    background: #f7f8fa; border: 1px solid #e6eaf1; border-radius: 8px;
-    color: #55607a; font-family: "Cascadia Mono", "Menlo", "Consolas", monospace;
-}
+CARD_QSS = f"""
+QFrame#card {{ background: {theme.SURFACE}; border: 1px solid {theme.BORDER};
+    border-radius: {theme.RADIUS}px; }}
+QLabel#syncTitle {{ font-size: 16pt; font-weight: 600; color: {theme.TEXT}; }}
+QLabel#cardTitle {{ font-weight: 600; font-size: 10.5pt; color: {theme.TEXT}; }}
+QLabel#summary {{ font-size: 10.5pt; font-weight: 600; color: {theme.TEXT}; }}
+QCheckBox#power {{ font-size: 10.5pt; font-weight: 600; }}
+QPlainTextEdit#log {{
+    background: {theme.SURFACE_SOFT}; border: 1px solid {theme.BORDER};
+    border-radius: {theme.RADIUS_SM}px;
+    color: {theme.TEXT_MUTED};
+    font-family: "Cascadia Mono", "Menlo", "Consolas", monospace;
+}}
 """
 
 
@@ -64,10 +68,10 @@ def _read_state(db_path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _pending_count(db_path: Path) -> int:
-    """只读查询：本机还没发布的 op 条数。面板打开/同步结束时各查一次。"""
+def pending_op_count(db_path: str | Path) -> int:
+    """只读查询：本机还没发布的 op 条数。面板/设置页打开、同步结束时各查一次。"""
     try:
-        conn = sqlite3.connect(db_path, timeout=1.0)
+        conn = sqlite3.connect(Path(db_path), timeout=1.0)
     except sqlite3.Error:
         return 0
     try:
@@ -395,7 +399,7 @@ class SyncDialog(QDialog):
     def _refresh_state(self) -> None:
         data = _read_state(self.store.path)
         last = data.get("last_result") or {}
-        pending = _pending_count(self.store.path)
+        pending = pending_op_count(self.store.path)
         if last.get("ok") is False and last.get("error"):
             headline = f"上次失败：{last['error']}"
         else:
