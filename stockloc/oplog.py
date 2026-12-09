@@ -277,26 +277,33 @@ class OplogMixin:
             )
         # 板子库 / 焊接进度：整份快照一条，重放时按 uid 建档案、按板子标识建进度。
         if "uid" in self._table_columns("bom_boards"):
-            for r in self.conn.execute(
+            with_files = "files_json" in self._table_columns("bom_boards")
+            with_assembly = "assembly_json" in self._table_columns("bom_boards")
+            sql = (
                 "SELECT uid, name, created_at, root, source, kind, rows_json,"
-                " image_sha1 FROM bom_boards WHERE uid<>'' ORDER BY id"
-            ):
+                " image_sha1" + (", files_json" if with_files else "")
+                + (", assembly_json" if with_assembly else "")
+                + " FROM bom_boards WHERE uid<>'' ORDER BY id"
+            )
+            for r in self.conn.execute(sql):
+                payload = {
+                    "name": r["name"],
+                    "created_at": r["created_at"],
+                    "root": r["root"] or "",
+                    "source": r["source"] or "",
+                    "kind": r["kind"] or "bom",
+                    "rows_json": r["rows_json"] or "[]",
+                    "image": r["image_sha1"] or "",
+                    "files": self.files_from_json(
+                        (r["files_json"] or "{}") if with_files else "{}"
+                    ),
+                    "assembly": self.assembly_from_text(
+                        (r["assembly_json"] or "{}") if with_assembly else "{}"
+                    ),
+                }
                 changes.append(
                     OpChange(
-                        "boards",
-                        {"uid": r["uid"]},
-                        "",
-                        MISSING,
-                        {
-                            "name": r["name"],
-                            "created_at": r["created_at"],
-                            "root": r["root"] or "",
-                            "source": r["source"] or "",
-                            "kind": r["kind"] or "bom",
-                            "rows_json": r["rows_json"] or "[]",
-                            "image": r["image_sha1"] or "",
-                        },
-                        "adopt",
+                        "boards", {"uid": r["uid"]}, "", MISSING, payload, "adopt"
                     )
                 )
         for r in self.conn.execute("SELECT board, record FROM weld_marks ORDER BY board"):

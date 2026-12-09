@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -23,6 +23,9 @@ from .ops import (
     stock_key,
 )
 
+BOX_STORAGE_TYPES = ("散料", "编带", "飞达")
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS boxes (
     id     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -36,6 +39,7 @@ CREATE TABLE IF NOT EXISTS boxes (
     rect   TEXT NOT NULL DEFAULT '0,0,1,1',
     note   TEXT NOT NULL DEFAULT '',
     quad   TEXT NOT NULL DEFAULT '',
+    storage_type TEXT NOT NULL DEFAULT '散料',
     uid    TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS parts (
@@ -79,7 +83,9 @@ CREATE TABLE IF NOT EXISTS bom_boards (
     rows_json  TEXT NOT NULL DEFAULT '[]',
     image      BLOB,
     uid        TEXT NOT NULL DEFAULT '',
-    image_sha1 TEXT NOT NULL DEFAULT ''
+    image_sha1 TEXT NOT NULL DEFAULT '',
+    files_json TEXT NOT NULL DEFAULT '{}',
+    assembly_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS weld_marks (
     board  TEXT PRIMARY KEY,
@@ -226,6 +232,7 @@ class Box:
     note: str = ""
     quad: str = ""
     uid: str = ""
+    storage_type: str = "散料"
 
     @property
     def cells(self) -> int:
@@ -278,6 +285,10 @@ class BomBoard:
     ``uid`` 是跨设备标识（同步用，本地自增 ``id`` 不进 op）；老库里空字符串，
     打开数据库时按 ``id`` 回填（见 ``_backfill_board_uids``）。``image_sha1``
     是板图的哈希，图片本身存在 ``bom_board_images``，重放只需要这个哈希。
+    ``files`` 是附件（立创 Html / BOM / 制版 / 坐标）：角色 →
+    ``{sha1, name, bytes, added}``，字节同样走内容寻址通道。
+    ``assembly`` 是装配进度（首页四步打勾 / 装配完成时间）：
+    ``{"marks": {步: 时间}, "completed": 时间}``，跟着档案一起进同步。
     """
 
     id: int
@@ -290,6 +301,8 @@ class BomBoard:
     has_image: bool = False
     uid: str = ""
     image_sha1: str = ""
+    files: dict[str, dict] = field(default_factory=dict)
+    assembly: dict = field(default_factory=dict)
 
     @property
     def label(self) -> str:
@@ -297,7 +310,11 @@ class BomBoard:
 
     @property
     def kind_text(self) -> str:
-        return "焊接" if self.kind == "weld" else "BOM"
+        return {"weld": "焊接", "fab": "制版"}.get(self.kind, "BOM")
+
+    def file(self, role: str) -> dict | None:
+        """某个角色的附件记录（没有返回 None）。"""
+        return self.files.get(str(role or ""))
 
 
 @dataclass(frozen=True)
@@ -374,6 +391,10 @@ class Store(OplogMixin):
             )
         if "quad" not in columns:
             self.conn.execute("ALTER TABLE boxes ADD COLUMN quad TEXT NOT NULL DEFAULT ''")
+        if "storage_type" not in columns:
+            self.conn.execute(
+                "ALTER TABLE boxes ADD COLUMN storage_type TEXT NOT NULL DEFAULT '散料'"
+            )
         if "cell_w" not in columns:
             self.conn.execute(
                 "ALTER TABLE boxes ADD COLUMN cell_w REAL NOT NULL DEFAULT 25.0"
@@ -451,6 +472,10 @@ class Store(OplogMixin):
         for name, ddl in (
             ("uid", "TEXT NOT NULL DEFAULT ''"),
             ("image_sha1", "TEXT NOT NULL DEFAULT ''"),
+            # 附件（立创 Html / BOM / 制版 / 坐标）：角色 → {sha1, name, bytes, added}
+            ("files_json", "TEXT NOT NULL DEFAULT '{}'"),
+            # 装配进度（首页四步打勾 / 装配完成时间），跟着板子档案进同步
+            ("assembly_json", "TEXT NOT NULL DEFAULT '{}'"),
         ):
             if name not in board_columns:
                 self.conn.execute(f"ALTER TABLE bom_boards ADD COLUMN {name} {ddl}")
@@ -485,6 +510,7 @@ class Store(OplogMixin):
         blocks: int = 1,
         cell_w: float = 25.0,
         cell_h: float = 22.0,
+        storage_type: str = "散料",
     ) -> int:
         name = name.strip()
         if not name:
@@ -495,12 +521,14 @@ class Store(OplogMixin):
             raise ValueError("分区数必须能整除列数")
         if not (0 < cell_w <= 500 and 0 < cell_h <= 500):
             raise ValueError("格子尺寸需在 0~500 mm 之间")
+        if storage_type not in BOX_STORAGE_TYPES:
+            raise ValueError("存储方式必须是散料、编带或飞达")
         uid = uuid4().hex
         try:
             cur = self.conn.execute(
-                "INSERT INTO boxes(name, rows, cols, blocks, note, cell_w, cell_h, uid)"
-                " VALUES(?,?,?,?,?,?,?,?)",
-                (name, rows, cols, blocks, note.strip(), cell_w, cell_h, uid),
+                "INSERT INTO boxes(name, rows, cols, blocks, note, cell_w, cell_h, uid,"
+                " storage_type) VALUES(?,?,?,?,?,?,?,?,?)",
+                (name, rows, cols, blocks, note.strip(), cell_w, cell_h, uid, storage_type),
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"盒子名称「{name}」已存在") from exc
@@ -533,6 +561,7 @@ class Store(OplogMixin):
         blocks: int = 1,
         cell_w: float = 25.0,
         cell_h: float = 22.0,
+        storage_type: str | None = None,
     ) -> None:
         name = name.strip()
         if not name:
@@ -544,18 +573,24 @@ class Store(OplogMixin):
         old = self.box(box_id)
         if old is None:
             raise ValueError("盒子不存在")
+        storage_type = old.storage_type if storage_type is None else storage_type
+        if storage_type not in BOX_STORAGE_TYPES:
+            raise ValueError("存储方式必须是散料、编带或飞达")
         try:
             self.conn.execute(
                 "UPDATE boxes SET name=?, rows=?, cols=?, blocks=?, note=?,"
-                " cell_w=?, cell_h=? WHERE id=?",
-                (name, rows, cols, blocks, note.strip(), cell_w, cell_h, box_id),
+                " cell_w=?, cell_h=?, storage_type=? WHERE id=?",
+                (name, rows, cols, blocks, note.strip(), cell_w, cell_h, storage_type, box_id),
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"盒子名称「{name}」已存在") from exc
         after = self.box(box_id)
         changes: list[OpChange] = []
         if after is not None:
-            for field_name in ("name", "rows", "cols", "blocks", "note", "cell_w", "cell_h"):
+            for field_name in (
+                "name", "rows", "cols", "blocks", "note", "cell_w", "cell_h",
+                "storage_type",
+            ):
                 before_value, after_value = getattr(old, field_name), getattr(after, field_name)
                 if not same_value(before_value, after_value):
                     changes.append(
@@ -1175,14 +1210,14 @@ class Store(OplogMixin):
         'id, uid, name, created_at, root, source, kind,'
         ' json_array_length(rows_json) AS rows,'
         ' ((image IS NOT NULL AND length(image) > 0) OR image_sha1<>\'\') AS has_image,'
-        ' image_sha1'
+        ' image_sha1, files_json, assembly_json'
     )
 
     def _board_payload(self, board_id: int) -> dict:
         """整份档案的可同步快照（不含图片字节，只带 sha1）。"""
         row = self.conn.execute(
-            'SELECT name, created_at, root, source, kind, rows_json, image_sha1'
-            ' FROM bom_boards WHERE id=?',
+            'SELECT name, created_at, root, source, kind, rows_json, image_sha1,'
+            ' files_json, assembly_json FROM bom_boards WHERE id=?',
             (int(board_id),),
         ).fetchone()
         if row is None:
@@ -1192,9 +1227,11 @@ class Store(OplogMixin):
             'created_at': row['created_at'],
             'root': row['root'] or '',
             'source': row['source'] or '',
-            'kind': 'weld' if row['kind'] == 'weld' else 'bom',
+            'kind': row['kind'] if row['kind'] in ('weld', 'fab') else 'bom',
             'rows_json': row['rows_json'] or '[]',
             'image': row['image_sha1'] or '',
+            'files': self.files_from_json(row['files_json'] or '{}'),
+            'assembly': self.assembly_from_text(row['assembly_json'] or '{}'),
         }
 
     def _record_board_diff(
@@ -1259,7 +1296,8 @@ class Store(OplogMixin):
     ) -> int:
         """把一份 BOM 存进档案库；名字允许重复，时间用来区分。"""
         items = [self._board_row(row) for row in rows]
-        if not items:
+        board_kind = kind if kind in ('weld', 'fab') else 'bom'
+        if not items and board_kind != 'fab':
             raise ValueError('BOM 是空的，没法存档案')
         title = (name or '').strip() or '未命名 BOM'
         stamp = created_at or datetime.now().strftime('%Y-%m-%d %H:%M')
@@ -1274,7 +1312,7 @@ class Store(OplogMixin):
                 stamp,
                 (root or '').strip(),
                 source or '',
-                'weld' if kind == 'weld' else 'bom',
+                board_kind,
                 json.dumps(items, ensure_ascii=False),
                 image or None,
                 uid,
@@ -1321,6 +1359,12 @@ class Store(OplogMixin):
             has_image=bool(r['has_image']),
             uid=(r['uid'] or '') if 'uid' in keys else '',
             image_sha1=(r['image_sha1'] or '') if 'image_sha1' in keys else '',
+            files=Store.files_from_json(
+                (r['files_json'] or '{}') if 'files_json' in keys else '{}'
+            ),
+            assembly=Store.assembly_from_text(
+                (r['assembly_json'] or '{}') if 'assembly_json' in keys else '{}'
+            ),
         )
 
     def bom_board(self, board_id: int) -> BomBoard | None:
@@ -1400,6 +1444,163 @@ class Store(OplogMixin):
             '更新板图', board_id, before, after, uid=(board.uid if board else '')
         )
         self._commit()
+
+    def set_bom_board_rows(
+        self, board_id: int, rows: Iterable[object], root: str = ''
+    ) -> int:
+        """整份换掉档案里的行（上传/替换 BOM 时用），返回写入行数。
+
+        名字、时间、附件都不动：换的是「这块板要焊什么」。
+        """
+        items = [self._board_row(row) for row in rows]
+        board = self.bom_board(board_id)
+        before = self._board_payload(board_id)
+        self.conn.execute(
+            'UPDATE bom_boards SET rows_json=?, root=? WHERE id=?',
+            (
+                json.dumps(items, ensure_ascii=False),
+                (root or '').strip() or (before.get('root') or ''),
+                int(board_id),
+            ),
+        )
+        after = self._board_payload(board_id)
+        if before != after:
+            self._record_board_diff(
+                '更新板子 BOM', board_id, before, after, uid=(board.uid if board else '')
+            )
+        self._commit()
+        return len(items)
+
+    def bom_board_file(self, board_id: int, role: str) -> tuple[str, bytes, str] | None:
+        """档案附件（立创 Html / BOM / 制版 / 坐标）：返回 (文件名, 字节, sha1)。"""
+        record = self.bom_board_files(board_id).get(str(role or ''))
+        if not record:
+            return None
+        sha1 = str(record.get('sha1') or '')
+        data = self.board_image_bytes(sha1)
+        if not data:
+            return None
+        return str(record.get('name') or ''), data, sha1
+
+    def bom_board_files(self, board_id: int) -> dict[str, dict]:
+        """档案记着的附件（角色 → {sha1, name, bytes, added}），不含字节。"""
+        row = self.conn.execute(
+            'SELECT files_json FROM bom_boards WHERE id=?', (int(board_id),)
+        ).fetchone()
+        if row is None:
+            return {}
+        return self.files_from_json(row['files_json'])
+
+    @staticmethod
+    def files_from_json(text: str) -> dict[str, dict]:
+        try:
+            data = json.loads(text or '{}')
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        out: dict[str, dict] = {}
+        for role, record in data.items():
+            if not isinstance(role, str) or not isinstance(record, dict):
+                continue
+            sha1 = str(record.get('sha1') or '').strip()
+            if not sha1:
+                continue
+            out[role] = {
+                'sha1': sha1,
+                'name': str(record.get('name') or ''),
+                'bytes': int(record.get('bytes') or 0),
+                'added': str(record.get('added') or ''),
+            }
+        return out
+
+    def set_bom_board_file(
+        self, board_id: int, role: str, name: str, data: bytes | None
+    ) -> str:
+        """写/替换/删掉一份附件；返回 sha1（删掉返回空串）。
+
+        ``data`` 为 None 或空字节等于删掉这个角色。内容按 sha1 存在内容寻址
+        表里，和板图共用一条同步通道。
+        """
+        board = self.bom_board(board_id)
+        before = self._board_payload(board_id)
+        files = self.bom_board_files(board_id)
+        key = str(role or '')
+        if not key:
+            return ''
+        if data:
+            sha1 = self._store_board_image(data)
+            files[key] = {
+                'sha1': sha1,
+                'name': str(name or ''),
+                'bytes': len(data),
+                'added': datetime.now().strftime('%Y-%m-%d %H:%M'),
+            }
+        else:
+            files.pop(key, None)
+            sha1 = ''
+        self.conn.execute(
+            'UPDATE bom_boards SET files_json=? WHERE id=?',
+            (json.dumps(files, ensure_ascii=False), int(board_id)),
+        )
+        after = self._board_payload(board_id)
+        if before != after:
+            self._record_board_diff(
+                '更新板子附件', board_id, before, after, uid=(board.uid if board else '')
+            )
+        self._commit()
+        return sha1
+
+    @staticmethod
+    def assembly_from_text(text: object) -> dict:
+        """装配进度（``assembly_json``）→ 干净 dict；坏数据当空进度。"""
+        from .assembly import parse
+
+        return parse(text)
+
+    def bom_board_assembly(self, board_id: int) -> dict:
+        """一块板的装配进度（四步打勾 / 完成时间）；没有就空 dict。"""
+        row = self.conn.execute(
+            'SELECT assembly_json FROM bom_boards WHERE id=?', (int(board_id),)
+        ).fetchone()
+        if row is None:
+            return {}
+        return self.assembly_from_text(row['assembly_json'] or '{}')
+
+    def set_bom_board_assembly(self, board_id: int, record: dict | None) -> bool:
+        """写/清一块板的装配进度（``None`` 或空记录等于清空），并记 op。
+
+        进度放在板子快照里（``assembly`` 键），所以跟板子本身一起同步：
+        换台电脑接着焊、手机上看的也是同一份。库存和档案行都不动。
+        """
+        from .assembly import dump
+
+        board = self.bom_board(board_id)
+        before = self._board_payload(board_id)
+        text = dump(record or {})
+        self.conn.execute(
+            'UPDATE bom_boards SET assembly_json=? WHERE id=?',
+            (text, int(board_id)),
+        )
+        after = self._board_payload(board_id)
+        if before != after:
+            self._record_board_diff(
+                '装配进度', board_id, before, after, uid=(board.uid if board else '')
+            )
+        self._commit()
+        return bool(board)
+
+    def missing_board_files(self) -> dict[str, str]:
+        """本机缺字节的附件 sha1 → 所属 board uid（同步时据此补齐）。"""
+        out: dict[str, str] = {}
+        for row in self.conn.execute(
+            "SELECT uid, files_json FROM bom_boards WHERE files_json<>''"
+        ):
+            for record in self.files_from_json(row['files_json']).values():
+                sha1 = str(record.get('sha1') or '')
+                if sha1 and not self.board_image_bytes(sha1):
+                    out[sha1] = str(row['uid'])
+        return out
 
     def bom_board_items(self, board_id: int) -> list[dict]:
         """档案原始行（dict）：焊接辅助据此还原位号/值/封装。"""

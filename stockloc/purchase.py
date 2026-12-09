@@ -216,7 +216,7 @@ def build_purchase_lines(
     locations: Mapping[str, list[Slot]],
     codes: Mapping[str, str] | None = None,
 ) -> list[PurchaseLine]:
-    """把一次 BOM 分析结果变成采购行，按电阻/电容/芯片/连接器/其他排序。"""
+    """把一次备料分析结果变成采购行，按电阻/电容/芯片/连接器/其他排序。"""
     codes = codes or {}
     ambiguous = _ambiguous_bases(analysis.needs, parts, locations)
     lines: list[PurchaseLine] = []

@@ -57,8 +57,7 @@ class TourTargetTest(unittest.TestCase):
             for name in (
                 "lcsc_btn",
                 "table",
-                "taobao_btn",
-                "auto_btn",
+                "cheapest_btn",
                 "pending_btn",
                 "export_btn",
             ):
@@ -67,6 +66,20 @@ class TourTargetTest(unittest.TestCase):
         finally:
             buy.close()
             buy.deleteLater()
+            _app.processEvents()
+
+    def test_home_steps_point_at_real_widgets(self):
+        """首页（装配台）的教程步骤：板子库、卡片网格、卡头菜单。"""
+        from stockloc.ui.home_page import HomePage
+
+        home = HomePage(self.store)
+        try:
+            for name in ("library_btn", "steps_host", "boxes_scroll", "refresh_btn"):
+                self.assertIsNotNone(tour._w(home, name), name)
+            self.assertIsNone(tour._w(home, "nothing_here"))
+        finally:
+            home.close()
+            home.deleteLater()
             _app.processEvents()
 
 

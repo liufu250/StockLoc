@@ -1,6 +1,6 @@
 """板子库：每份导入的 BOM / 焊接 BOM 各存一份，按名字 + 时间挑。
 
-BOM 分析页和焊接辅助页共用这一个弹窗：名字可以重复，靠导入时间区分。
+备料页和焊接辅助页共用这一个弹窗：名字可以重复，靠导入时间区分。
 """
 
 from __future__ import annotations
@@ -28,13 +28,20 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSplitter,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from .. import bom as bom_mod
+from pathlib import Path
+
+from .. import board_files, bom as bom_mod
 from ..store import BomBoard, Store
+
+# 占位文案按档案类型分（焊接 / 只有制版 / 纯 BOM）：放在类后面统一维护
+HINT_BY_KIND: dict[str, str] = {}
+HINT_SUB_BY_KIND: dict[str, str] = {}
 
 
 class FlowLayout(QLayout):
@@ -113,14 +120,16 @@ class FlowLayout(QLayout):
 class BoardThumb(QWidget):
     """卡片顶上的板图：有图就整块铺进去，没图画虚线占位。
 
-    占位文案分两种：纯 BOM 档案本来就没有板图；焊接档案是 3D 画布里截的，
-    还没截到的时候只是「等一下就有」，不能写成「纯 BOM」。
+    占位文案分三种：纯 BOM 档案本来就没有板图；焊接档案是 3D 画布里截的，
+    还没截到的时候只是「等一下就有」；只有制版文件的档案由 Gerber 现画。
     """
 
     HEIGHT = 104
     HINT_BOM = "纯 BOM · 没有板图"
     HINT_WELD = "焊接 · 还没截到板图"
     HINT_WELD_SUB = "打开 3D 预览会自动补图"
+    HINT_FAB = "制版文件 · 光板图"
+    HINT_FAB_SUB = "由 Gerber 画出"
 
     def __init__(
         self,
@@ -129,12 +138,18 @@ class BoardThumb(QWidget):
         kind: str = "bom",
     ):
         super().__init__(parent)
-        self._kind = "weld" if kind == "weld" else "bom"
+        self._kind = kind if kind in ("weld", "fab") else "bom"
         self._image = image if image is not None and not image.isNull() else None
         self._pix = QPixmap.fromImage(self._image) if self._image is not None else None
         self.setFixedHeight(self.HEIGHT)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_kind(self, kind: str, has_fab: bool = False) -> None:
+        """只画了光板（没有焊接截图的）档案：占位文案换个说法。"""
+        self._kind = (
+            kind if kind in ("weld", "fab") else ("fab" if has_fab else "bom")
+        )
 
     def has_image(self) -> bool:
         return self._pix is not None
@@ -143,7 +158,10 @@ class BoardThumb(QWidget):
         """没图时卡上那行字（有图就返回空串）。"""
         if self._pix is not None:
             return ""
-        return self.HINT_WELD if self._kind == "weld" else self.HINT_BOM
+        return HINT_BY_KIND.get(self._kind, self.HINT_BOM)
+
+    def sub_hint(self) -> str:
+        return HINT_SUB_BY_KIND.get(self._kind, "")
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
@@ -167,9 +185,10 @@ class BoardThumb(QWidget):
             font = painter.font()
             font.setPointSizeF(8.5)
             painter.setFont(font)
-            # 焊接档案多一行小字，说明图是会自动补的，别让人以为坏了
+            # 焊接 / 制版档案多一行小字，说明图是从哪来的，别让人以为坏了
             title = self.placeholder()
-            if self._kind == "weld":
+            sub = self.sub_hint()
+            if sub:
                 title_font = QFont(font)
                 title_font.setPointSizeF(8.5)
                 sub_font = QFont(font)
@@ -177,7 +196,10 @@ class BoardThumb(QWidget):
                 fm_title = QFontMetricsF(title_font)
                 fm_sub = QFontMetricsF(sub_font)
                 gap = 3.0
-                top = rect.y() + (rect.height() - fm_title.height() - gap - fm_sub.height()) / 2
+                top = (
+                    rect.y()
+                    + (rect.height() - fm_title.height() - gap - fm_sub.height()) / 2
+                )
                 painter.setFont(title_font)
                 painter.setPen(QColor("#9aa4b4"))
                 painter.drawText(
@@ -195,7 +217,7 @@ class BoardThumb(QWidget):
                         fm_sub.height(),
                     ),
                     Qt.AlignmentFlag.AlignCenter,
-                    self.HINT_WELD_SUB,
+                    sub,
                 )
             else:
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, title)
@@ -213,6 +235,77 @@ class BoardThumb(QWidget):
         painter.end()
 
 
+HINT_BY_KIND.update(
+    {
+        "weld": BoardThumb.HINT_WELD,
+        "fab": BoardThumb.HINT_FAB,
+        "bom": BoardThumb.HINT_BOM,
+    }
+)
+HINT_SUB_BY_KIND.update(
+    {
+        "weld": BoardThumb.HINT_WELD_SUB,
+        "fab": BoardThumb.HINT_FAB_SUB,
+    }
+)
+
+
+def _image_stamp(board: BomBoard) -> str:
+    """板图缓存的失效标记：焊接截图 sha1 + 制版文件 sha1。"""
+    fab = board.file(board_files.FAB) or {}
+    return f"{board.image_sha1 or ''}|{fab.get('sha1') or ''}"
+
+
+def board_image(
+    store: Store,
+    board: BomBoard,
+    images: dict[int, QImage | None] | None = None,
+    stamps: dict[int, str] | None = None,
+) -> QImage | None:
+    """一份档案的板图：焊接截图优先，没有就用制版文件现画一张光板图。
+
+    板子库弹窗和首页共用这一份（缓存按「图或制版文件的 sha1」失效：
+    重新截图 / 换了 Gerber，卡片跟着变）。
+    """
+    stamp = _image_stamp(board)
+    cached = (images or {}).get(board.id)
+    if cached is not None and (stamps or {}).get(board.id) == stamp:
+        return cached
+    image = None
+    if board.has_image:
+        data = store.bom_board_image(board.id)
+        image = QImage()
+        if not (data and image.loadFromData(data)):
+            image = None
+    if image is None and board.file(board_files.FAB):
+        pix = board_files.fab_thumb(
+            store, board, QSize(BomBoardCard.WIDTH - 2, BoardThumb.HEIGHT)
+        )
+        if pix is not None and not pix.isNull():
+            image = pix.toImage()
+    if images is not None:
+        images[board.id] = image
+    if stamps is not None:
+        stamps[board.id] = stamp
+    return image
+
+
+def _kb(size: int) -> str:
+    """文件大小的人话（卡片提示用）。"""
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} MB"
+    if size >= 1024:
+        return f"{size // 1024} KB"
+    return f"{size} B"
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 class BomBoardCard(QFrame):
     """一张板子卡片：板图、名字、导入时间、行数/根件。"""
 
@@ -222,7 +315,7 @@ class BomBoardCard(QFrame):
 
     WIDTH = 246
     IMAGE_H = BoardThumb.HEIGHT
-    HEIGHT = 184
+    HEIGHT = 198
 
     def __init__(
         self,
@@ -268,7 +361,9 @@ class BomBoardCard(QFrame):
         meta.setObjectName("boardMeta")
 
         detail = board.root or board.source or "—"
-        foot = QLabel(self._elide(f"根件 {detail}" if board.root else detail, self.WIDTH - 28))
+        foot = QLabel(
+            self._elide(f"根件 {detail}" if board.root else detail, self.WIDTH - 28)
+        )
         foot.setObjectName("boardMeta")
         foot.setToolTip(detail)
 
@@ -278,14 +373,40 @@ class BomBoardCard(QFrame):
         body_layout.setSpacing(4)
         body_layout.addLayout(head)
         body_layout.addWidget(meta)
+        body_layout.addLayout(self._files_row(board))
         body_layout.addWidget(foot)
 
         self.thumb = BoardThumb(image, self, kind=board.kind)
+        self.thumb.set_kind(board.kind, bool(board.files.get(board_files.FAB)))
         frame = QVBoxLayout(self)
         frame.setContentsMargins(1, 1, 1, 1)
         frame.setSpacing(0)
         frame.addWidget(self.thumb)
         frame.addWidget(body, 1)
+
+    def _files_row(self, board: BomBoard) -> QHBoxLayout:
+        """档案带着哪几样文件：3D版图 / BOM / 制版 / 坐标（有就点亮）。"""
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        row.setContentsMargins(0, 0, 0, 0)
+        for role in board_files.ROLES:
+            chip = QLabel(board_files.short(role))
+            chip.setObjectName("fileChip")
+            chip.setProperty("on", "1" if board.file(role) else "0")
+            record = board.file(role)
+            tip = board_files.label(role)
+            if record:
+                tip += f"\n{record.get('name') or ''}"
+                if record.get("bytes"):
+                    tip += f"\n{_kb(int(record['bytes']))}"
+                if record.get("added"):
+                    tip += f" · {record['added']}"
+            else:
+                tip += "\n还没有（右键「文件」可以上传）"
+            chip.setToolTip(tip)
+            row.addWidget(chip)
+        row.addStretch(1)
+        return row
 
     @staticmethod
     def _elide(text: str, width: int) -> str:
@@ -301,10 +422,18 @@ class BomBoardCard(QFrame):
             lines.append(f"来源：{board.source}")
         if board.has_image:
             lines.append("板图：有（焊接辅助 3D 抓的）")
+        elif board.file(board_files.FAB):
+            lines.append("板图：由制版文件现画的光板图")
         elif board.kind == "weld":
             lines.append("板图：还没有（开着焊接页开一次 3D 预览会自动补）")
         else:
             lines.append("板图：没有（纯 BOM 档案）")
+        for role in board_files.ROLES:
+            record = board.file(role)
+            if record:
+                lines.append(
+                    f"{board_files.short(role)}：{record.get('name') or '（旧记录）'}"
+                )
         lines.append("双击直接载入")
         return "\n".join(lines)
 
@@ -324,6 +453,357 @@ class BomBoardCard(QFrame):
         super().mouseDoubleClickEvent(event)
 
 
+class BoardFilesPanel(QFrame):
+    """选中那张板子带着的文件：立创 Html / BOM / 制版 / 坐标，各管各的。
+
+    每样都能单独上传、替换、导出、删掉：换一份 Html 不动 BOM，换一份制版
+    不动坐标。文件按 sha1 进库、跟着板图那条同步通道走，换台电脑也在。
+    """
+
+    changed = Signal()
+
+    ROLES_ORDER = board_files.ROLES
+
+    def __init__(self, store: Store, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.store = store
+        self._board: BomBoard | None = None
+        self._html_names: dict[int, str] = {}
+        self.setObjectName("boardFiles")
+        self._rows: dict[str, tuple[QLabel, QLabel, QPushButton, QPushButton]] = {}
+
+        title = QLabel("文件")
+        title.setObjectName("boardName")
+
+        hint = QLabel(
+            "每一项都能单独上传 / 替换；有 Html 就是真 3D，\n"
+            "只有制版文件也能画光板 3D。"
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+
+        self.empty = QLabel("选中一张板子，就能给它单独上传文件。")
+        self.empty.setObjectName("hint")
+
+        grid = QVBoxLayout()
+        grid.setSpacing(6)
+        for role in self.ROLES_ORDER:
+            grid.addWidget(self._build_row(role))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
+        layout.addWidget(title)
+        layout.addWidget(hint)
+        layout.addSpacing(4)
+        layout.addLayout(grid)
+        layout.addWidget(self.empty)
+        # 行数不多，全部顶到上面：下拉里剩多少空白都留在下面
+        layout.addStretch(1)
+        self.set_board(None)
+
+    def _build_row(self, role: str) -> QWidget:
+        item = board_files.info(role)
+        name = QLabel(item.label)
+        name.setObjectName("boardMeta")
+        name.setToolTip(item.tip)
+
+        # 文件名可能很长：单独一行、可省略，鼠标停上去看完整路径
+        value = QLabel("—")
+        value.setObjectName("hint")
+        value.setWordWrap(False)
+        value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        value.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+        pick = QPushButton("上传…")
+        pick.setToolTip(item.tip)
+        pick.clicked.connect(lambda _=False, r=role: self._pick(r))
+
+        more = QPushButton("⋯")
+        more.setObjectName("ghost")
+        more.setToolTip("导出 / 删除这一份")
+        more.setFixedWidth(34)
+        more.clicked.connect(lambda _=False, r=role: self._more(r, more))
+
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        head.addWidget(name, 1)
+        head.addWidget(pick)
+        head.addWidget(more)
+
+        holder = QWidget()
+        body = QVBoxLayout(holder)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(1)
+        body.addLayout(head)
+        body.addWidget(value)
+        self._rows[role] = (name, value, pick, more)
+        return holder
+
+    def set_board(self, board: BomBoard | None) -> None:
+        self._board = board
+        self.empty.setVisible(board is None)
+        for role in self.ROLES_ORDER:
+            _name, value, pick, more = self._rows[role]
+            pick.setEnabled(board is not None)
+            state = self._state(role, board)
+            more.setEnabled(bool(state[0]))
+            if not state[0]:
+                value.setText("还没有")
+                value.setToolTip("")
+                pick.setText("上传…")
+                continue
+            value.setText(f"{state[0]}　·　{state[1]}")
+            value.setToolTip(
+                f"{board_files.label(role)}\n{state[2] or state[0]}\n{state[1]}"
+                + (f"\n{state[3]}" if state[3] else "")
+            )
+            pick.setText("替换…")
+    def _state(self, role: str, board: BomBoard | None) -> tuple[str, str, str, str]:
+        """这个角色现在的样子：(名字, 大小, 完整路径, 时间)。没有就空名字。
+
+        Html 走自己的通道（可能来自立创在线自动接收、云上补下来），所以它
+        不查附件表，而是问 ``weld_html.json``。
+        """
+        if board is None:
+            return ("", "", "", "")
+        if role == board_files.HTML:
+            path = board_files.html_of(self.store, board)
+            if path is None:
+                return ("", "", "", "")
+            name = self._html_name(board, path)
+            return (name, _kb(_size(path)), str(path), "")
+        record = board.file(role) or {}
+        if not record:
+            return ("", "", "", "")
+        return (
+            str(record.get("name") or ""),
+            _kb(int(record.get("bytes") or 0)),
+            "",
+            str(record.get("added") or ""),
+        )
+
+    def _html_name(self, board: BomBoard, path: Path) -> str:
+        """Html 显示的名字：刚上传过就用原文件名，云上补下来的用「立创 Html」。"""
+        known = self._html_names.get(board.id)
+        if known:
+            return known
+        name = path.name
+        if Path(name).stem == str(board.uid or ""):
+            # 按 uid 命名的存档（云端补下来的 / 从别处上传的）：uid 对人没意义
+            return "立创 Html"
+        return name
+
+    # ---------------- 动作 ----------------
+    def _pick(self, role: str) -> None:
+        if self._board is None:
+            return
+        from PySide6.QtWidgets import QFileDialog
+
+        path, _filter = QFileDialog.getOpenFileName(
+            self, f"选择{board_files.label(role)}", "", board_files.filters(role)
+        )
+        if not path:
+            return
+        self._pick_into(role, Path(path))
+
+    def _pick_into(self, role: str, path: Path) -> bool:
+        """把 ``path`` 收成这个角色的附件（对话框和测试都走这一条）。"""
+        from PySide6.QtWidgets import QMessageBox
+
+        if self._board is None:
+            return False
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            QMessageBox.warning(self, "读不到文件", str(exc))
+            return False
+        if not data:
+            QMessageBox.warning(self, "文件是空的", "空文件没法当附件存。")
+            return False
+        if role == board_files.FAB and not _looks_like_fab(path):
+            answer = QMessageBox.question(
+                self,
+                "这不像制版文件",
+                "制版文件一般是嘉立创下单导出的 Gerber 压缩包（.zip）。\n"
+                f"确定把「{path.name}」当成制版文件存起来吗？",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        board = self.store.bom_board(self._board.id) or self._board
+        if role == board_files.HTML:
+            self._store_html(board, path, data)
+        else:
+            if role == board_files.FAB:
+                board_files.clear_cache()
+            self.store.set_bom_board_file(board.id, role, path.name, data)
+        board = self.store.bom_board(board.id)
+        if role == board_files.BOM and board is not None:
+            self._rebuild_rows_from_bom(board)
+        self.set_board(self.store.bom_board(self._board.id))
+        self.changed.emit()
+        return True
+
+    def _drop(self, role: str) -> bool:
+        """删掉这个角色的附件（Html 走它自己的通道）。"""
+        if self._board is None:
+            return False
+        if role == board_files.HTML:
+            if not board_files.forget_html(self.store, self._board):
+                return False
+            self._html_names.pop(self._board.id, None)
+        else:
+            self.store.set_bom_board_file(self._board.id, role, "", None)
+            if role == board_files.FAB:
+                board_files.clear_cache()
+        self.set_board(self.store.bom_board(self._board.id))
+        self.changed.emit()
+        return True
+
+    def _rebuild_rows_from_bom(self, board: BomBoard) -> None:
+        """传了 BOM 表：问一句要不要按它换掉这份档案的清单。"""
+        from PySide6.QtWidgets import QMessageBox
+
+        from zipfile import BadZipFile
+
+        from ..importer import read_board_bom
+
+        path = board_files.materialize(self.store, board, board_files.BOM)
+        if path is None:
+            return
+        try:
+            rows, errors = read_board_bom(path, default_parent=board.root or board.name)
+        except (OSError, ValueError, BadZipFile) as exc:
+            rows, errors = [], [str(exc)]
+        if not rows:
+            QMessageBox.information(
+                self,
+                "没读出 BOM 行",
+                "没有读到位号 BOM 或父件/子件/用量行，已只当附件存着。"
+                + (f"\n{errors[0]}" if errors else ""),
+            )
+            return
+        answer = QMessageBox.question(
+            self,
+            "按这份 BOM 更新清单",
+            f"读到 {len(rows)} 行。要用它换掉这份档案现在的 "
+            f"{board.rows} 行清单吗？\n（附件照样留着，档案名和时间不变）",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.store.set_bom_board_rows(board.id, rows)
+
+    def _store_html(self, board: BomBoard, source: Path, data: bytes) -> None:
+        """Html 走自己的通道（``<库>/board-html/<板子 uid>.html``）：记进来源表。
+
+        一份板子十几 MB，不能再往附件表里存第二份：所以 Html 只记在这里，
+        换台电脑由同步通道按 uid 补下来。
+        """
+        from ..weld_html import HtmlSourceStore, html_path
+
+        target = Path(self.store.path).parent / "board_html" / f"{board.uid}.html"
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+        except OSError:
+            target = source
+        board_files.set_html(self.store, board, target)
+        store = HtmlSourceStore(html_path(self.store.path))
+        if board.uid:
+            store.set_file(board.uid, str(target))
+        self._html_names[board.id] = source.name
+
+    def _more(self, role: str, anchor: QWidget) -> None:
+        if self._board is None:
+            return
+        from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
+
+        menu = QMenu(self)
+        act_export = menu.addAction("导出到文件…")
+        act_delete = menu.addAction("删掉这份")
+        picked = menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        if picked is act_export:
+            name, data = self._read(role)
+            if not name:
+                return
+            path, _filter = QFileDialog.getSaveFileName(
+                self, "导出附件", name or f"{board_files.short(role)}.bin"
+            )
+            if not path:
+                return
+            try:
+                Path(path).write_bytes(data)
+            except OSError as exc:
+                QMessageBox.warning(self, "导出失败", str(exc))
+                return
+            QMessageBox.information(self, "已导出", f"{path}")
+        elif picked is act_delete:
+            answer = QMessageBox.question(
+                self,
+                "删掉附件",
+                f"删掉「{board_files.label(role)}」？板子档案本身不动。",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            if not self._drop(role):
+                QMessageBox.warning(self, "未删除附件", "未能移除这份附件的记录。")
+
+    def _read(self, role: str) -> tuple[str, bytes]:
+        """读出这个角色的文件（Html 从来源表那份路径读）。"""
+        if self._board is None:
+            return ("", b"")
+        if role == board_files.HTML:
+            path = board_files.html_of(self.store, self._board)
+            if path is None:
+                return ("", b"")
+            try:
+                return (path.name, path.read_bytes())
+            except OSError:
+                return ("", b"")
+        found = self.store.bom_board_file(self._board.id, role)
+        if found is None:
+            return ("", b"")
+        return (found[0], found[1])
+
+
+def _decode_text(data: bytes) -> str:
+    for encoding in ("utf-8-sig", "utf-8", "gb18030", "latin-1"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return ""
+
+
+def _looks_like_fab(path: Path) -> bool:
+    """像不像 Gerber 包（zip 里有 .gbr/.gtl/.gko… 或钻孔文件）。"""
+    import zipfile
+
+    suffix = path.suffix.lower()
+    if suffix == ".zip":
+        try:
+            with zipfile.ZipFile(path) as archive:
+                for info in archive.infolist():
+                    if _gerber_suffix(Path(info.filename).suffix.lower()):
+                        return True
+        except (OSError, zipfile.BadZipFile):
+            return False
+        return False
+    return _gerber_suffix(suffix)
+
+
+_GERBER_SUFFIXES = (
+    ".gbr", ".gko", ".gm1", ".gm2", ".drl", ".xln",
+    ".gtl", ".gbl", ".gts", ".gbs", ".gto", ".gbo",
+)
+
+
+def _gerber_suffix(suffix: str) -> bool:
+    return suffix in _GERBER_SUFFIXES
+
+
 class BomLibraryDialog(QDialog):
     """列出所有存过的板子；选中返回 ``chosen``（0 表示没选）。"""
 
@@ -339,20 +819,22 @@ class BomLibraryDialog(QDialog):
     ):
         super().__init__(parent)
         self.store = store
-        self.chosen = 0
-        self._current_id = int(current_id or 0)
+        self.chosen = int(current_id or 0)
         self._cards: list[BomBoardCard] = []
         self._images: dict[int, QImage | None] = {}
+        self._image_stamps: dict[int, str] = {}
         self._save_current = save_current
 
         self.setWindowTitle(title)
-        self.resize(820, 560)
+        self.resize(960, 600)
 
         head = QLabel(
             "名字可以重复，靠导入时间区分；点一下选中，双击或回车直接载入。\n"
-            "焊接辅助开的板子在 3D 预览里自动截板图，纯 BOM 导入的没有图。"
+            "右边能单独上传 / 替换这块板的立创 Html、BOM、制版文件、坐标文件；"
+            "有制版文件就能出光板 3D。"
         )
         head.setObjectName("hint")
+        head.setWordWrap(True)
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜名字 / 根件 / 来源 / 时间…")
@@ -361,13 +843,18 @@ class BomLibraryDialog(QDialog):
         self.search.installEventFilter(self)
 
         save_btn = QPushButton("存当前 BOM…")
-        save_btn.setToolTip("把现在 BOM 分析页里的 BOM 另存一份（名字可重复，会记时间）")
+        save_btn.setToolTip("把现在备料页里的 BOM 另存一份（名字可重复，会记时间）")
         save_btn.clicked.connect(self._save_clicked)
         save_btn.setVisible(self._save_current is not None)
+
+        create_fab_btn = QPushButton("新建板子")
+        create_fab_btn.setToolTip("创建只有制版文件的板子档案，再上传 Gerber")
+        create_fab_btn.clicked.connect(self._create_fab_board)
 
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addWidget(self.search, 1)
+        top.addWidget(create_fab_btn)
         top.addWidget(save_btn)
 
         self.holder = QWidget()
@@ -380,10 +867,27 @@ class BomLibraryDialog(QDialog):
         self.scroll.viewport().setAutoFillBackground(False)
         self.holder.setAutoFillBackground(False)
 
+        # 右边：选中那张板子的文件（立创 Html / BOM / 制版 / 坐标）
+        self.files_panel = BoardFilesPanel(self.store)
+        self.files_panel.changed.connect(self._files_changed)
+        self.files_wrap = QScrollArea()
+        self.files_wrap.setWidgetResizable(True)
+        self.files_wrap.setFrameShape(QFrame.Shape.NoFrame)
+        self.files_wrap.setWidget(self.files_panel)
+        self.files_wrap.setMinimumWidth(360)
+
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(self.scroll)
+        self.split.addWidget(self.files_wrap)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 2)
+        self.split.setSizes([560, 380])
+
         # 空状态直接盖在列表区里居中，比放在底栏更像样
         self.empty = QLabel(
             "还没有存过板子。\n\n"
-            "在 BOM 分析页导入时填个「板子名」就会自动存一份；\n"
+            "在备料页导入时填个「板子名」就会自动存一份；\n"
             "焊接辅助读到 BOM 也会自动存。\n"
             "名字可以重复，列表里按导入时间区分。",
             self.scroll.viewport(),
@@ -414,7 +918,7 @@ class BomLibraryDialog(QDialog):
         layout.setSpacing(10)
         layout.addWidget(head)
         layout.addLayout(top)
-        layout.addWidget(self.scroll, 1)
+        layout.addWidget(self.split, 1)
         layout.addLayout(foot)
 
         self._reload()
@@ -465,26 +969,29 @@ class BomLibraryDialog(QDialog):
         self.holder.adjustSize()
         self.flow.invalidate()
         self._sync_scroll_height()
-        current = next((c for c in self._cards if c.board.id == self._current_id), None)
+        current = next((c for c in self._cards if c.board.id == self.chosen), None)
         if current is None and self._cards:
             current = self._cards[0]
         self._select(current.board.id if current else 0)
 
     def _board_image(self, board: BomBoard) -> QImage | None:
-        """卡片的板图：同一个库位只从库里读一次，搜索时不用反复解 PNG。"""
-        if not board.has_image:
-            return None
-        if board.id not in self._images:
-            data = self.store.bom_board_image(board.id)
-            image = QImage()
-            self._images[board.id] = image if data and image.loadFromData(data) else None
-        return self._images[board.id]
+        """卡片的板图：焊接截图优先，没有就用制版文件现画一张光板图。"""
+        return board_image(self.store, board, self._images, self._image_stamps)
 
     def _select(self, board_id: int) -> None:
         self.chosen = int(board_id or 0)
         for card in self._cards:
             card.set_selected(card.board.id == self.chosen)
         self.load_btn.setEnabled(self.chosen > 0)
+        board = self.store.bom_board(self.chosen) if self.chosen else None
+        self.files_panel.set_board(board)
+
+    def _files_changed(self) -> None:
+        """附件变了（上传 / 替换 / 删掉）：卡片上的标记和板图要跟着刷。"""
+        self._images.pop(self.chosen, None)
+        self._image_stamps.pop(self.chosen, None)
+        self._reload()
+        self.changed.emit()
 
     def _activate(self, board_id: int) -> None:
         self._select(board_id)
@@ -551,9 +1058,22 @@ class BomLibraryDialog(QDialog):
             return
         board_id = self._save_current(self)
         if board_id:
-            self._current_id = board_id
+            self.chosen = board_id
             self._reload()
             self.changed.emit()
+
+    def _create_fab_board(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        name, ok = QInputDialog.getText(self, "新建板子", "板子名：")
+        if not ok or not name.strip():
+            return
+        self.chosen = self.store.add_bom_board(name.strip(), [], kind="fab")
+        if self.search.text():
+            self.search.clear()  # textChanged 会刷新列表并选中新板
+        else:
+            self._reload()
+        self.changed.emit()
 
     # ---------------- 卡片菜单 ----------------
     def _menu(self, board_id: int, pos: QPoint) -> None:
@@ -563,12 +1083,16 @@ class BomLibraryDialog(QDialog):
         from PySide6.QtWidgets import QInputDialog, QMessageBox
 
         menu = QMenu(self)
+        act_files = menu.addAction("上传 / 替换文件…")
         act_rename = menu.addAction("重命名…")
         act_export = menu.addAction("导出成 BOM 文件（CSV）…")
         menu.addSeparator()
         act_delete = menu.addAction("删除")
         picked = menu.exec(pos)
-        if picked is act_rename:
+        if picked is act_files:
+            self._select(board_id)
+            self.files_panel.setFocus()
+        elif picked is act_rename:
             name, ok = QInputDialog.getText(self, "重命名板子", "名字：", text=board.name)
             if ok and name.strip():
                 self.store.rename_bom_board(board_id, name)
@@ -583,8 +1107,6 @@ class BomLibraryDialog(QDialog):
             )
             if answer == QMessageBox.StandardButton.Yes:
                 self.store.delete_bom_board(board_id)
-                if self._current_id == board_id:
-                    self._current_id = 0
                 self._reload()
                 self.changed.emit()
         elif picked is act_export:

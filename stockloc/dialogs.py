@@ -53,7 +53,7 @@ from .inventory_match import (
     need_from,
     validate_ai_match,
 )
-from .store import Box, Slot, Store, cell_label, fmt_qty, spec_lines
+from .store import BOX_STORAGE_TYPES, Box, Slot, Store, cell_label, fmt_qty, spec_lines
 from .ui.ai_thread import AIBomMatchThread, AIBomThread
 from .categories import (
     NAME_PRESETS,
@@ -100,6 +100,10 @@ class BoxDialog(QDialog):
 
         self.name = QLineEdit(box.name if box else "")
         self.name.setPlaceholderText("例如：A 盒 · 常用电阻")
+
+        self.storage_type = QComboBox()
+        self.storage_type.addItems(BOX_STORAGE_TYPES)
+        self.storage_type.setCurrentText(box.storage_type if box else "散料")
 
         self.preset = QComboBox()
         for label, _ in PRESETS:
@@ -154,6 +158,7 @@ class BoxDialog(QDialog):
         form = QFormLayout()
         form.setSpacing(10)
         form.addRow("名称", self.name)
+        form.addRow("存储方式", self.storage_type)
         form.addRow("预设", self.preset)
         form.addRow("尺寸", size_row)
         form.addRow("格子", cell_row)
@@ -214,7 +219,7 @@ class BoxDialog(QDialog):
         text += f" · 外框约 {cols * cell_w:g} × {rows * cell_h:g} cm"
         self.total.setText(text)
 
-    def values(self) -> tuple[str, int, int, str, int, float, float]:
+    def values(self) -> tuple[str, int, int, str, int, float, float, str]:
         return (
             self.name.text().strip(),
             self.rows.value(),
@@ -223,6 +228,7 @@ class BoxDialog(QDialog):
             self.blocks.value(),
             round(self.cell_w.value() * 10, 2),
             round(self.cell_h.value() * 10, 2),
+            self.storage_type.currentText(),
         )
 
     def accept(self) -> None:
@@ -539,7 +545,7 @@ class SlotDialog(QDialog):
             item.setFlags(Qt.NoItemFlags)
             self.pending_list.addItem(item)
             self.pending_search.setEnabled(False)
-            hint.setText("在 BOM 分析页给采购行打勾后，会出现在这里。")
+            hint.setText("在备料页给采购行打勾后，会出现在这里。")
 
         layout.addLayout(title_row)
         layout.addWidget(self.pending_search)

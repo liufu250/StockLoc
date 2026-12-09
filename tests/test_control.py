@@ -234,9 +234,9 @@ class WeldSwitchUiTest(unittest.TestCase):
             try:
                 self.assertFalse(win._weld_available)
                 self.assertEqual(win.tabs.indexOf(win.weld), -1)
-                self.assertEqual(win.tabs.count(), 9)
-                self.assertFalse(win.nav_buttons[win.weld].isEnabled())
-                self.assertIn("焊接", win.nav_buttons[win.weld].toolTip())
+                self.assertEqual(win.tabs.count(), 10)
+                self.assertFalse(win.nav_items[win.weld].isEnabled())
+                self.assertIn("焊接", win.nav_items[win.weld].toolTip())
                 # 从「立创在线」自动接收焊接 HTML 的入口也要拦住
                 win._open_weld_html("C:/tmp/x.html")
                 self.assertIn("暂停", win.msg_label.text())
@@ -248,8 +248,8 @@ class WeldSwitchUiTest(unittest.TestCase):
             try:
                 self.assertTrue(win._weld_available)
                 self.assertEqual(win.tabs.indexOf(win.weld), WELD_TAB)
-                self.assertEqual(win.tabs.count(), 10)
-                self.assertTrue(win.nav_buttons[win.weld].isEnabled())
+                self.assertEqual(win.tabs.count(), 11)
+                self.assertTrue(win.nav_items[win.weld].isEnabled())
             finally:
                 win.close()
 
@@ -260,7 +260,7 @@ class WeldSwitchUiTest(unittest.TestCase):
             with mock.patch.object(control, "weld_enabled", return_value=False):
                 win._apply_control()
             self.assertNotEqual(win.tabs.currentWidget(), win.weld)
-            self.assertEqual(win.tabs.count(), 9)
+            self.assertEqual(win.tabs.count(), 10)
         finally:
             win.close()
 

@@ -30,7 +30,7 @@ a = Analysis(
     [os.path.join(root, "main.py")],
     pathex=[root],
     binaries=[],
-    datas=[],
+    datas=[(os.path.join(root, "stockloc", "ui", "fab_assets"), "stockloc/ui/fab_assets")],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

@@ -105,6 +105,61 @@ def parse_item_detail(text: str) -> dict:
     return result
 
 
+def parse_card_tiers(raw) -> list[tuple[int, float]]:
+    """搜索结果卡片里的价格梯度：``[[100, 0.0101], …]`` 或 ``[["100+", "￥0.0101"], …]``。
+
+    两种形状都认（真实采集给的是数值对，夹具里可能是页面原文），坏行跳过。
+    """
+    tiers: dict[int, float] = {}
+    for row in raw or []:
+        if not isinstance(row, (list, tuple)) or len(row) < 2:
+            continue
+        start = _to_start(row[0])
+        price = _money(str(row[1]))
+        if price is None and isinstance(row[1], (int, float)):
+            price = float(row[1]) if float(row[1]) > 0 else None
+        if start is None or price is None or start in tiers:
+            continue
+        tiers[start] = price
+    return sorted(tiers.items())
+
+
+def card_quotes(cards, fetched_at: str = "") -> list[LcscQuote]:
+    """搜索结果页的一批卡片 → ``LcscQuote`` 列表（同一编号只留第一条）。
+
+    卡片来自 ``ui/lcsc_fetch.py`` 的 ``SEARCH_TIERS_JS``：编号、商品 ID、型号、封装、
+    价格梯度。**起订量取第一档**（立创商城起订量就是第一档起点），库存拿不到就留
+    0（0 表示「不知道」，不是「没货」——见 :mod:`stockloc.buy_cheapest`）。
+    """
+    out: list[LcscQuote] = []
+    seen: set[str] = set()
+    for card in cards or []:
+        if not isinstance(card, dict):
+            continue
+        code = normalize_code(str(card.get("code") or ""))
+        if not code or code in seen:
+            continue
+        tiers = parse_card_tiers(card.get("tiers"))
+        if not tiers:
+            continue
+        seen.add(code)
+        pid = str(card.get("pid") or "").strip()
+        out.append(
+            LcscQuote(
+                code=code,
+                tiers=tiers,
+                moq=int(tiers[0][0]),
+                stock=0,
+                url=f"https://item.szlcsc.com/{pid}.html" if pid else "",
+                model=str(card.get("model") or ""),
+                fetched_at=fetched_at,
+                error="",
+                source="search",
+            )
+        )
+    return out
+
+
 def normalize_code(text: str) -> str:
     """从「C25804」「立创 C25804」「…?q=C25804」里取出标准编号；取不到返回空串。"""
     match = _CODE_RE.search((text or "").strip().upper())

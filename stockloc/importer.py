@@ -134,6 +134,59 @@ def read_file(path: str | Path) -> str:
     return table_to_text(rows)
 
 
+def read_board_bom(path: Path, default_parent: str):
+    """板子库附件：有位号表头时按列建档，否则沿用备料表格式。"""
+    table = read_table(path)
+    if not table:
+        text = read_file(path) if table is None else ""
+        return parse_bom_text(text, default_parent)
+
+    headers = {h.strip().casefold(): i for i, h in enumerate(table[0])}
+
+    def column(*names):
+        return next((headers[name] for name in names if name in headers), None)
+
+    refs = column("designator", "designators", "reference designator", "reference", "references", "refdes", "位号")
+    top = column("顶面位号", "顶层位号", "正面位号", "top designator", "top refs", "top")
+    bottom = column("底面位号", "底层位号", "反面位号", "bottom designator", "bottom refs", "bottom")
+    if refs is None and top is None and bottom is None:
+        return parse_bom_text(table_to_text(table), default_parent)
+
+    from .weld import WeldRow, row_to_dict, split_refs
+
+    parent = column(*HEADER_WORDS)
+    child = column("child", "child_pn", "子件", "子件料号", "料号", "物料编码", "lcsc part #", "lcsc", "立创编号")
+    value = column("value", "comment", "val", "值", "参数", "元件值")
+    model = column("mpn", "manufacturer part number", "manufacturer part", "model", "型号", "制造商料号", "制造商型号")
+    footprint = column("footprint", "package", "封装")
+    qty = column("quantity", "qty", "数量", "用量")
+    rows = []
+    errors = []
+    for number, cells in enumerate(table[1:], 2):
+        def cell(i):
+            return cells[i] if i is not None and i < len(cells) else ""
+
+        bottom_refs = split_refs(cell(bottom))
+        top_refs = split_refs(cell(top))
+        for ref in split_refs(cell(refs)):
+            if ref not in top_refs and ref not in bottom_refs:
+                top_refs.append(ref)
+        row = WeldRow(top_refs=top_refs, bottom_refs=bottom_refs, value=cell(value),
+                      model=cell(model), footprint=cell(footprint))
+        item = row_to_dict(row)
+        item["parent"] = cell(parent) or default_parent
+        item["child"] = cell(child) or item["child"]
+        if cell(qty):
+            try:
+                item["qty"] = float(cell(qty))
+            except ValueError:
+                errors.append(f"第 {number} 行：用量不是数字")
+                continue
+        if item["qty"] > 0 and (item["refs"] or item["child"]):
+            rows.append(item)
+    return rows, errors
+
+
 def is_table_file(path: str | Path) -> bool:
     """这个后缀读完是不是天然二维的（CSV / Excel），入库页据此决定怎么显示。"""
     return Path(path).suffix.lower() in TABLE_SUFFIXES

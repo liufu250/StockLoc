@@ -591,7 +591,7 @@ def needs_csv(
     pending = pending or set()
     matched, buy = split_needs(analysis.needs)
     lines = [
-        f"# BOM 分析  根件={analysis.root}  数量={fmt_qty(analysis.qty)}",
+        f"# 备料  根件={analysis.root}  数量={fmt_qty(analysis.qty)}",
         f"# 已匹配 {len(matched)} 项 · 需要采购 {len(buy)} 项",
         "",
     ]

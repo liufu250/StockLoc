@@ -86,20 +86,20 @@ class HealthInfo {
   final String scheme;
 
   factory HealthInfo.fromJson(Map<String, dynamic> json) => HealthInfo(
-        ok: _b(json['ok']),
-        app: _s(json['app']),
-        appVersion: _s(json['app_version']),
-        api: _i(json['api']),
-        schema: _i(json['schema']),
-        tls: _b(json['tls']),
-        needsPair: _b(json['needs_pair']),
-        paired: _i(json['paired']),
-        serverTime: _s(json['server_time']),
-        serverId: _s(json['server_id']).trim(),
-        serverName: _s(json['server_name']).trim(),
-        port: _i(json['port']),
-        scheme: _s(json['scheme']).trim(),
-      );
+    ok: _b(json['ok']),
+    app: _s(json['app']),
+    appVersion: _s(json['app_version']),
+    api: _i(json['api']),
+    schema: _i(json['schema']),
+    tls: _b(json['tls']),
+    needsPair: _b(json['needs_pair']),
+    paired: _i(json['paired']),
+    serverTime: _s(json['server_time']),
+    serverId: _s(json['server_id']).trim(),
+    serverName: _s(json['server_name']).trim(),
+    port: _i(json['port']),
+    scheme: _s(json['scheme']).trim(),
+  );
 }
 
 /// `POST /api/pair` → 200
@@ -174,23 +174,23 @@ class SearchItem {
   final bool conflict;
 
   factory SearchItem.fromJson(Map<String, dynamic> json) => SearchItem(
-        pn: _s(json['pn']),
-        name: _s(json['name']),
-        nameText: _s(json['name_text']),
-        qty: _d(json['qty']),
-        unit: _s(json['unit']),
-        spec: _s(json['spec']),
-        voltage: _s(json['voltage']),
-        lcsc: _s(json['lcsc']),
-        note: _s(json['note']),
-        boxUid: _s(json['box_uid']),
-        boxName: _s(json['box_name']),
-        row: _i(json['row']),
-        col: _i(json['col']),
-        label: _s(json['label']),
-        cellNumber: _i(json['cell_number']),
-        conflict: _b(json['conflict']),
-      );
+    pn: _s(json['pn']),
+    name: _s(json['name']),
+    nameText: _s(json['name_text']),
+    qty: _d(json['qty']),
+    unit: _s(json['unit']),
+    spec: _s(json['spec']),
+    voltage: _s(json['voltage']),
+    lcsc: _s(json['lcsc']),
+    note: _s(json['note']),
+    boxUid: _s(json['box_uid']),
+    boxName: _s(json['box_name']),
+    row: _i(json['row']),
+    col: _i(json['col']),
+    label: _s(json['label']),
+    cellNumber: _i(json['cell_number']),
+    conflict: _b(json['conflict']),
+  );
 }
 
 class SearchResult {
@@ -207,11 +207,11 @@ class SearchResult {
   final int totalEstimate;
 
   factory SearchResult.fromJson(Map<String, dynamic> json) => SearchResult(
-        items: _maps(json['items']).map(SearchItem.fromJson).toList(),
-        cursor: _s(json['cursor']),
-        hasMore: _b(json['has_more']),
-        totalEstimate: _i(json['total_estimate']),
-      );
+    items: _maps(json['items']).map(SearchItem.fromJson).toList(),
+    cursor: _s(json['cursor']),
+    hasMore: _b(json['has_more']),
+    totalEstimate: _i(json['total_estimate']),
+  );
 }
 
 /// `/api/boxes` 的一项
@@ -226,6 +226,7 @@ class BoxSummary {
     required this.cellW,
     required this.cellH,
     required this.note,
+    required this.storageType,
     required this.filled,
     required this.empty,
     required this.cells,
@@ -244,6 +245,7 @@ class BoxSummary {
   final double cellW;
   final double cellH;
   final String note;
+  final String storageType;
   final int filled;
   final int empty;
   final int cells;
@@ -255,23 +257,26 @@ class BoxSummary {
   final String boxRev;
 
   factory BoxSummary.fromJson(Map<String, dynamic> json) => BoxSummary(
-        uid: _s(json['uid']),
-        name: _s(json['name']),
-        rows: _i(json['rows']),
-        cols: _i(json['cols']),
-        blocks: _i(json['blocks']),
-        blockWidth: _i(json['block_width']),
-        cellW: _d(json['cell_w']) ?? 25,
-        cellH: _d(json['cell_h']) ?? 22,
-        note: _s(json['note']),
-        filled: _i(json['filled']),
-        empty: _i(json['empty']),
-        cells: _i(json['cells']),
-        hasPhoto: _b(json['has_photo']),
-        thumbUrl: _s(json['thumb_url']),
-        photoUrl: _s(json['photo_url']),
-        boxRev: _s(json['box_rev']),
-      );
+    uid: _s(json['uid']),
+    name: _s(json['name']),
+    rows: _i(json['rows']),
+    cols: _i(json['cols']),
+    blocks: _i(json['blocks']),
+    blockWidth: _i(json['block_width']),
+    cellW: _d(json['cell_w']) ?? 25,
+    cellH: _d(json['cell_h']) ?? 22,
+    note: _s(json['note']),
+    storageType: _s(json['storage_type']).isEmpty
+        ? '散料'
+        : _s(json['storage_type']),
+    filled: _i(json['filled']),
+    empty: _i(json['empty']),
+    cells: _i(json['cells']),
+    hasPhoto: _b(json['has_photo']),
+    thumbUrl: _s(json['thumb_url']),
+    photoUrl: _s(json['photo_url']),
+    boxRev: _s(json['box_rev']),
+  );
 }
 
 class BoxList {
@@ -310,17 +315,17 @@ class GridCell {
   final bool conflict;
 
   factory GridCell.fromJson(Map<String, dynamic> json) => GridCell(
-        row: _i(json['row']),
-        col: _i(json['col']),
-        label: _s(json['label']),
-        cellNumber: _i(json['cell_number']),
-        has: _b(json['has']),
-        pn: _s(json['pn']),
-        qty: _d(json['qty']),
-        unit: _s(json['unit']),
-        note: _s(json['note']),
-        conflict: _b(json['conflict']),
-      );
+    row: _i(json['row']),
+    col: _i(json['col']),
+    label: _s(json['label']),
+    cellNumber: _i(json['cell_number']),
+    has: _b(json['has']),
+    pn: _s(json['pn']),
+    qty: _d(json['qty']),
+    unit: _s(json['unit']),
+    note: _s(json['note']),
+    conflict: _b(json['conflict']),
+  );
 }
 
 class BoxGrid {
@@ -341,17 +346,18 @@ class BoxGrid {
   final List<GridCell> cells;
 
   /// `(row, col) → cell`，绘制时按 `rows*cols` 取。
-  Map<int, GridCell> get byIndex =>
-      {for (final c in cells) c.row * cols + c.col: c};
+  Map<int, GridCell> get byIndex => {
+    for (final c in cells) c.row * cols + c.col: c,
+  };
 
   factory BoxGrid.fromJson(Map<String, dynamic> json) => BoxGrid(
-        boxUid: _s(json['box_uid']),
-        rows: _i(json['rows']),
-        cols: _i(json['cols']),
-        blocks: _i(json['blocks']),
-        boxRev: _s(json['box_rev']),
-        cells: _maps(json['cells']).map(GridCell.fromJson).toList(),
-      );
+    boxUid: _s(json['box_uid']),
+    rows: _i(json['rows']),
+    cols: _i(json['cols']),
+    blocks: _i(json['blocks']),
+    boxRev: _s(json['box_rev']),
+    cells: _maps(json['cells']).map(GridCell.fromJson).toList(),
+  );
 }
 
 /// `/api/slots/{box_uid}/{row}/{col}` 的 `cell`
@@ -371,12 +377,12 @@ class SlotCell {
   final String voltage;
 
   factory SlotCell.fromJson(Map<String, dynamic> json) => SlotCell(
-        pn: _s(json['pn']),
-        qty: _d(json['qty']),
-        note: _s(json['note']),
-        spec: _s(json['spec']),
-        voltage: _s(json['voltage']),
-      );
+    pn: _s(json['pn']),
+    qty: _d(json['qty']),
+    note: _s(json['note']),
+    spec: _s(json['spec']),
+    voltage: _s(json['voltage']),
+  );
 }
 
 /// `/api/slots/...` 的 `part`（料号档案）
@@ -408,18 +414,18 @@ class PartInfo {
   final String link;
 
   factory PartInfo.fromJson(Map<String, dynamic> json) => PartInfo(
-        pn: _s(json['pn']),
-        name: _s(json['name']),
-        nameText: _s(json['name_text']),
-        unit: _s(json['unit']),
-        spec: _s(json['spec']),
-        voltage: _s(json['voltage']),
-        note: _s(json['note']),
-        lcsc: _s(json['lcsc']),
-        dielectric: _s(json['dielectric']),
-        tolerance: _s(json['tolerance']),
-        link: _s(json['link']),
-      );
+    pn: _s(json['pn']),
+    name: _s(json['name']),
+    nameText: _s(json['name_text']),
+    unit: _s(json['unit']),
+    spec: _s(json['spec']),
+    voltage: _s(json['voltage']),
+    note: _s(json['note']),
+    lcsc: _s(json['lcsc']),
+    dielectric: _s(json['dielectric']),
+    tolerance: _s(json['tolerance']),
+    link: _s(json['link']),
+  );
 }
 
 class SameLocation {
@@ -440,13 +446,13 @@ class SameLocation {
   final double? qty;
 
   factory SameLocation.fromJson(Map<String, dynamic> json) => SameLocation(
-        boxUid: _s(json['box_uid']),
-        boxName: _s(json['box_name']),
-        row: _i(json['row']),
-        col: _i(json['col']),
-        label: _s(json['label']),
-        qty: _d(json['qty']),
-      );
+    boxUid: _s(json['box_uid']),
+    boxName: _s(json['box_name']),
+    row: _i(json['row']),
+    col: _i(json['col']),
+    label: _s(json['label']),
+    qty: _d(json['qty']),
+  );
 }
 
 class PendingItem {
@@ -471,15 +477,15 @@ class PendingItem {
   final bool conflict;
 
   factory PendingItem.fromJson(Map<String, dynamic> json) => PendingItem(
-        pn: _s(json['pn']),
-        basePn: _s(json['base_pn']),
-        spec: _s(json['spec']),
-        name: _s(json['name']),
-        qty: _d(json['qty']),
-        voltage: _s(json['voltage']),
-        lcsc: _s(json['lcsc']),
-        conflict: _b(json['conflict']),
-      );
+    pn: _s(json['pn']),
+    basePn: _s(json['base_pn']),
+    spec: _s(json['spec']),
+    name: _s(json['name']),
+    qty: _d(json['qty']),
+    voltage: _s(json['voltage']),
+    lcsc: _s(json['lcsc']),
+    conflict: _b(json['conflict']),
+  );
 }
 
 class SlotDetail {
@@ -531,11 +537,13 @@ class SlotDetail {
     final pn = cell?.pn ?? '';
     if (pn.isEmpty) return const [];
     return pending
-        .where((p) =>
-            p.pn == pn ||
-            p.basePn == pn ||
-            p.pn.startsWith('$pn ') ||
-            (p.basePn.isNotEmpty && pn.startsWith('${p.basePn} ')))
+        .where(
+          (p) =>
+              p.pn == pn ||
+              p.basePn == pn ||
+              p.pn.startsWith('$pn ') ||
+              (p.basePn.isNotEmpty && pn.startsWith('${p.basePn} ')),
+        )
         .toList();
   }
 
@@ -559,8 +567,7 @@ class SlotDetail {
       pending: _maps(json['pending']).map(PendingItem.fromJson).toList(),
       conflict: _b(json['conflict']),
       baseHlc: hlc is Map
-          ? hlc.map((key, value) =>
-              MapEntry(key.toString(), value?.toString()))
+          ? hlc.map((key, value) => MapEntry(key.toString(), value?.toString()))
           : const {},
     );
   }
@@ -587,10 +594,10 @@ class BomRow {
   final double qty;
 
   factory BomRow.fromJson(Map<String, dynamic> json) => BomRow(
-        parent: _s(json['parent']),
-        child: _s(json['child']),
-        qty: _d(json['qty']) ?? 0,
-      );
+    parent: _s(json['parent']),
+    child: _s(json['child']),
+    qty: _d(json['qty']) ?? 0,
+  );
 }
 
 /// `GET /api/app/latest`（带 token）：电脑上发布的最新 Android 包。
@@ -625,13 +632,13 @@ class AppRelease {
   String get sizeText => formatBytes(size);
 
   factory AppRelease.fromJson(Map<String, dynamic> json) => AppRelease(
-        hasUpdateMeta: _b(json['has_update_meta']),
-        versionName: _s(json['version_name']),
-        versionCode: _i(json['version_code']),
-        size: _i(json['size']),
-        sha256: _s(json['sha256']),
-        notes: _s(json['notes']),
-        publishedAt: _s(json['published_at']),
-        downloadUrl: _s(json['download_url']),
-      );
+    hasUpdateMeta: _b(json['has_update_meta']),
+    versionName: _s(json['version_name']),
+    versionCode: _i(json['version_code']),
+    size: _i(json['size']),
+    sha256: _s(json['sha256']),
+    notes: _s(json['notes']),
+    publishedAt: _s(json['published_at']),
+    downloadUrl: _s(json['download_url']),
+  );
 }

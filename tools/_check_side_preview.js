@@ -53,16 +53,25 @@ function check(name, cond, detail) {
   }
 }
 
-// 1) 分层 payload：顶层蓝、底层橙，ID 是 T-/B- 前缀
+// 1) 分层 payload：顶层蓝、底层橙。
+//    ID 有两套拼法（实机 WebView2 认 top-/bottom-，历史版本认 T-/B-），
+//    每个位号都会发两条，引擎哪种拼法对得上就亮哪个。
 const warnings = [];
 const layered = run({ top: refs.top, bottom: refs.bottom }, makeWindow(), warnings);
 const adds = layered.calls.filter((c) => c[1][1] === true);
-const topAdds = adds.filter((c) => c[1][0].startsWith("T-"));
-const botAdds = adds.filter((c) => c[1][0].startsWith("B-"));
+const topAdds = adds.filter((c) => c[1][0].startsWith("top-"));
+const botAdds = adds.filter((c) => c[1][0].startsWith("bottom-"));
+const topLegacy = adds.filter((c) => c[1][0].startsWith("T-"));
+const botLegacy = adds.filter((c) => c[1][0].startsWith("B-"));
 check("分层：每个顶层元件都点亮", topAdds.length === refs.top.length, String(topAdds.length));
 check("分层：每个底层元件都点亮", botAdds.length === refs.bottom.length, String(botAdds.length));
-check("分层：顶层 T-default-1", adds.some((c) => c[1][0] === "T-default-1"));
-check("分层：底层 B-default-1", adds.some((c) => c[1][0] === "B-default-1"));
+check("分层：顶层 top-default-1", adds.some((c) => c[1][0] === "top-default-1"));
+check("分层：底层 bottom-default-1", adds.some((c) => c[1][0] === "bottom-default-1"));
+check(
+  "分层：旧拼法也一起发（T-/B- 那套）",
+  topLegacy.length === refs.top.length && botLegacy.length === refs.bottom.length,
+  topLegacy.length + "/" + botLegacy.length
+);
 const topColors = new Set(topAdds.map((c) => JSON.stringify(c[1][2])));
 const botColors = new Set(botAdds.map((c) => JSON.stringify(c[1][2])));
 check("分层：顶层一个颜色", topColors.size === 1, [...topColors].join(" "));
@@ -72,23 +81,25 @@ check(
   JSON.stringify([...topColors][0]) !== JSON.stringify([...botColors][0]),
   [...topColors][0] + " vs " + [...botColors][0]
 );
-check("分层：没有老的前缀", !layered.calls.some((c) => /^(top|bottom)-/i.test(c[1][0])));
 check(
   "分层：结果统计",
-  layered.result.applied === refs.top.length + refs.bottom.length &&
-    layered.result.top === refs.top.length &&
-    layered.result.bottom === refs.bottom.length,
+  layered.result.applied === 2 * (refs.top.length + refs.bottom.length) &&
+    layered.result.top === 2 * refs.top.length &&
+    layered.result.bottom === 2 * refs.bottom.length,
   JSON.stringify(layered.result)
 );
 check("分层：没有告警", warnings.length === 0, warnings.join(" | "));
 
 // 2) 只给顶面：底层一个都不点亮
 const topOnly = run({ top: refs.top, bottom: [] }, makeWindow());
-check("只顶面：底层不亮", !topOnly.calls.some((c) => c[1][0].startsWith("B-")));
+check(
+  "只顶面：底层不亮",
+  !topOnly.calls.some((c) => /^(B-|bottom-)/.test(c[1][0]))
+);
 check(
   "只顶面：顶层全亮",
-  topOnly.calls.filter((c) => c[1][0].startsWith("T-") && c[1][1] === true).length ===
-    refs.top.length
+  topOnly.calls.filter((c) => /^(T-|top-)/.test(c[1][0]) && c[1][1] === true).length ===
+    2 * refs.top.length
 );
 
 // 3) 清空：把所有旧 ID 都关掉
@@ -107,8 +118,9 @@ check("清空：没有新增", cleared.result.applied === 0, JSON.stringify(clea
 
 // 4) 老写法（一串位号）仍能点亮，两层都查
 const legacy = run(refs.top.concat(refs.bottom), makeWindow());
-check("老写法：顶层能点", legacy.calls.some((c) => c[1][0] === "T-default-1"));
-check("老写法：底层能点", legacy.calls.some((c) => c[1][0] === "B-default-1"));
+check("老写法：顶层能点", legacy.calls.some((c) => c[1][0] === "top-default-1"));
+check("老写法：底层能点", legacy.calls.some((c) => c[1][0] === "bottom-default-1"));
+check("老写法：旧拼法也在", legacy.calls.some((c) => c[1][0] === "T-default-1"));
 
 // 5) 完全匹配不上时给告警，而不是静默
 const missWarn = [];
@@ -127,7 +139,7 @@ const second = run(
 );
 check(
   "重复调用：重新上色（顶回页面自己的青色）",
-  second.calls.some((c) => c[1][0] === "T-default-1" && c[1][1] === true),
+  second.calls.some((c) => c[1][0] === "top-default-1" && c[1][1] === true),
   JSON.stringify(second.calls)
 );
 

@@ -618,7 +618,7 @@ class SettingsPage(QWidget):
     def _print_card(self) -> QFrame:
         frame, box = self._card(
             "标签打印",
-            "蓝牙（BLE）或 USB 打印机、分辨率、抗锯齿、偏移和份数都在打印设置里。",
+            "蓝牙（BLE）或 USB 打印机、分辨率、抗锯齿、偏移、份数和检查纸张都在打印设置里。",
         )
         self.print_state = QLabel("")
         self.print_state.setObjectName("summary")

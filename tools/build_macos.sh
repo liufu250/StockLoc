@@ -45,6 +45,7 @@ mkdir -p "$WORK" "$OUT"
   --hidden-import segno \
   --hidden-import zeroconf \
   --hidden-import bleak \
+  --add-data "stockloc/ui/fab_assets:stockloc/ui/fab_assets" \
   main.py
 
 APP="$OUT/StockLoc.app"

@@ -161,7 +161,8 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
       if (_disposed) return;
       final name = ops.segmentName(first);
       final rel = '$root/devices/$device/$name';
-      final tmp = '$root/devices/$device/.$name.tmp-'
+      final tmp =
+          '$root/devices/$device/.$name.tmp-'
           '${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}';
       final data = ops.encodeSegment(chunk);
       try {
@@ -335,9 +336,11 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
     int first,
   ) {
     final version = raw['v'];
-    // v2 = 板子库 / 焊接进度（桌面端 OP_SCHEMA_VERSION=2）。手机支持到 2；
+    // v2 = 板子库 / 焊接进度；v3 = 盒子存储方式字段。手机支持到 3。
     // 更老的手机（只认 1）遇到 2 会停在原地提示升级，不会跳过并推进游标。
-    if (version is! int || version < 1 || version > kDavSchemaVersion) return null;
+    if (version is! int || version < 1 || version > kDavSchemaVersion) {
+      return null;
+    }
     final seq = raw['seq'];
     if (seq is! int || seq < first || seq >= first + kDavSegmentMaxOps) {
       return null;
@@ -401,7 +404,10 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
       if (raw['delta'] is! num) return null;
     }
     if ((tbl == 'boards' || tbl == 'weld') &&
-        (kind == 'create' || kind == 'adopt' || kind == 'set' || kind == 'baseline') &&
+        (kind == 'create' ||
+            kind == 'adopt' ||
+            kind == 'set' ||
+            kind == 'baseline') &&
         raw['new'] is! Map) {
       return null;
     }
@@ -453,10 +459,12 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
     if (!_manifestOk) return;
     final manifest = await _readManifest();
     if (!_manifestOk) return;
-    final devices =
-        Map<String, dynamic>.from(manifest['devices'] as Map? ?? const {});
-    final previous =
-        devices[device] is Map ? Map<String, dynamic>.from(devices[device] as Map) : {};
+    final devices = Map<String, dynamic>.from(
+      manifest['devices'] as Map? ?? const {},
+    );
+    final previous = devices[device] is Map
+        ? Map<String, dynamic>.from(devices[device] as Map)
+        : {};
     final cursors = <String, int>{};
     final rows = await db.db.query(
       'meta',
@@ -470,8 +478,7 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
     final maxSeq = (await db.db.rawQuery(
       'SELECT MAX(seq) AS m FROM dav_ops WHERE device = ?',
       [device],
-    ))
-        .firstOrNull?['m'];
+    )).firstOrNull?['m'];
     final segments = <Map<String, dynamic>>[];
     final rawSegments = await ops.meta('dav_segments');
     if (rawSegments != null && rawSegments.isNotEmpty) {
@@ -486,16 +493,21 @@ class DavSyncEngine extends ChangeNotifier implements SyncController {
     devices[device] = {
       ...previous,
       'name': '手机',
-      'platform': Platform.isAndroid ? 'Android' : (Platform.isIOS ? 'iOS' : 'Flutter'),
+      'platform': Platform.isAndroid
+          ? 'Android'
+          : (Platform.isIOS ? 'iOS' : 'Flutter'),
       'published_seq': maxSeq is num ? maxSeq.toInt() : 0,
       'last_seen': utcStamp(),
       'acked': cursors,
       'segments': segments,
       'schema': 1,
       'revoked': previous['revoked'] == true,
-      'updated': '${utcStamp()}-${DateTime.now().microsecond.toString().padLeft(6, '0')}',
+      'updated':
+          '${utcStamp()}-${DateTime.now().microsecond.toString().padLeft(6, '0')}',
     };
-    final body = utf8.encode(jsonEncode({'v': 1, ...manifest, 'devices': devices}));
+    final body = utf8.encode(
+      jsonEncode({'v': 1, ...manifest, 'devices': devices}),
+    );
     final tmp = '$root/manifest.$device.tmp';
     try {
       await client.put(tmp, body);

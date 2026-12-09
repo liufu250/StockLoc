@@ -15,7 +15,8 @@ import '../models.dart';
 /// 只增表，不动已有数据。
 /// v5：板子库（`boards`）与焊接进度（`weld_marks`）：手机上能看板子库、
 /// 焊接页能接着电脑/另一台手机的进度焊；同样只增表。
-const int kLocalSchemaVersion = 5;
+/// v6：盒子存储方式（散料 / 编带 / 飞达）。
+const int kLocalSchemaVersion = 6;
 
 /// 本地库里的一个待同步动作（发件箱一行）。
 class OutboxEntry {
@@ -106,8 +107,7 @@ class LocalDatabase {
   /// 测试用：内存库（同一个连接里数据在 `close` 前一直存在）。
   static Future<LocalDatabase> openInMemory({
     int version = kLocalSchemaVersion,
-  }) =>
-      open(path: inMemoryDatabasePath, version: version);
+  }) => open(path: inMemoryDatabasePath, version: version);
 
   Future<void> close() => db.close();
 
@@ -118,9 +118,14 @@ class LocalDatabase {
     if (version >= 2) await _createV2Indexes(db);
     if (version >= 3) await _createV3DavTables(db);
     if (version >= 5) await _createV5Boards(db);
+    if (version >= 6) await _createV6BoxStorageType(db);
   }
 
-  static Future<void> _upgrade(Database db, int oldVersion, int newVersion) async {
+  static Future<void> _upgrade(
+    Database db,
+    int oldVersion,
+    int newVersion,
+  ) async {
     for (var v = oldVersion + 1; v <= newVersion; v++) {
       switch (v) {
         case 2:
@@ -142,7 +147,19 @@ class LocalDatabase {
         case 5:
           await _createV5Boards(db);
           break;
+        case 6:
+          await _createV6BoxStorageType(db);
+          break;
       }
+    }
+  }
+
+  static Future<void> _createV6BoxStorageType(Database db) async {
+    final columns = await db.rawQuery('PRAGMA table_info(boxes)');
+    if (!columns.any((column) => column['name'] == 'storage_type')) {
+      await db.execute(
+        "ALTER TABLE boxes ADD COLUMN storage_type TEXT NOT NULL DEFAULT '散料'",
+      );
     }
   }
 
@@ -279,9 +296,7 @@ class LocalDatabase {
         tries INTEGER NOT NULL DEFAULT 0
       )
     ''');
-    await db.execute(
-      'CREATE INDEX idx_slots_pn ON slots(pn)',
-    );
+    await db.execute('CREATE INDEX idx_slots_pn ON slots(pn)');
   }
 
   static Future<void> _createV2Indexes(Database db) async {
@@ -355,19 +370,25 @@ class LocalDatabase {
   // ---------------- meta ----------------
 
   Future<String?> metaValue(String key) async {
-    final rows = await db.query('meta', columns: ['v'], where: 'k = ?', whereArgs: [key]);
+    final rows = await db.query(
+      'meta',
+      columns: ['v'],
+      where: 'k = ?',
+      whereArgs: [key],
+    );
     return rows.isEmpty ? null : rows.first['v'] as String;
   }
 
-  Future<void> setMetaValue(String key, String value) => db.insert(
-        'meta',
-        {'k': key, 'v': value},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+  Future<void> setMetaValue(String key, String value) => db.insert('meta', {
+    'k': key,
+    'v': value,
+  }, conflictAlgorithm: ConflictAlgorithm.replace);
 
-  Future<String> get syncedCursor async => await metaValue('synced_cursor') ?? '';
+  Future<String> get syncedCursor async =>
+      await metaValue('synced_cursor') ?? '';
 
-  Future<bool> get hasSnapshot async => (await metaValue('initial_synced')) == '1';
+  Future<bool> get hasSnapshot async =>
+      (await metaValue('initial_synced')) == '1';
 
   Future<DateTime?> get lastSyncAt async {
     final text = await metaValue('last_sync_at');
@@ -393,8 +414,12 @@ class LocalDatabase {
       'parts': await count('parts'),
       'pending': await count('pending_parts'),
       'bom': await count('bom'),
-      'outbox': await count('outbox', "status IN ('pending','sending','conflict')"),
-      'conflicts': await count('slots', 'conflict = 1') +
+      'outbox': await count(
+        'outbox',
+        "status IN ('pending','sending','conflict')",
+      ),
+      'conflicts':
+          await count('slots', 'conflict = 1') +
           await count('pending_parts', 'conflict = 1'),
     };
   }
@@ -448,7 +473,10 @@ class LocalDatabase {
   // ---------------- 板子库 / 焊接进度 ----------------
 
   /// 板子库里的一份档案（手机上只读列表 + 详情）。
-  Future<List<Map<String, Object?>>> boards({String kind = '', String search = ''}) async {
+  Future<List<Map<String, Object?>>> boards({
+    String kind = '',
+    String search = '',
+  }) async {
     final where = <String>['1 = 1'];
     final args = <Object?>[];
     if (kind.isNotEmpty) {
@@ -457,7 +485,9 @@ class LocalDatabase {
     }
     final keyword = search.trim();
     if (keyword.isNotEmpty) {
-      where.add('(name LIKE ? OR root LIKE ? OR source LIKE ? OR created_at LIKE ?)');
+      where.add(
+        '(name LIKE ? OR root LIKE ? OR source LIKE ? OR created_at LIKE ?)',
+      );
       args.addAll(['%$keyword%', '%$keyword%', '%$keyword%', '%$keyword%']);
     }
     return db.query(
@@ -492,7 +522,12 @@ class LocalDatabase {
 
   /// 记下本机板上传过的板图哈希（同步时按内容寻址去取字节）。
   Future<void> setBoardImage(String uid, String sha1) async {
-    await db.update('boards', {'image_sha1': sha1}, where: 'uid = ?', whereArgs: [uid]);
+    await db.update(
+      'boards',
+      {'image_sha1': sha1},
+      where: 'uid = ?',
+      whereArgs: [uid],
+    );
   }
 
   /// 一块板的焊接进度；没有就 null。
@@ -516,7 +551,10 @@ class LocalDatabase {
   /// 所有焊接进度（板子标识 → 记录）。
   Future<Map<String, Map<String, dynamic>>> weldRecords() async {
     final out = <String, Map<String, dynamic>>{};
-    for (final row in await db.query('weld_marks', columns: ['board', 'record'])) {
+    for (final row in await db.query(
+      'weld_marks',
+      columns: ['board', 'record'],
+    )) {
       final board = _str(row['board']);
       try {
         final decoded = jsonDecode(_str(row['record']));
@@ -532,7 +570,10 @@ class LocalDatabase {
 
   /// 本机改了焊接进度：先本地生效，标记 dirty，下次同步转成 op 发出去。
   /// 空记录（`record` 为 null）等于「这块板清空」，同步时发 `del`。
-  Future<void> saveWeldRecord(String board, Map<String, dynamic>? record) async {
+  Future<void> saveWeldRecord(
+    String board,
+    Map<String, dynamic>? record,
+  ) async {
     if (board.isEmpty) return;
     if (record == null || record.isEmpty) {
       await db.delete('weld_marks', where: 'board = ?', whereArgs: [board]);
@@ -580,6 +621,7 @@ class LocalDatabase {
       cellW: _double(row['cell_w']) ?? 25,
       cellH: _double(row['cell_h']) ?? 22,
       note: _str(row['note']),
+      storageType: _str(row['storage_type'], fallback: '散料'),
       filled: filled,
       empty: rows * cols - filled,
       cells: rows * cols,
@@ -591,28 +633,38 @@ class LocalDatabase {
   }
 
   Future<BoxSummary?> box(String uid) async {
-    final rows = await db.rawQuery('''
+    final rows = await db.rawQuery(
+      '''
       SELECT b.*,
              (SELECT COUNT(*) FROM slots s
                WHERE s.box_uid = b.uid AND s.pn <> '') AS filled
       FROM boxes b WHERE b.uid = ? AND b.deleted = 0
-    ''', [uid]);
+    ''',
+      [uid],
+    );
     return rows.isEmpty ? null : _boxSummary(rows.first);
   }
 
   /// 库里该盒子的全部格位（有料 + 空格位现补）。
   Future<BoxGrid?> boxGrid(String uid) async {
-    final boxRows = await db.query('boxes', where: 'uid = ? AND deleted = 0', whereArgs: [uid]);
+    final boxRows = await db.query(
+      'boxes',
+      where: 'uid = ? AND deleted = 0',
+      whereArgs: [uid],
+    );
     if (boxRows.isEmpty) return null;
     final box = boxRows.first;
     final cols = _int(box['cols']);
     final rows = _int(box['rows']);
     final blocks = _int(box['blocks'], fallback: 1);
-    final slots = await db.rawQuery('''
+    final slots = await db.rawQuery(
+      '''
       SELECT s.*, p.unit AS part_unit
       FROM slots s LEFT JOIN parts p ON p.pn = s.pn
       WHERE s.box_uid = ?
-    ''', [uid]);
+    ''',
+      [uid],
+    );
     final byIndex = <int, Map<String, Object?>>{
       for (final row in slots) _int(row['row']) * cols + _int(row['col']): row,
     };
@@ -623,21 +675,23 @@ class LocalDatabase {
         final pn = _str(slot?['pn']).trim();
         final has = pn.isNotEmpty;
         final storedLabel = _str(slot?['label']);
-        cells.add(GridCell(
-          row: row,
-          col: col,
-          label: storedLabel.isNotEmpty
-              ? storedLabel
-              : cellLabel(row, col, cols, blocks),
-          cellNumber: (slot?['cell_number'] as num?)?.toInt() ??
-              row * cols + col + 1,
-          has: has,
-          pn: has ? pn : '',
-          qty: has ? _double(slot?['qty']) : null,
-          unit: has ? _str(slot?['part_unit']) : '',
-          note: has ? _str(slot?['note']) : '',
-          conflict: _int(slot?['conflict']) == 1,
-        ));
+        cells.add(
+          GridCell(
+            row: row,
+            col: col,
+            label: storedLabel.isNotEmpty
+                ? storedLabel
+                : cellLabel(row, col, cols, blocks),
+            cellNumber:
+                (slot?['cell_number'] as num?)?.toInt() ?? row * cols + col + 1,
+            has: has,
+            pn: has ? pn : '',
+            qty: has ? _double(slot?['qty']) : null,
+            unit: has ? _str(slot?['part_unit']) : '',
+            note: has ? _str(slot?['note']) : '',
+            conflict: _int(slot?['conflict']) == 1,
+          ),
+        );
       }
     }
     return BoxGrid(
@@ -655,17 +709,24 @@ class LocalDatabase {
   /// 与 [boxGrid] 的区别：这里带 `spec` / `voltage` / `name`，移动格位时要用它们
   /// 把整格内容搬到新位置。
   Future<List<Map<String, Object?>>> boxSlots(String uid) async {
-    return db.rawQuery('''
+    return db.rawQuery(
+      '''
       SELECT s.row, s.col, s.pn, s.qty, s.note, s.spec, s.voltage,
              s.label, p.name AS part_name
       FROM slots s LEFT JOIN parts p ON p.pn = s.pn
       WHERE s.box_uid = ? AND s.pn <> ''
       ORDER BY s.row, s.col
-    ''', [uid]);
+    ''',
+      [uid],
+    );
   }
 
   Future<SlotDetail?> slotDetail(String boxUid, int row, int col) async {
-    final boxRows = await db.query('boxes', where: 'uid = ? AND deleted = 0', whereArgs: [boxUid]);
+    final boxRows = await db.query(
+      'boxes',
+      where: 'uid = ? AND deleted = 0',
+      whereArgs: [boxUid],
+    );
     if (boxRows.isEmpty) return null;
     final box = boxRows.first;
     final cols = _int(box['cols']);
@@ -683,22 +744,30 @@ class LocalDatabase {
         ? _str(slot!['label'])
         : cellLabel(row, col, cols, blocks);
 
-    final sameRows = await db.rawQuery('''
+    final sameRows = await db.rawQuery(
+      '''
       SELECT s.*, b.name AS box_name
       FROM slots s JOIN boxes b ON b.uid = s.box_uid
       WHERE s.pn = ? AND s.pn <> ''
         AND NOT (s.box_uid = ? AND s.row = ? AND s.col = ?)
       ORDER BY b.name COLLATE NOCASE, s.row, s.col
       LIMIT 21
-    ''', [pn, boxUid, row, col]);
-    final same = sameRows.take(20).map((item) => SameLocation(
-          boxUid: _str(item['box_uid']),
-          boxName: _str(item['box_name']),
-          row: _int(item['row']),
-          col: _int(item['col']),
-          label: _str(item['label']),
-          qty: _double(item['qty']),
-        )).toList();
+    ''',
+      [pn, boxUid, row, col],
+    );
+    final same = sameRows
+        .take(20)
+        .map(
+          (item) => SameLocation(
+            boxUid: _str(item['box_uid']),
+            boxName: _str(item['box_name']),
+            row: _int(item['row']),
+            col: _int(item['col']),
+            label: _str(item['label']),
+            qty: _double(item['qty']),
+          ),
+        )
+        .toList();
 
     return SlotDetail(
       boxUid: boxUid,
@@ -728,7 +797,12 @@ class LocalDatabase {
   }
 
   Future<PartInfo?> _part(String pn) async {
-    final rows = await db.query('parts', where: 'pn = ?', whereArgs: [pn], limit: 1);
+    final rows = await db.query(
+      'parts',
+      where: 'pn = ?',
+      whereArgs: [pn],
+      limit: 1,
+    );
     if (rows.isEmpty) return null;
     final row = rows.first;
     return PartInfo(
@@ -762,11 +836,14 @@ class LocalDatabase {
       args.add(keyword);
     } else if (keyword.isNotEmpty) {
       final like = '%$keyword%';
-      where.add('(s.pn LIKE ? OR s.note LIKE ? OR b.name LIKE ? '
-          'OR p.name LIKE ? OR lower(p.name_text) LIKE ?)');
+      where.add(
+        '(s.pn LIKE ? OR s.note LIKE ? OR b.name LIKE ? '
+        'OR p.name LIKE ? OR lower(p.name_text) LIKE ?)',
+      );
       args.addAll([like, like, like, like, '%${keyword.toLowerCase()}%']);
     }
-    final from = '''
+    final from =
+        '''
       FROM slots s
       JOIN boxes b ON b.uid = s.box_uid
       LEFT JOIN parts p ON p.pn = s.pn
@@ -774,14 +851,17 @@ class LocalDatabase {
     ''';
     final countRows = await db.rawQuery('SELECT COUNT(*) AS n $from', args);
     final total = (countRows.first['n'] as num?)?.toInt() ?? 0;
-    final rows = await db.rawQuery('''
+    final rows = await db.rawQuery(
+      '''
       SELECT s.*, b.name AS box_name, p.name AS part_name,
              p.name_text AS part_name_text, p.unit AS part_unit,
              p.lcsc AS part_lcsc
       $from
       ORDER BY b.name COLLATE NOCASE, s.row, s.col
       LIMIT ? OFFSET ?
-    ''', [...args, limit, offset]);
+    ''',
+      [...args, limit, offset],
+    );
 
     final items = rows.map((row) {
       final nameText = _str(row['part_name_text']);
@@ -824,16 +904,20 @@ class LocalDatabase {
       LEFT JOIN parts p ON p.pn = pp.base_pn
       ${keyword.isEmpty ? '' : 'WHERE pp.pn LIKE ? OR p.name LIKE ?'}
     ''', keyword.isEmpty ? null : ['%$keyword%', '%$keyword%']);
-    final items = rows.map((row) => PendingItem(
-          pn: _str(row['pn']),
-          basePn: _str(row['base_pn']),
-          spec: _str(row['spec']),
-          name: _str(row['part_name']),
-          qty: _double(row['qty']),
-          voltage: _str(row['part_voltage']),
-          lcsc: _str(row['part_lcsc']),
-          conflict: _int(row['conflict']) == 1,
-        )).toList();
+    final items = rows
+        .map(
+          (row) => PendingItem(
+            pn: _str(row['pn']),
+            basePn: _str(row['base_pn']),
+            spec: _str(row['spec']),
+            name: _str(row['part_name']),
+            qty: _double(row['qty']),
+            voltage: _str(row['part_voltage']),
+            lcsc: _str(row['part_lcsc']),
+            conflict: _int(row['conflict']) == 1,
+          ),
+        )
+        .toList();
     items.sort((a, b) => _natural(a.pn, b.pn));
     return items;
   }
@@ -846,11 +930,15 @@ class LocalDatabase {
       orderBy: 'parent, child',
       limit: limit,
     );
-    return rows.map((row) => BomRow(
-          parent: _str(row['parent']),
-          child: _str(row['child']),
-          qty: _double(row['qty']) ?? 0,
-        )).toList();
+    return rows
+        .map(
+          (row) => BomRow(
+            parent: _str(row['parent']),
+            child: _str(row['child']),
+            qty: _double(row['qty']) ?? 0,
+          ),
+        )
+        .toList();
   }
 
   // ---------------- 本地写入 + 发件箱 ----------------
@@ -867,28 +955,45 @@ class LocalDatabase {
   }) async {
     final intent = newIntentId();
     await db.transaction((txn) async {
-      final boxRows = await txn.query('boxes',
-          columns: ['cols', 'blocks'], where: 'uid = ?', whereArgs: [boxUid], limit: 1);
+      final boxRows = await txn.query(
+        'boxes',
+        columns: ['cols', 'blocks'],
+        where: 'uid = ?',
+        whereArgs: [boxUid],
+        limit: 1,
+      );
       if (boxRows.isEmpty) throw StateError('盒子不存在：$boxUid');
       final cols = _int(boxRows.first['cols']);
       final blocks = _int(boxRows.first['blocks'], fallback: 1);
 
-      final rows = await txn.query('slots',
-          where: 'box_uid = ? AND row = ? AND col = ?',
-          whereArgs: [boxUid, row, col],
-          limit: 1);
+      final rows = await txn.query(
+        'slots',
+        where: 'box_uid = ? AND row = ? AND col = ?',
+        whereArgs: [boxUid, row, col],
+        limit: 1,
+      );
       final current = rows.isEmpty ? <String, Object?>{} : rows.first;
       final currentBase = _decodeBase(_str(current['base']));
-      final pn = set.containsKey('pn') ? _str(set['pn']).trim() : _str(current['pn']);
-      final qty = set.containsKey('qty') ? _double(set['qty']) : _double(current['qty']);
-      final note = set.containsKey('note') ? _str(set['note']) : _str(current['note']);
-      final spec = set.containsKey('spec') ? _str(set['spec']) : _str(current['spec']);
-      final voltage =
-          set.containsKey('voltage') ? _str(set['voltage']) : _str(current['voltage']);
+      final pn = set.containsKey('pn')
+          ? _str(set['pn']).trim()
+          : _str(current['pn']);
+      final qty = set.containsKey('qty')
+          ? _double(set['qty'])
+          : _double(current['qty']);
+      final note = set.containsKey('note')
+          ? _str(set['note'])
+          : _str(current['note']);
+      final spec = set.containsKey('spec')
+          ? _str(set['spec'])
+          : _str(current['spec']);
+      final voltage = set.containsKey('voltage')
+          ? _str(set['voltage'])
+          : _str(current['voltage']);
       final label = cellLabel(row, col, cols, blocks);
       final rev = _str(current['rev']);
 
-      await txn.rawInsert('''
+      await txn.rawInsert(
+        '''
         INSERT INTO slots
           (box_uid,row,col,label,cell_number,pn,qty,unit,note,spec,voltage,
            base,rev,dirty,conflict)
@@ -898,52 +1003,53 @@ class LocalDatabase {
           pn=excluded.pn, qty=excluded.qty, note=excluded.note,
           spec=excluded.spec, voltage=excluded.voltage,
           dirty=1, conflict=0
-      ''', [
-        boxUid,
-        row,
-        col,
-        label,
-        row * cols + col + 1,
-        pn,
-        qty,
-        _str(current['unit']),
-        note,
-        spec,
-        voltage,
-        jsonEncode(currentBase),
-        rev,
-      ]);
-
-      await _applyLocalPartFields(
-        txn,
-        pn,
-        set,
+      ''',
+        [
+          boxUid,
+          row,
+          col,
+          label,
+          row * cols + col + 1,
+          pn,
+          qty,
+          _str(current['unit']),
+          note,
+          spec,
+          voltage,
+          jsonEncode(currentBase),
+          rev,
+        ],
       );
+
+      await _applyLocalPartFields(txn, pn, set);
 
       final baseOut = <String, String?>{};
       for (final field in const ['pn', 'qty', 'note', 'spec', 'voltage', '*']) {
         baseOut[field] = currentBase[field];
       }
-      await _enqueue(txn, OutboxEntry(
-        intentId: intent,
-        kind: 'cell_patch',
-        boxUid: boxUid,
-        target: '',
-        row: row,
-        col: col,
-        payload: jsonEncode({
-          'set': set,
-          'base': {'hlc': baseOut},
-          'intent_id': intent,
-          'action': action,
-        }),
-        base: jsonEncode(baseOut),
-        createdAt: _now(),
-        status: 'pending',
-        lastError: '',
-        errorDetail: '',
-        tries: 0,
-      ));
+      await _enqueue(
+        txn,
+        OutboxEntry(
+          intentId: intent,
+          kind: 'cell_patch',
+          boxUid: boxUid,
+          target: '',
+          row: row,
+          col: col,
+          payload: jsonEncode({
+            'set': set,
+            'base': {'hlc': baseOut},
+            'intent_id': intent,
+            'action': action,
+          }),
+          base: jsonEncode(baseOut),
+          createdAt: _now(),
+          status: 'pending',
+          lastError: '',
+          errorDetail: '',
+          tries: 0,
+        ),
+      );
     });
     return intent;
   }
@@ -957,20 +1063,28 @@ class LocalDatabase {
   }) async {
     final intent = newIntentId();
     await db.transaction((txn) async {
-      final boxRows = await txn.query('boxes',
-          columns: ['cols', 'blocks'], where: 'uid = ?', whereArgs: [boxUid], limit: 1);
+      final boxRows = await txn.query(
+        'boxes',
+        columns: ['cols', 'blocks'],
+        where: 'uid = ?',
+        whereArgs: [boxUid],
+        limit: 1,
+      );
       if (boxRows.isEmpty) throw StateError('盒子不存在：$boxUid');
       final cols = _int(boxRows.first['cols']);
       final blocks = _int(boxRows.first['blocks'], fallback: 1);
-      final rows = await txn.query('slots',
-          where: 'box_uid = ? AND row = ? AND col = ?',
-          whereArgs: [boxUid, row, col],
-          limit: 1);
+      final rows = await txn.query(
+        'slots',
+        where: 'box_uid = ? AND row = ? AND col = ?',
+        whereArgs: [boxUid, row, col],
+        limit: 1,
+      );
       final current = rows.isEmpty ? <String, Object?>{} : rows.first;
       final base = _decodeBase(_str(current['base']));
       final baseOut = {'pn': base['pn'], '*': base['*']};
 
-      await txn.rawInsert('''
+      await txn.rawInsert(
+        '''
         INSERT INTO slots
           (box_uid,row,col,label,cell_number,pn,qty,unit,note,spec,voltage,
            base,rev,dirty,conflict)
@@ -979,35 +1093,40 @@ class LocalDatabase {
           label=excluded.label, cell_number=excluded.cell_number,
           pn='', qty=NULL, note='', spec='', voltage='',
           dirty=1, conflict=0
-      ''', [
-        boxUid,
-        row,
-        col,
-        cellLabel(row, col, cols, blocks),
-        row * cols + col + 1,
-        jsonEncode(base),
-        _str(current['rev']),
-      ]);
+      ''',
+        [
+          boxUid,
+          row,
+          col,
+          cellLabel(row, col, cols, blocks),
+          row * cols + col + 1,
+          jsonEncode(base),
+          _str(current['rev']),
+        ],
+      );
 
-      await _enqueue(txn, OutboxEntry(
-        intentId: intent,
-        kind: 'cell_delete',
-        boxUid: boxUid,
-        target: '',
-        row: row,
-        col: col,
-        payload: jsonEncode({
-          'base': {'hlc': baseOut},
-          'intent_id': intent,
-          'action': action,
-        }),
-        base: jsonEncode(baseOut),
-        createdAt: _now(),
-        status: 'pending',
-        lastError: '',
-        errorDetail: '',
-        tries: 0,
-      ));
+      await _enqueue(
+        txn,
+        OutboxEntry(
+          intentId: intent,
+          kind: 'cell_delete',
+          boxUid: boxUid,
+          target: '',
+          row: row,
+          col: col,
+          payload: jsonEncode({
+            'base': {'hlc': baseOut},
+            'intent_id': intent,
+            'action': action,
+          }),
+          base: jsonEncode(baseOut),
+          createdAt: _now(),
+          status: 'pending',
+          lastError: '',
+          errorDetail: '',
+          tries: 0,
+        ),
+      );
     });
     return intent;
   }
@@ -1029,49 +1148,51 @@ class LocalDatabase {
         ? text
         : '$text-$suffix';
     await db.transaction((txn) async {
-      await txn.rawInsert('''
+      await txn.rawInsert(
+        '''
         INSERT INTO pending_parts (pn,base_pn,spec,qty,rev,dirty,conflict)
         VALUES (?,?,?,?,'',1,0)
         ON CONFLICT(pn) DO UPDATE SET
           qty=excluded.qty, base_pn=excluded.base_pn, spec=excluded.spec,
           dirty=1, conflict=0
-      ''', [display, text, suffix, qty]);
-      await _applyLocalPartFields(
-        txn,
-        text,
-        {
-          if (name.isNotEmpty) 'name': name,
-          if (lcsc.isNotEmpty) 'lcsc': lcsc,
-        },
+      ''',
+        [display, text, suffix, qty],
       );
-      await _enqueue(txn, OutboxEntry(
-        intentId: intent,
-        kind: 'pending_add',
-        boxUid: '',
-        target: display,
-        row: null,
-        col: null,
-        payload: jsonEncode({
-          'items': [
-            {
-              'pn': text,
-              'qty': qty,
-              'spec': suffix,
-              'voltage': voltage,
-              'name': name,
-              'lcsc': lcsc,
-              'note': note,
-            }
-          ],
-          'intent_id': intent,
-        }),
-        base: '',
-        createdAt: _now(),
-        status: 'pending',
-        lastError: '',
-        errorDetail: '',
-        tries: 0,
-      ));
+      await _applyLocalPartFields(txn, text, {
+        if (name.isNotEmpty) 'name': name,
+        if (lcsc.isNotEmpty) 'lcsc': lcsc,
+      });
+      await _enqueue(
+        txn,
+        OutboxEntry(
+          intentId: intent,
+          kind: 'pending_add',
+          boxUid: '',
+          target: display,
+          row: null,
+          col: null,
+          payload: jsonEncode({
+            'items': [
+              {
+                'pn': text,
+                'qty': qty,
+                'spec': suffix,
+                'voltage': voltage,
+                'name': name,
+                'lcsc': lcsc,
+                'note': note,
+              },
+            ],
+            'intent_id': intent,
+          }),
+          base: '',
+          createdAt: _now(),
+          status: 'pending',
+          lastError: '',
+          errorDetail: '',
+          tries: 0,
+        ),
+      );
     });
     return intent;
   }
@@ -1088,32 +1209,43 @@ class LocalDatabase {
     if (name != null) set['name'] = name;
     if (set.isEmpty) return intent;
     await db.transaction((txn) async {
-      final rows = await txn.query('pending_parts',
-          where: 'pn = ?', whereArgs: [pn], limit: 1);
+      final rows = await txn.query(
+        'pending_parts',
+        where: 'pn = ?',
+        whereArgs: [pn],
+        limit: 1,
+      );
       if (rows.isEmpty) throw StateError('待入库里没有这一项：$pn');
       final basePn = _str(rows.first['base_pn']);
       if (set.containsKey('qty')) {
-        await txn.update('pending_parts', {'qty': set['qty'], 'dirty': 1},
-            where: 'pn = ?', whereArgs: [pn]);
+        await txn.update(
+          'pending_parts',
+          {'qty': set['qty'], 'dirty': 1},
+          where: 'pn = ?',
+          whereArgs: [pn],
+        );
       }
       if (name != null) {
         await _applyLocalPartFields(txn, basePn, {'name': name});
       }
-      await _enqueue(txn, OutboxEntry(
-        intentId: intent,
-        kind: 'pending_patch',
-        boxUid: '',
-        target: pn,
-        row: null,
-        col: null,
-        payload: jsonEncode({'set': set, 'intent_id': intent}),
-        base: '',
-        createdAt: _now(),
-        status: 'pending',
-        lastError: '',
-        errorDetail: '',
-        tries: 0,
-      ));
+      await _enqueue(
+        txn,
+        OutboxEntry(
+          intentId: intent,
+          kind: 'pending_patch',
+          boxUid: '',
+          target: pn,
+          row: null,
+          col: null,
+          payload: jsonEncode({'set': set, 'intent_id': intent}),
+          base: '',
+          createdAt: _now(),
+          status: 'pending',
+          lastError: '',
+          errorDetail: '',
+          tries: 0,
+        ),
+      );
     });
     return intent;
   }
@@ -1123,21 +1255,24 @@ class LocalDatabase {
     final intent = newIntentId();
     await db.transaction((txn) async {
       await txn.delete('pending_parts', where: 'pn = ?', whereArgs: [pn]);
-      await _enqueue(txn, OutboxEntry(
-        intentId: intent,
-        kind: 'pending_delete',
-        boxUid: '',
-        target: pn,
-        row: null,
-        col: null,
-        payload: jsonEncode({'intent_id': intent}),
-        base: '',
-        createdAt: _now(),
-        status: 'pending',
-        lastError: '',
-        errorDetail: '',
-        tries: 0,
-      ));
+      await _enqueue(
+        txn,
+        OutboxEntry(
+          intentId: intent,
+          kind: 'pending_delete',
+          boxUid: '',
+          target: pn,
+          row: null,
+          col: null,
+          payload: jsonEncode({'intent_id': intent}),
+          base: '',
+          createdAt: _now(),
+          status: 'pending',
+          lastError: '',
+          errorDetail: '',
+          tries: 0,
+        ),
+      );
     });
     return intent;
   }
@@ -1151,30 +1286,44 @@ class LocalDatabase {
         if (action == 'pending') {
           final pn = _str(row['pn']).trim();
           final spec = _str(row['spec']);
-          final display =
-              spec.isEmpty || pn.endsWith('-$spec') ? pn : '$pn-$spec';
-          await txn.rawInsert('''
+          final display = spec.isEmpty || pn.endsWith('-$spec')
+              ? pn
+              : '$pn-$spec';
+          await txn.rawInsert(
+            '''
             INSERT INTO pending_parts (pn,base_pn,spec,qty,rev,dirty,conflict)
             VALUES (?,?,?,?,'',1,0)
             ON CONFLICT(pn) DO UPDATE SET
               qty=excluded.qty, dirty=1, conflict=0
-          ''', [display, pn, spec, row['qty']]);
+          ''',
+            [display, pn, spec, row['qty']],
+          );
           continue;
         }
         final boxUid = _str(row['box_uid']);
         final rowIndex = _int(row['row']);
         final col = _int(row['col']);
-        final boxRows = await txn.query('boxes',
-            columns: ['cols', 'blocks'], where: 'uid = ?', whereArgs: [boxUid], limit: 1);
+        final boxRows = await txn.query(
+          'boxes',
+          columns: ['cols', 'blocks'],
+          where: 'uid = ?',
+          whereArgs: [boxUid],
+          limit: 1,
+        );
         if (boxRows.isEmpty) continue;
         final cols = _int(boxRows.first['cols']);
         final blocks = _int(boxRows.first['blocks'], fallback: 1);
-        final currentRows = await txn.query('slots',
-            where: 'box_uid = ? AND row = ? AND col = ?',
-            whereArgs: [boxUid, rowIndex, col],
-            limit: 1);
-        final current = currentRows.isEmpty ? <String, Object?>{} : currentRows.first;
-        await txn.rawInsert('''
+        final currentRows = await txn.query(
+          'slots',
+          where: 'box_uid = ? AND row = ? AND col = ?',
+          whereArgs: [boxUid, rowIndex, col],
+          limit: 1,
+        );
+        final current = currentRows.isEmpty
+            ? <String, Object?>{}
+            : currentRows.first;
+        await txn.rawInsert(
+          '''
           INSERT INTO slots
             (box_uid,row,col,label,cell_number,pn,qty,unit,note,spec,voltage,
              base,rev,dirty,conflict)
@@ -1182,39 +1331,44 @@ class LocalDatabase {
           ON CONFLICT(box_uid,row,col) DO UPDATE SET
             pn=excluded.pn, qty=excluded.qty, note=excluded.note,
             spec=excluded.spec, voltage=excluded.voltage, dirty=1, conflict=0
-        ''', [
-          boxUid,
-          rowIndex,
-          col,
-          cellLabel(rowIndex, col, cols, blocks),
-          rowIndex * cols + col + 1,
-          _str(row['pn']),
-          _double(row['qty']),
-          _str(row['unit']),
-          row.containsKey('note') ? _str(row['note']) : _str(current['note']),
-          row.containsKey('spec') ? _str(row['spec']) : _str(current['spec']),
-          row.containsKey('voltage')
-              ? _str(row['voltage'])
-              : _str(current['voltage']),
-          _str(current['base']),
-          _str(current['rev']),
-        ]);
+        ''',
+          [
+            boxUid,
+            rowIndex,
+            col,
+            cellLabel(rowIndex, col, cols, blocks),
+            rowIndex * cols + col + 1,
+            _str(row['pn']),
+            _double(row['qty']),
+            _str(row['unit']),
+            row.containsKey('note') ? _str(row['note']) : _str(current['note']),
+            row.containsKey('spec') ? _str(row['spec']) : _str(current['spec']),
+            row.containsKey('voltage')
+                ? _str(row['voltage'])
+                : _str(current['voltage']),
+            _str(current['base']),
+            _str(current['rev']),
+          ],
+        );
       }
-      await _enqueue(txn, OutboxEntry(
-        intentId: intent,
-        kind: 'stock_in',
-        boxUid: '',
-        target: '',
-        row: null,
-        col: null,
-        payload: jsonEncode({'rows': rows, 'intent_id': intent}),
-        base: '',
-        createdAt: _now(),
-        status: 'pending',
-        lastError: '',
-        errorDetail: '',
-        tries: 0,
-      ));
+      await _enqueue(
+        txn,
+        OutboxEntry(
+          intentId: intent,
+          kind: 'stock_in',
+          boxUid: '',
+          target: '',
+          row: null,
+          col: null,
+          payload: jsonEncode({'rows': rows, 'intent_id': intent}),
+          base: '',
+          createdAt: _now(),
+          status: 'pending',
+          lastError: '',
+          errorDetail: '',
+          tries: 0,
+        ),
+      );
     });
     return intent;
   }
@@ -1233,7 +1387,12 @@ class LocalDatabase {
       if (set.containsKey(key)) fields[key] = _str(set[key]);
     }
     if (fields.isEmpty) return;
-    final rows = await txn.query('parts', where: 'pn = ?', whereArgs: [pn], limit: 1);
+    final rows = await txn.query(
+      'parts',
+      where: 'pn = ?',
+      whereArgs: [pn],
+      limit: 1,
+    );
     if (rows.isEmpty) {
       await txn.insert('parts', {
         'pn': pn,
@@ -1250,7 +1409,8 @@ class LocalDatabase {
     final existingText = _str(row['name_text']);
     final values = <String, Object?>{
       'name': fields['name'] ?? _str(row['name']),
-      'name_text': fields['name'] ??
+      'name_text':
+          fields['name'] ??
           (existingText.isEmpty ? _str(row['name']) : existingText),
       'unit': fields['unit'] ?? _str(row['unit']),
       'lcsc': fields['lcsc'] ?? _str(row['lcsc']),
@@ -1286,9 +1446,7 @@ class LocalDatabase {
   }) async {
     final rows = await db.query(
       'outbox',
-      where: pendingOnly
-          ? "status IN ('pending','sending','conflict')"
-          : null,
+      where: pendingOnly ? "status IN ('pending','sending','conflict')" : null,
       orderBy: 'created_at, rowid',
       limit: limit,
     );
@@ -1296,26 +1454,30 @@ class LocalDatabase {
   }
 
   Future<OutboxEntry?> outboxEntry(String intentId) async {
-    final rows = await db.query('outbox',
-        where: 'intent_id = ?', whereArgs: [intentId], limit: 1);
+    final rows = await db.query(
+      'outbox',
+      where: 'intent_id = ?',
+      whereArgs: [intentId],
+      limit: 1,
+    );
     return rows.isEmpty ? null : _outbox(rows.first);
   }
 
   OutboxEntry _outbox(Map<String, Object?> row) => OutboxEntry(
-        intentId: _str(row['intent_id']),
-        kind: _str(row['kind']),
-        boxUid: _str(row['box_uid']),
-        target: _str(row['target']),
-        row: (row['row'] as num?)?.toInt(),
-        col: (row['col'] as num?)?.toInt(),
-        payload: _str(row['payload']),
-        base: _str(row['base']),
-        createdAt: _str(row['created_at']),
-        status: _str(row['status']),
-        lastError: _str(row['last_error']),
-        errorDetail: _str(row['error_detail']),
-        tries: _int(row['tries']),
-      );
+    intentId: _str(row['intent_id']),
+    kind: _str(row['kind']),
+    boxUid: _str(row['box_uid']),
+    target: _str(row['target']),
+    row: (row['row'] as num?)?.toInt(),
+    col: (row['col'] as num?)?.toInt(),
+    payload: _str(row['payload']),
+    base: _str(row['base']),
+    createdAt: _str(row['created_at']),
+    status: _str(row['status']),
+    lastError: _str(row['last_error']),
+    errorDetail: _str(row['error_detail']),
+    tries: _int(row['tries']),
+  );
 
   Future<void> markOutbox(
     String intentId,
@@ -1325,18 +1487,15 @@ class LocalDatabase {
     bool bumpTries = false,
     String? payload,
   }) async {
-    await db.rawUpdate('''
+    await db.rawUpdate(
+      '''
       UPDATE outbox SET status=?, last_error=?, error_detail=?
         ${payload == null ? '' : ', payload=?'}
         ${bumpTries ? ', tries=tries+1' : ''}
       WHERE intent_id=?
-    ''', [
-      status,
-      lastError,
-      errorDetail,
-      ?payload,
-      intentId,
-    ]);
+    ''',
+      [status, lastError, errorDetail, ?payload, intentId],
+    );
   }
 
   Future<void> deleteOutbox(String intentId) =>
@@ -1350,14 +1509,10 @@ class LocalDatabase {
   }) async {
     final rows = await db.query(
       'outbox',
-      where: "status IN ('pending','sending') AND box_uid = ? AND row = ? AND col = ?"
+      where:
+          "status IN ('pending','sending') AND box_uid = ? AND row = ? AND col = ?"
           "${exceptIntent == null ? '' : ' AND intent_id <> ?'}",
-      whereArgs: [
-        boxUid,
-        row,
-        col,
-        ?exceptIntent,
-      ],
+      whereArgs: [boxUid, row, col, ?exceptIntent],
       limit: 1,
     );
     return rows.isNotEmpty;
@@ -1373,22 +1528,28 @@ class LocalDatabase {
     if (pn.isEmpty) return;
     await db.transaction((txn) async {
       if (replacePn.isNotEmpty && replacePn != pn) {
-        await txn.delete('pending_parts',
-            where: 'pn = ?', whereArgs: [replacePn]);
+        await txn.delete(
+          'pending_parts',
+          where: 'pn = ?',
+          whereArgs: [replacePn],
+        );
       }
-      await txn.rawInsert('''
+      await txn.rawInsert(
+        '''
         INSERT INTO pending_parts (pn,base_pn,spec,qty,rev,dirty,conflict)
         VALUES (?,?,?,?,?,0,0)
         ON CONFLICT(pn) DO UPDATE SET
           base_pn=excluded.base_pn, spec=excluded.spec, qty=excluded.qty,
           rev=excluded.rev, dirty=0, conflict=0
-      ''', [
-        pn,
-        _str(item['base_pn']),
-        _str(item['spec']),
-        _double(item['qty']),
-        cursor,
-      ]);
+      ''',
+        [
+          pn,
+          _str(item['base_pn']),
+          _str(item['spec']),
+          _double(item['qty']),
+          cursor,
+        ],
+      );
     });
   }
 
@@ -1396,11 +1557,11 @@ class LocalDatabase {
       db.delete('pending_parts', where: 'pn = ?', whereArgs: [pn]);
 
   Future<void> markPendingConflict(String pn) => db.update(
-        'pending_parts',
-        {'conflict': 1},
-        where: 'pn = ?',
-        whereArgs: [pn],
-      );
+    'pending_parts',
+    {'conflict': 1},
+    where: 'pn = ?',
+    whereArgs: [pn],
+  );
 
   /// `/api/stock-in/commit` 的结果：pending 行进待入库，slot 行落格位。
   Future<void> applyStockInResult(
@@ -1417,12 +1578,18 @@ class LocalDatabase {
     final col = _int(result['col']);
     final cell = result['cell'];
     if (cell is! Map) return;
-    final boxRows = await db.query('boxes',
-        columns: ['cols', 'blocks'], where: 'uid = ?', whereArgs: [boxUid], limit: 1);
+    final boxRows = await db.query(
+      'boxes',
+      columns: ['cols', 'blocks'],
+      where: 'uid = ?',
+      whereArgs: [boxUid],
+      limit: 1,
+    );
     if (boxRows.isEmpty) return;
     final cols = _int(boxRows.first['cols']);
     final blocks = _int(boxRows.first['blocks'], fallback: 1);
-    await db.rawInsert('''
+    await db.rawInsert(
+      '''
       INSERT INTO slots
         (box_uid,row,col,label,cell_number,pn,qty,unit,note,spec,voltage,
          base,rev,dirty,conflict)
@@ -1431,20 +1598,22 @@ class LocalDatabase {
         pn=excluded.pn, qty=excluded.qty, note=excluded.note,
         spec=excluded.spec, voltage=excluded.voltage,
         rev=excluded.rev, dirty=0, conflict=0
-    ''', [
-      boxUid,
-      row,
-      col,
-      cellLabel(row, col, cols, blocks),
-      row * cols + col + 1,
-      _str(cell['pn']),
-      _double(cell['qty']),
-      _str(cell['unit']),
-      _str(cell['note']),
-      _str(cell['spec']),
-      _str(cell['voltage']),
-      cursor,
-    ]);
+    ''',
+      [
+        boxUid,
+        row,
+        col,
+        cellLabel(row, col, cols, blocks),
+        row * cols + col + 1,
+        _str(cell['pn']),
+        _double(cell['qty']),
+        _str(cell['unit']),
+        _str(cell['note']),
+        _str(cell['spec']),
+        _str(cell['voltage']),
+        cursor,
+      ],
+    );
   }
 
   Future<List<OutboxEntry>> conflictsForCell(
@@ -1562,8 +1731,12 @@ class LocalDatabase {
         // 盒子行列变了的话，格位编号要跟着变。
         final cols = _int(item['cols']);
         final blocks = _int(item['blocks'], fallback: 1);
-        final rows = await txn.query('slots',
-            columns: ['row', 'col'], where: 'box_uid = ?', whereArgs: [uid]);
+        final rows = await txn.query(
+          'slots',
+          columns: ['row', 'col'],
+          where: 'box_uid = ?',
+          whereArgs: [uid],
+        );
         for (final row in rows) {
           final r = _int(row['row']);
           final c = _int(row['col']);
@@ -1583,11 +1756,13 @@ class LocalDatabase {
         final row = _int(item['row']);
         final col = _int(item['col']);
         if (_bool(item['deleted'])) {
-          final dirty = await txn.query('slots',
-              columns: ['dirty'],
-              where: 'box_uid = ? AND row = ? AND col = ?',
-              whereArgs: [uid, row, col],
-              limit: 1);
+          final dirty = await txn.query(
+            'slots',
+            columns: ['dirty'],
+            where: 'box_uid = ? AND row = ? AND col = ?',
+            whereArgs: [uid, row, col],
+            limit: 1,
+          );
           if (dirty.isNotEmpty && _int(dirty.first['dirty']) == 1) {
             await txn.update(
               'slots',
@@ -1596,16 +1771,23 @@ class LocalDatabase {
               whereArgs: [uid, row, col],
             );
           } else {
-            await txn.delete('slots',
-                where: 'box_uid = ? AND row = ? AND col = ?',
-                whereArgs: [uid, row, col]);
+            await txn.delete(
+              'slots',
+              where: 'box_uid = ? AND row = ? AND col = ?',
+              whereArgs: [uid, row, col],
+            );
           }
           continue;
         }
         final cell = item['cell'];
         if (cell is! Map) continue;
-        final boxRows = await txn.query('boxes',
-            columns: ['cols', 'blocks'], where: 'uid = ?', whereArgs: [uid], limit: 1);
+        final boxRows = await txn.query(
+          'boxes',
+          columns: ['cols', 'blocks'],
+          where: 'uid = ?',
+          whereArgs: [uid],
+          limit: 1,
+        );
         if (boxRows.isEmpty) continue;
         final cols = _int(boxRows.first['cols']);
         final blocks = _int(boxRows.first['blocks'], fallback: 1);
@@ -1622,24 +1804,33 @@ class LocalDatabase {
       }
       for (final item in parts) {
         if (_bool(item['deleted'])) {
-          await txn.delete('parts', where: 'pn = ?', whereArgs: [_str(item['pn'])]);
+          await txn.delete(
+            'parts',
+            where: 'pn = ?',
+            whereArgs: [_str(item['pn'])],
+          );
         } else {
           await _upsertPart(txn, item, rev: cursor);
         }
       }
       for (final item in pending) {
         if (_bool(item['deleted'])) {
-          await txn.delete('pending_parts',
-              where: 'pn = ?', whereArgs: [_str(item['pn'])]);
+          await txn.delete(
+            'pending_parts',
+            where: 'pn = ?',
+            whereArgs: [_str(item['pn'])],
+          );
         } else {
           await _upsertPending(txn, item, rev: cursor);
         }
       }
       for (final item in bom) {
         if (_bool(item['deleted'])) {
-          await txn.delete('bom',
-              where: 'parent = ? AND child = ?',
-              whereArgs: [_str(item['parent']), _str(item['child'])]);
+          await txn.delete(
+            'bom',
+            where: 'parent = ? AND child = ?',
+            whereArgs: [_str(item['parent']), _str(item['child'])],
+          );
         } else {
           await _upsertBom(txn, item, rev: cursor);
         }
@@ -1656,34 +1847,39 @@ class LocalDatabase {
   }) async {
     final uid = _str(item['uid']);
     if (uid.isEmpty) return;
-    await txn.rawInsert('''
+    await txn.rawInsert(
+      '''
       INSERT INTO boxes
-        (uid,name,rows,cols,blocks,block_width,cell_w,cell_h,note,rect,quad,
+        (uid,name,rows,cols,blocks,storage_type,block_width,cell_w,cell_h,note,rect,quad,
          has_photo,box_rev,rev,dirty,deleted)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0)
       ON CONFLICT(uid) DO UPDATE SET
         name=excluded.name, rows=excluded.rows, cols=excluded.cols,
-        blocks=excluded.blocks, block_width=excluded.block_width,
+        blocks=excluded.blocks, storage_type=excluded.storage_type,
+        block_width=excluded.block_width,
         cell_w=excluded.cell_w, cell_h=excluded.cell_h, note=excluded.note,
         rect=excluded.rect, quad=excluded.quad, has_photo=excluded.has_photo,
         box_rev=excluded.box_rev, rev=excluded.rev, deleted=0
       WHERE boxes.dirty = 0
-    ''', [
-      uid,
-      _str(item['name']),
-      _int(item['rows']),
-      _int(item['cols']),
-      _int(item['blocks'], fallback: 1),
-      _int(item['block_width']),
-      _double(item['cell_w']) ?? 25,
-      _double(item['cell_h']) ?? 22,
-      _str(item['note']),
-      jsonEncode(item['rect'] ?? [0, 0, 1, 1]),
-      item['quad'] == null ? '' : jsonEncode(item['quad']),
-      _bool(item['has_photo']) ? 1 : 0,
-      rev,
-      rev,
-    ]);
+    ''',
+      [
+        uid,
+        _str(item['name']),
+        _int(item['rows']),
+        _int(item['cols']),
+        _int(item['blocks'], fallback: 1),
+        _str(item['storage_type'], fallback: '散料'),
+        _int(item['block_width']),
+        _double(item['cell_w']) ?? 25,
+        _double(item['cell_h']) ?? 22,
+        _str(item['note']),
+        jsonEncode(item['rect'] ?? [0, 0, 1, 1]),
+        item['quad'] == null ? '' : jsonEncode(item['quad']),
+        _bool(item['has_photo']) ? 1 : 0,
+        rev,
+        rev,
+      ],
+    );
   }
 
   Future<void> _upsertCell(
@@ -1698,13 +1894,16 @@ class LocalDatabase {
   }) async {
     final pn = _str(cell['pn']).trim();
     if (pn.isEmpty) {
-      await txn.delete('slots',
-          where: 'box_uid = ? AND row = ? AND col = ?',
-          whereArgs: [uid, row, col]);
+      await txn.delete(
+        'slots',
+        where: 'box_uid = ? AND row = ? AND col = ?',
+        whereArgs: [uid, row, col],
+      );
       return;
     }
     // 本地 dirty 的行先保留（先推后拉；拉的时候不能把本地未提交的改动盖掉）。
-    await txn.rawInsert('''
+    await txn.rawInsert(
+      '''
       INSERT INTO slots
         (box_uid,row,col,label,cell_number,pn,qty,unit,note,spec,voltage,
          base,rev,dirty,conflict)
@@ -1715,20 +1914,22 @@ class LocalDatabase {
         spec=excluded.spec, voltage=excluded.voltage,
         rev=excluded.rev, dirty=0, conflict=0
       WHERE slots.dirty = 0
-    ''', [
-      uid,
-      row,
-      col,
-      label,
-      cellNumber,
-      pn,
-      _double(cell['qty']),
-      _str(cell['unit']),
-      _str(cell['note']),
-      _str(cell['spec']),
-      _str(cell['voltage']),
-      rev,
-    ]);
+    ''',
+      [
+        uid,
+        row,
+        col,
+        label,
+        cellNumber,
+        pn,
+        _double(cell['qty']),
+        _str(cell['unit']),
+        _str(cell['note']),
+        _str(cell['spec']),
+        _str(cell['voltage']),
+        rev,
+      ],
+    );
   }
 
   Future<void> _upsertPart(
@@ -1740,7 +1941,8 @@ class LocalDatabase {
     if (pn.isEmpty) return;
     final name = _str(item['name']);
     final nameText = _str(item['name_text']);
-    await txn.rawInsert('''
+    await txn.rawInsert(
+      '''
       INSERT INTO parts
         (pn,name,name_text,spec,voltage,unit,note,lcsc,dielectric,tolerance,
          link,rev,dirty,conflict)
@@ -1752,20 +1954,22 @@ class LocalDatabase {
         tolerance=excluded.tolerance, link=excluded.link,
         rev=excluded.rev, dirty=0, conflict=0
       WHERE parts.dirty = 0
-    ''', [
-      pn,
-      name,
-      nameText.isEmpty ? name : nameText,
-      _str(item['spec']),
-      _str(item['voltage']),
-      _str(item['unit']),
-      _str(item['note']),
-      _str(item['lcsc']),
-      _str(item['dielectric']),
-      _str(item['tolerance']),
-      _str(item['link']),
-      rev,
-    ]);
+    ''',
+      [
+        pn,
+        name,
+        nameText.isEmpty ? name : nameText,
+        _str(item['spec']),
+        _str(item['voltage']),
+        _str(item['unit']),
+        _str(item['note']),
+        _str(item['lcsc']),
+        _str(item['dielectric']),
+        _str(item['tolerance']),
+        _str(item['link']),
+        rev,
+      ],
+    );
   }
 
   Future<void> _upsertPending(
@@ -1775,20 +1979,23 @@ class LocalDatabase {
   }) async {
     final pn = _str(item['pn']);
     if (pn.isEmpty) return;
-    await txn.rawInsert('''
+    await txn.rawInsert(
+      '''
       INSERT INTO pending_parts (pn,base_pn,spec,qty,rev,dirty,conflict)
       VALUES (?,?,?,?,?,0,0)
       ON CONFLICT(pn) DO UPDATE SET
         base_pn=excluded.base_pn, spec=excluded.spec, qty=excluded.qty,
         rev=excluded.rev, dirty=0, conflict=0
       WHERE pending_parts.dirty = 0
-    ''', [
-      pn,
-      _str(item['base_pn']),
-      _str(item['spec']),
-      _double(item['qty']),
-      rev,
-    ]);
+    ''',
+      [
+        pn,
+        _str(item['base_pn']),
+        _str(item['spec']),
+        _double(item['qty']),
+        rev,
+      ],
+    );
   }
 
   Future<void> _upsertBom(
@@ -1799,18 +2006,23 @@ class LocalDatabase {
     final parent = _str(item['parent']);
     final child = _str(item['child']);
     if (parent.isEmpty || child.isEmpty) return;
-    await txn.rawInsert('''
+    await txn.rawInsert(
+      '''
       INSERT INTO bom (parent,child,qty,rev,dirty)
       VALUES (?,?,?,?,0)
       ON CONFLICT(parent,child) DO UPDATE SET
         qty=excluded.qty, rev=excluded.rev
       WHERE bom.dirty = 0
-    ''', [parent, child, _double(item['qty']) ?? 0, rev]);
+    ''',
+      [parent, child, _double(item['qty']) ?? 0, rev],
+    );
   }
 
   Future<void> _setMeta(Transaction txn, String key, String value) =>
-      txn.insert('meta', {'k': key, 'v': value},
-          conflictAlgorithm: ConflictAlgorithm.replace);
+      txn.insert('meta', {
+        'k': key,
+        'v': value,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
 
   // ---------------- 写入响应 / 冲突 ----------------
 
@@ -1844,15 +2056,19 @@ class LocalDatabase {
             whereArgs: [boxUid, row, col],
           );
         } else {
-          final boxRows = await txn.query('boxes',
-              columns: ['cols', 'blocks'],
-              where: 'uid = ?',
-              whereArgs: [boxUid],
-              limit: 1);
+          final boxRows = await txn.query(
+            'boxes',
+            columns: ['cols', 'blocks'],
+            where: 'uid = ?',
+            whereArgs: [boxUid],
+            limit: 1,
+          );
           final cols = boxRows.isEmpty ? 0 : _int(boxRows.first['cols']);
-          final blocks =
-              boxRows.isEmpty ? 1 : _int(boxRows.first['blocks'], fallback: 1);
-          await txn.rawInsert('''
+          final blocks = boxRows.isEmpty
+              ? 1
+              : _int(boxRows.first['blocks'], fallback: 1);
+          await txn.rawInsert(
+            '''
             INSERT INTO slots
               (box_uid,row,col,label,cell_number,pn,qty,unit,note,spec,voltage,
                base,rev,dirty,conflict)
@@ -1862,21 +2078,23 @@ class LocalDatabase {
               spec=excluded.spec, voltage=excluded.voltage,
               ${hlc is Map ? 'base=excluded.base,' : ''}
               rev=excluded.rev, dirty=0, conflict=0
-          ''', [
-            boxUid,
-            row,
-            col,
-            cellLabel(row, col, cols, blocks),
-            row * cols + col + 1,
-            _str(cell['pn']),
-            _double(cell['qty']),
-            _str(cell['unit']),
-            _str(cell['note']),
-            _str(cell['spec']),
-            _str(cell['voltage']),
-            hlc is Map ? jsonEncode(hlc) : '',
-            cursor,
-          ]);
+          ''',
+            [
+              boxUid,
+              row,
+              col,
+              cellLabel(row, col, cols, blocks),
+              row * cols + col + 1,
+              _str(cell['pn']),
+              _double(cell['qty']),
+              _str(cell['unit']),
+              _str(cell['note']),
+              _str(cell['spec']),
+              _str(cell['voltage']),
+              hlc is Map ? jsonEncode(hlc) : '',
+              cursor,
+            ],
+          );
         }
       } else {
         if (keepDirtyIfPending) {
@@ -1911,13 +2129,21 @@ class LocalDatabase {
       }
       if (part is Map) {
         final partMap = Map<String, dynamic>.from(part);
-        await txn.update('parts', {'dirty': 0, 'conflict': 0},
-            where: 'pn = ?', whereArgs: [_str(partMap['pn'])]);
+        await txn.update(
+          'parts',
+          {'dirty': 0, 'conflict': 0},
+          where: 'pn = ?',
+          whereArgs: [_str(partMap['pn'])],
+        );
         await _upsertPart(txn, partMap, rev: cursor);
       }
       if (rev.isNotEmpty) {
-        await txn.update('boxes', {'box_rev': rev, 'rev': rev},
-            where: 'uid = ?', whereArgs: [boxUid]);
+        await txn.update(
+          'boxes',
+          {'box_rev': rev, 'rev': rev},
+          where: 'uid = ?',
+          whereArgs: [boxUid],
+        );
       }
     });
   }
@@ -1933,24 +2159,34 @@ class LocalDatabase {
     String? boxRev,
   }) async {
     await db.transaction((txn) async {
-      final boxRows = await txn.query('boxes',
-          columns: ['cols', 'blocks'], where: 'uid = ?', whereArgs: [boxUid], limit: 1);
+      final boxRows = await txn.query(
+        'boxes',
+        columns: ['cols', 'blocks'],
+        where: 'uid = ?',
+        whereArgs: [boxUid],
+        limit: 1,
+      );
       final cols = boxRows.isEmpty ? 0 : _int(boxRows.first['cols']);
-      final blocks = boxRows.isEmpty ? 1 : _int(boxRows.first['blocks'], fallback: 1);
-      await txn.rawInsert('''
+      final blocks = boxRows.isEmpty
+          ? 1
+          : _int(boxRows.first['blocks'], fallback: 1);
+      await txn.rawInsert(
+        '''
         INSERT INTO slots
           (box_uid,row,col,label,cell_number,pn,qty,unit,note,spec,voltage,
            base,rev,dirty,conflict)
         VALUES (?,?,?,?,?,'',NULL,'','','','',?,'',0,0)
         ON CONFLICT(box_uid,row,col) DO UPDATE SET base=excluded.base
-      ''', [
-        boxUid,
-        row,
-        col,
-        cellLabel(row, col, cols, blocks),
-        row * cols + col + 1,
-        jsonEncode(baseHlc),
-      ]);
+      ''',
+        [
+          boxUid,
+          row,
+          col,
+          cellLabel(row, col, cols, blocks),
+          row * cols + col + 1,
+          jsonEncode(baseHlc),
+        ],
+      );
       if (cell != null) {
         final pn = _str(cell['pn']).trim();
         if (pn.isEmpty) {
@@ -1979,26 +2215,30 @@ class LocalDatabase {
         await _upsertPart(txn, part, rev: '');
       }
       if (boxRev != null && boxRev.isNotEmpty) {
-        await txn.update('boxes', {'box_rev': boxRev},
-            where: 'uid = ?', whereArgs: [boxUid]);
+        await txn.update(
+          'boxes',
+          {'box_rev': boxRev},
+          where: 'uid = ?',
+          whereArgs: [boxUid],
+        );
       }
     });
   }
 
   /// 服务端说这一格冲突了：本地保留「我的值」，只把冲突标出来。
-  Future<void> markCellConflict(
-    String boxUid,
-    int row,
-    int col,
-  ) =>
-      db.update('slots', {'conflict': 1},
-          where: 'box_uid = ? AND row = ? AND col = ?',
-          whereArgs: [boxUid, row, col]);
+  Future<void> markCellConflict(String boxUid, int row, int col) => db.update(
+    'slots',
+    {'conflict': 1},
+    where: 'box_uid = ? AND row = ? AND col = ?',
+    whereArgs: [boxUid, row, col],
+  );
 
-  Future<void> clearCellConflict(String boxUid, int row, int col) =>
-      db.update('slots', {'conflict': 0, 'dirty': 0},
-          where: 'box_uid = ? AND row = ? AND col = ?',
-          whereArgs: [boxUid, row, col]);
+  Future<void> clearCellConflict(String boxUid, int row, int col) => db.update(
+    'slots',
+    {'conflict': 0, 'dirty': 0},
+    where: 'box_uid = ? AND row = ? AND col = ?',
+    whereArgs: [boxUid, row, col],
+  );
 
   /// 「用对方的」：把 409 里的 `detail.current` 覆盖到本地，清 dirty/conflict。
   Future<void> applyServerCell({
@@ -2012,7 +2252,15 @@ class LocalDatabase {
       if (cell == null) {
         await txn.update(
           'slots',
-          {'pn': '', 'qty': null, 'note': '', 'spec': '', 'voltage': '', 'dirty': 0, 'conflict': 0},
+          {
+            'pn': '',
+            'qty': null,
+            'note': '',
+            'spec': '',
+            'voltage': '',
+            'dirty': 0,
+            'conflict': 0,
+          },
           where: 'box_uid = ? AND row = ? AND col = ?',
           whereArgs: [boxUid, row, col],
         );
@@ -2037,30 +2285,43 @@ class LocalDatabase {
   }
 
   /// 冲突解决后插入一条新的发件动作（新的 `intent_id`，契约 §6.3）。
-  Future<String> enqueueConflictRetry(OutboxEntry old, Map<String, dynamic> payload) async {
+  Future<String> enqueueConflictRetry(
+    OutboxEntry old,
+    Map<String, dynamic> payload,
+  ) async {
     final intent = newIntentId();
     final body = Map<String, dynamic>.from(payload)..['intent_id'] = intent;
     await db.transaction((txn) async {
-      await txn.update('outbox', {'status': 'superseded'},
-          where: 'intent_id = ?', whereArgs: [old.intentId]);
-      await _enqueue(txn, OutboxEntry(
-        intentId: intent,
-        kind: old.kind,
-        boxUid: old.boxUid,
-        target: old.target,
-        row: old.row,
-        col: old.col,
-        payload: jsonEncode(body),
-        base: old.base,
-        createdAt: _now(),
-        status: 'pending',
-        lastError: '',
-        errorDetail: '',
-        tries: 0,
-      ));
-      await txn.update('slots', {'conflict': 0, 'dirty': 1},
-          where: 'box_uid = ? AND row = ? AND col = ?',
-          whereArgs: [old.boxUid, old.row, old.col]);
+      await txn.update(
+        'outbox',
+        {'status': 'superseded'},
+        where: 'intent_id = ?',
+        whereArgs: [old.intentId],
+      );
+      await _enqueue(
+        txn,
+        OutboxEntry(
+          intentId: intent,
+          kind: old.kind,
+          boxUid: old.boxUid,
+          target: old.target,
+          row: old.row,
+          col: old.col,
+          payload: jsonEncode(body),
+          base: old.base,
+          createdAt: _now(),
+          status: 'pending',
+          lastError: '',
+          errorDetail: '',
+          tries: 0,
+        ),
+      );
+      await txn.update(
+        'slots',
+        {'conflict': 0, 'dirty': 1},
+        where: 'box_uid = ? AND row = ? AND col = ?',
+        whereArgs: [old.boxUid, old.row, old.col],
+      );
     });
     return intent;
   }
@@ -2093,9 +2354,9 @@ class LocalDatabase {
 
   static List<Map<String, dynamic>> _list(Object? value) => value is List
       ? value
-          .whereType<Map>()
-          .map((item) => Map<String, dynamic>.from(item))
-          .toList()
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item))
+            .toList()
       : const [];
 
   static String _str(Object? value, {String fallback = ''}) {

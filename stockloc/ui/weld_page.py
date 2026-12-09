@@ -13,6 +13,7 @@ import re
 import sys
 import threading
 import time
+import zipfile
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -79,9 +80,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import board_files, board_scene, gerber, html_match
 from ..bom import natural_key, package_of, split_spec
 from ..electrical_check import GREEN, ORANGE, RED, check_candidate
 from ..machine import MachineStore, coverage, machine_path
+from ..machine import parse_placements, read_text
 from ..smtez import SmtezFeeder, feeder_for
 from ..store import Slot as StockSlot
 from ..store import Store, fmt_qty
@@ -105,15 +108,20 @@ from ..weld import (
     rows_from_dicts,
     rows_from_pcbdata,
     rows_from_scraped,
+    same_type_refs,
     search_hit,
     side_label,
     spec_line,
+    split_faces,
     tolerance_text,
     value_column,
     voltage_text,
 )
+from ..weld_html import HtmlSourceStore, html_path
 from ..weld_state import WeldState, board_key, state_path
 from .board_image import from_data_url, normalize, stale
+from .board3d import Board3DView
+from .gerber_view import FabBoardView, placement_marks
 from .machine_dialog import MachineDialog
 from .shortcuts import keys
 
@@ -790,6 +798,13 @@ WELDED_REFS_JS = (
       if (!list) { list = []; map[key] = list; }
       if (list.indexOf(uid) < 0) list.push(uid);
     }
+    // 引擎 modelIndex 的键是「层名-组名-序号」：实机（WebView2）里是
+    // top-default-1 / bottom-default-1，旧版按 T-/B- 拼的 ID 会 console.error
+    // 「找不到器件」，颜色根本不会生效。两套都发，哪个拼法对得上就亮哪个。
+    function addIds(map, des, setName, index, layer) {
+      add(map, des, layer + "-" + setName + "-" + index);
+      add(map, des, (layer === "top" ? "T-" : "B-") + setName + "-" + index);
+    }
     var groups = data.designator_info || [];
     for (var g = 0; g < groups.length; g++) {
       var sets = groups[g].set || [];
@@ -798,10 +813,10 @@ WELDED_REFS_JS = (
       for (var ss = 0; ss < sets.length; ss++) {
         var setName = String((sets[ss] && sets[ss].name) || "");
         for (var t = 0; t < top.length; t++) {
-          add(index.top, top[t] && top[t].des, "T-" + setName + "-" + (t + 1));
+          addIds(index.top, top[t] && top[t].des, setName, t + 1, "top");
         }
         for (var b = 0; b < bot.length; b++) {
-          add(index.bottom, bot[b] && bot[b].des, "B-" + setName + "-" + (b + 1));
+          addIds(index.bottom, bot[b] && bot[b].des, setName, b + 1, "bottom");
         }
       }
     }
@@ -887,11 +902,14 @@ def welded_refs_js(refs: list[str] | tuple[str, ...]) -> str:
 # 悬停「顶面/底面/直插」分类、或选中一组时，在 3D 里点亮这一组元件：
 # 顶层染蓝、底层染橙，两层分开看。传空清掉。
 #
-# 位号 → 立创 UniqueID 必须按引擎 loadComponent 的规则拼：
-#   UniqueID = [层("T"/"B"), set 名, 该层数组里的序号(从 1 开始)].join("-")
-# 也就是 T-default-1 / B-default-1 这种。旧版按 top-/bottom- 前缀拼，
-# 引擎 modelIndex 里根本没有那些 ID，setModelChecked 只会 console.error，
-# 于是「顶层底层都亮成一样的颜色」。
+# 位号 → 立创 UniqueID：引擎 modelIndex 的键是
+#   [层名("top"/"bottom"), set 名, 该层数组里的序号(从 1 开始)].join("-")
+# 实机（WebView2 + 立创离线导出）里就是 top-default-1 / bottom-default-1。
+# 早期版本按 T-/B- 拼（照着 loadComponent 源码推的），实机对不上：那条
+# setModelChecked 只会 console.error「找不到器件」，颜色根本不生效——这就是
+# 「点了元件同类不高亮」的根因。为了兼容另一种拼法，两套 ID 都发一遍，
+# 引擎认哪个就亮哪个（对不上的那条只是一行 console.error，无副作用）。
+#
 # 高亮 ID 存在 window.__stocklocSideIds，每层的颜色存在 __stocklocSideColors。
 SIDE_PREVIEW_FN = (
     "(function (payload) {"
@@ -952,19 +970,25 @@ SIDE_PREVIEW_FN = (
       if (!list) { list = []; map[key] = list; }
       if (list.indexOf(uid) < 0) list.push(uid);
     }
+    // 和 WELDED_REFS_JS 一样：引擎认的是「层名-组名-序号」，T-/B- 那套实机
+    // 对不上（console.error 找不到器件），两套都发才不会白跑一趟
+    function addIds(map, des, setName, index, layer) {
+      add(map, des, layer + "-" + setName + "-" + index);
+      add(map, des, (layer === "top" ? "T-" : "B-") + setName + "-" + index);
+    }
     var groups = data.designator_info || [];
     for (var g = 0; g < groups.length; g++) {
       var sets = groups[g].set || [];
       var top = groups[g].top || [];
       var bot = groups[g].bottom || [];
-      // 每个 set 条目都会把同一层数组重走一遍；ID 不含组名，重复的自动去重
+      // 每个 set 条目都会把同一层数组重走一遍；重复的自动去重
       for (var s = 0; s < sets.length; s++) {
         var setName = String((sets[s] && sets[s].name) || "");
         for (var t = 0; t < top.length; t++) {
-          add(index.top, top[t] && top[t].des, "T-" + setName + "-" + (t + 1));
+          addIds(index.top, top[t] && top[t].des, setName, t + 1, "top");
         }
         for (var b = 0; b < bot.length; b++) {
-          add(index.bottom, bot[b] && bot[b].des, "B-" + setName + "-" + (b + 1));
+          addIds(index.bottom, bot[b] && bot[b].des, setName, b + 1, "bottom");
         }
       }
     }
@@ -1006,15 +1030,15 @@ SIDE_PREVIEW_FN = (
     if (!hasKeys(index.top) && !hasKeys(index.bottom)) index = shared || index;
     var nextColor = {};
     var wants = [
-      { names: topWanted, ids: index.top, color: TOP_COLOR },
-      { names: bottomWanted, ids: index.bottom, color: BOTTOM_COLOR }
+      { names: topWanted, ids: index.top, color: TOP_COLOR, layer: "top" },
+      { names: bottomWanted, ids: index.bottom, color: BOTTOM_COLOR, layer: "bottom" }
     ];
     for (var q = 0; q < wants.length; q++) {
       var want = wants[q];
       for (var name in want.names) {
         var ids = want.ids[name];
         if (!ids) continue;
-        for (var k = 0; k < ids.length; k++) nextColor[ids[k]] = want.color;
+        for (var k = 0; k < ids.length; k++) nextColor[ids[k]] = want;
       }
     }
     var previous = w.__stocklocSideIds || [];
@@ -1022,12 +1046,13 @@ SIDE_PREVIEW_FN = (
     var colors = {};
     for (var n = 0; n < nextIds.length; n++) {
       var uid = nextIds[n];
-      var color = nextColor[uid];
+      var color = nextColor[uid].color;
       // 每次都重新上色：立创页面自己也会调 setModelChecked（同一种青色），
       // 点行、点空白时会把我们的颜色顶掉；这里补回来才不会被它盖住。
       colors[uid] = color.r + "," + color.g + "," + color.b;
       bus.rpcCall("/engine/model/setModelChecked", [uid, true, color, true]);
-      if (uid.charAt(0) === "T") result.top++; else result.bottom++;
+      // 层名不再看前缀：两套 ID 拼法（top-… / T-…）都会发
+      if (nextColor[uid].layer === "top") result.top++; else result.bottom++;
     }
     for (var p = 0; p < previous.length; p++) {
       if (!(previous[p] in nextColor)) {
@@ -1086,6 +1111,83 @@ def side_preview_js_refs(refs: list[str] | tuple[str, ...]) -> str:
     return SIDE_PREVIEW_JS.replace("__PAYLOAD__", json.dumps(list(refs)))
 
 
+SIDE_WATCH_FN = """(function (win) {
+  if (win.__stocklocSideWatch) return true;
+  var timer = 0;
+  function repaint() {
+    var payload = win.__stocklocSidePayload;
+    var apply = win.__stocklocSideApply;
+    if (!payload || !apply) return;
+    var top = payload.top || [];
+    var bottom = payload.bottom || [];
+    if (!top.length && !bottom.length) return;
+    try {
+      apply({ top: top, bottom: bottom, side: payload.side || "" });
+    } catch (e) {}
+  }
+  function soon(delay) {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(function () { timer = 0; repaint(); }, delay || 80);
+  }
+  var bus = win._MSG_BUS_;
+  var hooked = false;
+  if (bus && typeof bus.subscribe === "function") {
+    // 鼠标扫到元件上：立创会把那一颗换成它自己的青色，我们这一组的颜色得留着
+    bus.subscribe("/engine/model/hover", function () { soon(60); });
+    // 鼠标离开那一颗：立创这时会 setModelChecked(false)，连我们的颜色一起关掉，
+    // 退出后必须把原来那一组补回来，否则底层（或顶层）的高亮就只剩被扫过那颗
+    bus.subscribe("/engine/model/hoverCancel", function () { soon(60); });
+    // 左键点完：立创要重排一遍选中状态，排完再补一次
+    bus.subscribe("/engine/leftClick", function () { soon(140); });
+    hooked = true;
+  }
+  var doc = win.document;
+  if (doc && doc.addEventListener) {
+    doc.addEventListener("mouseout", function (ev) {
+      // relatedTarget 还在页面里说明只是换了个元素，不算离开 3D 画面
+      if (ev && ev.relatedTarget && ev.relatedTarget.nodeType === 1) return;
+      soon(60);
+    }, true);
+    doc.addEventListener("mouseleave", function () { soon(60); }, true);
+    hooked = true;
+  }
+  // 引擎还没起来时别记「已经挂过」：下一次注入再试一遍
+  if (hooked) win.__stocklocSideWatch = true;
+  return hooked;
+})(window)"""
+
+
+def apply_side_js(
+    top: list[str] | tuple[str, ...] = (),
+    bottom: list[str] | tuple[str, ...] = (),
+    side: str = "",
+) -> str:
+    """点亮这些位号，并把这一组记在页面上，等立创自己动手之后补回来。
+
+    立创的悬停 / 点选都会自己调 `setModelChecked`（颜色是它那套青色），
+    补一次的时机交给 `SIDE_WATCH_FN` 挂到引擎总线上的监听。空 payload 也会
+    记下来（表示当前没有分组高亮），这样补的时候不会把旧颜色又画回来。
+    """
+    payload = json.dumps(
+        {
+            "top": list(top or ()),
+            "bottom": list(bottom or ()),
+            "side": side if side in ("top", "bottom") else "",
+        },
+        ensure_ascii=False,
+    )
+    return (
+        "(function (payload) {\n"
+        "  var apply = " + SIDE_PREVIEW_FN + ";\n"
+        "  window.__stocklocSideApply = apply;\n"
+        "  window.__stocklocSidePayload = payload;\n"
+        "  var result = apply(payload);\n"
+        "  " + SIDE_WATCH_FN + ";\n"
+        "  return result;\n"
+        "})(" + payload + ")"
+    )
+
+
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, _format, *_args):
@@ -1098,21 +1200,18 @@ NEXT_CONFIRM_TEXT = (
 )
 
 EMPTY_TEXT = (
-    "在「立创在线」页里用嘉立创网页编辑器扫码登录、打开 PCB，"
-    "再打开它的焊接辅助工具，点「导出 → 离线 Html」；"
-    "程序会自动接收下载的 HTML，在焊接页左侧清单里列出每行的库位，右侧只显示 3D 图。\n\n"
-    "也可以手动导出离线 HTML，再点「打开 HTML…」。"
+    "可以打开 Gerber 制版包（ZIP）在本机查看 PCB，也可以打开嘉立创焊接辅助工具导出的离线 HTML。"
 )
 
 NO_WEB_TEXT = (
     (
-        "没有可用的内嵌浏览器（Qt WebEngine），无法打开焊接页。\n\n"
+        "没有可用的内嵌浏览器（Qt WebEngine）。仍可查看 Gerber，不能打开立创 HTML。\n\n"
         "请安装完整版 PySide6：pip install PySide6-Addons\n"
         "安装后重新打开程序。"
     )
     if sys.platform == "darwin"
     else (
-        "没有可用的内嵌浏览器（qtwebview2 或 Qt WebEngine），无法打开焊接页。\n\n"
+        "没有可用的内嵌浏览器。仍可查看 Gerber，不能打开立创 HTML。\n\n"
         "请安装 qtwebview2：pip install qtwebview2\n"
         "或安装完整版 PySide6：pip install PySide6-Addons\n"
         "安装后重新打开程序。"
@@ -1577,9 +1676,15 @@ class _SlotTable(QTableWidget):
 
     HEADERS = ("库位", "容值", "耐压", "封装", "精度", "库存")
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(
+        self, parent: QWidget | None = None, *, auto_fit_columns: bool = False
+    ):
         super().__init__(0, 6, parent)
+        self._auto_fit_columns = auto_fit_columns
+        self._columns_user_resized = False
+        self._columns_key = "cols/card" if auto_fit_columns else "cols/inline"
         self._slots: list[StockSlot] = []
+        self._pending_cells: dict[int, QWidget] = {}
         self._candidates: list[tuple[StockSlot, str]] = []
         self._alts: list[tuple[StockSlot, str]] = []
         self._candidate_rows: list[tuple[StockSlot, str, object]] = []
@@ -1607,12 +1712,16 @@ class _SlotTable(QTableWidget):
         header.setSectionsClickable(True)
         header.setMinimumSectionSize(60)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(False)
         self._settings = QSettings("stockloc", "weld")
         self._loading_cols = False
         self._default_cols = [200, 160, 70, 110, 70, 60]
         self._apply_slot_cols()
         header.sectionResized.connect(self._on_slot_section_resized)
         header.sectionHandleDoubleClicked.connect(self._autosize_slot_column)
+        self.currentCellChanged.connect(
+            lambda *_args: self._update_pending_selection()
+        )
         self.cellClicked.connect(self._clicked)
         self.cellDoubleClicked.connect(self._double_clicked)
 
@@ -1620,7 +1729,7 @@ class _SlotTable(QTableWidget):
         return max(24, self.fontMetrics().height() + 8)
 
     def _apply_slot_cols(self) -> None:
-        raw = self._settings.value("cols/inline", None)
+        raw = self._settings.value(self._columns_key, None)
         widths = list(self._default_cols)
         if isinstance(raw, str):
             try:
@@ -1630,6 +1739,7 @@ class _SlotTable(QTableWidget):
         if isinstance(raw, (list, tuple)) and len(raw) == 6:
             try:
                 widths = [int(value) for value in raw]
+                self._columns_user_resized = self._auto_fit_columns
             except (TypeError, ValueError):
                 widths = list(self._default_cols)
         self._loading_cols = True
@@ -1642,6 +1752,8 @@ class _SlotTable(QTableWidget):
     def _on_slot_section_resized(self, index: int, _old: int, new: int) -> None:
         if self._loading_cols or not (0 <= index < 6):
             return
+        if self._auto_fit_columns:
+            self._columns_user_resized = True
         if new < 60:
             self._loading_cols = True
             try:
@@ -1649,7 +1761,7 @@ class _SlotTable(QTableWidget):
             finally:
                 self._loading_cols = False
         widths = [self.columnWidth(col) for col in range(6)]
-        self._settings.setValue("cols/inline", widths)
+        self._settings.setValue(self._columns_key, widths)
 
     def _autosize_slot_column(self, index: int) -> None:
         if not (0 <= index < 6):
@@ -1662,7 +1774,52 @@ class _SlotTable(QTableWidget):
             finally:
                 self._loading_cols = False
         widths = [self.columnWidth(col) for col in range(6)]
-        self._settings.setValue("cols/inline", widths)
+        if self._auto_fit_columns:
+            self._columns_user_resized = True
+        self._settings.setValue(self._columns_key, widths)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._auto_fit_columns and not self._columns_user_resized:
+            QTimer.singleShot(0, self._fit_auto_columns)
+
+    def _fit_auto_columns(self) -> None:
+        if not self._auto_fit_columns or self._columns_user_resized:
+            return
+        available = self.viewport().width()
+        minimum = self.horizontalHeader().minimumSectionSize()
+        count = self.columnCount()
+        if available <= 0 or count == 0:
+            return
+
+        target = max(available, minimum * count)
+        widths = [0.0] * count
+        active = set(range(count))
+        remaining = float(target)
+        while active:
+            weight_total = sum(self._default_cols[col] for col in active)
+            narrow = [
+                col
+                for col in active
+                if remaining * self._default_cols[col] / weight_total < minimum
+            ]
+            if not narrow:
+                for col in active:
+                    widths[col] = remaining * self._default_cols[col] / weight_total
+                break
+            for col in narrow:
+                widths[col] = float(minimum)
+                remaining -= minimum
+                active.remove(col)
+
+        fitted = [int(round(width)) for width in widths]
+        fitted[NAME_COL] += target - sum(fitted)
+        self._loading_cols = True
+        try:
+            for col, width in enumerate(fitted):
+                self.setColumnWidth(col, width)
+        finally:
+            self._loading_cols = False
 
     def set_group(
         self,
@@ -1678,6 +1835,7 @@ class _SlotTable(QTableWidget):
         self._pending = list(pending or [])
         self._row_kinds = []
         self._slot_labels = {}
+        self._pending_cells = {}
         self._active = active_key
         value_name = value_column(row)
         self.setHorizontalHeaderLabels(
@@ -1830,6 +1988,7 @@ class _SlotTable(QTableWidget):
             self.setCurrentCell(active_row, 0)
         else:
             self.selectionModel().clearCurrentIndex()
+        self._update_pending_selection()
 
         row_h = self._row_height()
         for index in range(self.rowCount()):
@@ -1851,6 +2010,8 @@ class _SlotTable(QTableWidget):
             if self.rowCount() > 9
             else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
+        if self._auto_fit_columns:
+            self._fit_auto_columns()
 
     def _set_candidate_cell(
         self, row: int, slot: StockSlot, why: str, level: str = ORANGE
@@ -1927,6 +2088,18 @@ class _SlotTable(QTableWidget):
         line.addWidget(tag, 0)
         line.addStretch(1)
         self.setCellWidget(row, 0, cell)
+        self._pending_cells[row] = cell
+
+    def _update_pending_selection(self) -> None:
+        selected_row = self.currentRow()
+        for row, cell in self._pending_cells.items():
+            selected = row == selected_row
+            if cell.property("selected") == selected:
+                continue
+            cell.setProperty("selected", selected)
+            cell.style().unpolish(cell)
+            cell.style().polish(cell)
+            cell.update()
 
     def _set_line(
         self,
@@ -2135,7 +2308,6 @@ class _RecommendCard(QFrame):
     """推荐模式：一组一张卡。"""
 
     complete = Signal(str)
-    skip = Signal(str)
     prevRequested = Signal()
     nextRequested = Signal()
     titleClicked = Signal()
@@ -2155,8 +2327,11 @@ class _RecommendCard(QFrame):
         self._refs_full = False
         self._machine = False
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(5)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
 
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
@@ -2191,7 +2366,7 @@ class _RecommendCard(QFrame):
         refs_row.addWidget(self.refs, 1)
         refs_row.addWidget(self.refs_more, 0, Qt.AlignmentFlag.AlignTop)
 
-        self.table = _SlotTable(self)
+        self.table = _SlotTable(self, auto_fit_columns=True)
         self.table.slotChosen.connect(
             lambda box, row, col: self.slotChosen.emit(self._token, box, row, col)
         )
@@ -2243,15 +2418,7 @@ class _RecommendCard(QFrame):
         self.primary.clicked.connect(
             lambda: self._row is not None and self.complete.emit(self._token)
         )
-        self.skip_btn = QPushButton("跳过")
-        self.skip_btn.setObjectName("weldCardSkip")
-        self.skip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.skip_btn.setMinimumHeight(34)
-        self.skip_btn.clicked.connect(
-            lambda: self._row is not None and self.skip.emit(self._token)
-        )
         buttons.addWidget(self.primary, 1)
-        buttons.addWidget(self.skip_btn)
 
         layout.addLayout(title_row)
         layout.addWidget(self.spec)
@@ -2262,9 +2429,8 @@ class _RecommendCard(QFrame):
         layout.addWidget(self.table)
         self.red_summary = _RedSummary(self)
         layout.addWidget(self.red_summary)
-        layout.addLayout(nav)
         layout.addLayout(buttons)
-        layout.addStretch(1)
+        layout.addLayout(nav)
 
     def _toggle_refs(self) -> None:
         self._refs_full = not self._refs_full
@@ -2361,10 +2527,6 @@ class _RecommendCard(QFrame):
                 self.hint.setText(
                     "没有匹配库位，也没有候选；点下面按钮只记「已焊」，不扣库存。"
                 )
-        self.skip_btn.setEnabled(True)
-        self.skip_btn.setToolTip(
-            "这一组先不贴，稍后回来" if machine else ""
-        )
         self.primary.setEnabled(True)
         if machine:
             self.primary.setText(
@@ -2391,9 +2553,9 @@ class _RecommendCard(QFrame):
         if readonly:
             self.hint.setVisible(True)
             self.hint.setText(
-                "这组已经贴过，只能回来查看，不能跳过或重复扣库存。"
+                "这组已经贴过，只能回来查看，不能重复扣库存。"
                 if machine
-                else "这组已经焊过，只能回来查看，不能跳过或重复扣库存。"
+                else "这组已经焊过，只能回来查看，不能重复扣库存。"
             )
             self.primary.setText("已贴（仅查看）" if machine else "已焊接（仅查看）")
             self.primary.setEnabled(False)
@@ -2402,8 +2564,6 @@ class _RecommendCard(QFrame):
                 if machine
                 else "已焊组不能重复扣库存；要取消请到搜索页"
             )
-            self.skip_btn.setEnabled(False)
-            self.skip_btn.setToolTip("已贴组不能跳过" if machine else "已焊组不能跳过")
 
 
 class _SideButton(QPushButton):
@@ -2564,11 +2724,35 @@ class _RecommendBoard(QFrame):
         header.setFixedHeight(30)
         header.setMinimumSectionSize(50)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(NAME_COL, QHeaderView.ResizeMode.Stretch)
-        self.table.setColumnWidth(REF_COL, 120)
-        self.table.setColumnWidth(FOOT_COL, 84)
-        self.table.setColumnWidth(QTY_COL, 62)
-        self.table.setColumnWidth(STATUS_COL, 72)
+        header.setStretchLastSection(False)
+        self.table.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._settings = QSettings("stockloc", "weld")
+        self._loading_columns = False
+        self._columns_user_resized = False
+        defaults = [120, 220, 84, 62, 72]
+        widths = self._settings.value("cols/board", defaults)
+        if isinstance(widths, str):
+            try:
+                widths = [
+                    int(part)
+                    for part in widths.replace(";", ",").split(",")
+                    if part.strip()
+                ]
+            except ValueError:
+                widths = defaults
+        if isinstance(widths, (list, tuple)) and len(widths) == 5:
+            try:
+                widths = [int(width) for width in widths]
+                self._columns_user_resized = widths != defaults
+            except (TypeError, ValueError):
+                widths = defaults
+        else:
+            widths = defaults
+        for col, width in enumerate(widths):
+            self.table.setColumnWidth(col, max(50, width))
+        header.sectionResized.connect(self._on_section_resized)
         self.table.cellClicked.connect(self._cell_clicked)
         self.table.hide()
 
@@ -2650,6 +2834,7 @@ class _RecommendBoard(QFrame):
                 self._row_index[token] = index
             self.table.verticalScrollBar().setValue(scroll)
         self._fit_table_height()
+        QTimer.singleShot(0, self._fit_layout)
         self.footer.setText(note)
         self.footer.setVisible(bool(note))
 
@@ -2686,6 +2871,39 @@ class _RecommendBoard(QFrame):
             trow, max(28, self.table.fontMetrics().height() + 12)
         )
 
+    def _on_section_resized(self, index: int, _old: int, _new: int) -> None:
+        if self._loading_columns:
+            return
+        self._columns_user_resized = True
+        self._settings.setValue(
+            "cols/board",
+            [self.table.columnWidth(col) for col in range(self.table.columnCount())],
+        )
+
+    def _fit_columns(self) -> None:
+        if self._columns_user_resized:
+            return
+        available = self.table.viewport().width()
+        if available <= 0:
+            return
+        widths = [120, 220, 84, 62, 72]
+        fixed = sum(width for col, width in enumerate(widths) if col != NAME_COL)
+        widths[NAME_COL] = max(MAIN_COL_MIN[NAME_COL], available - fixed)
+        self._loading_columns = True
+        try:
+            for col, width in enumerate(widths):
+                self.table.setColumnWidth(col, width)
+        finally:
+            self._loading_columns = False
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._fit_layout)
+
+    def _fit_layout(self) -> None:
+        self._fit_columns()
+        self._fit_table_height()
+
     def _fit_table_height(self) -> None:
         """高度跟内容走：最多 5 行，再多用滚动条。"""
         if not self.table.isVisibleTo(self):
@@ -2695,7 +2913,14 @@ class _RecommendBoard(QFrame):
         for row in range(self.table.rowCount()):
             height += self.table.rowHeight(row)
         header = self.table.horizontalHeader().height()
-        self.table.setFixedHeight(min(height, header + ROW_HEIGHT * 5))
+        hbar = (
+            self.table.horizontalScrollBar().sizeHint().height()
+            if self.table.horizontalScrollBar().maximum() > 0
+            else 0
+        )
+        self.table.setFixedHeight(
+            min(height + hbar, header + ROW_HEIGHT * 5 + hbar)
+        )
 
     def set_current(self, token: str) -> None:
         self.table.clearSelection()
@@ -2900,7 +3125,6 @@ class WeldPanel(QWidget):
         self._inline_red: _RedSummary | None = None
         self._inline_anim: QVariantAnimation | None = None
         self._click_token = ""
-        self._skipped: set[str] = set()
         self._recommend_token = ""
         self._recommend_last = ""
         self._recommend_viewing_welded = False
@@ -2976,8 +3200,8 @@ class WeldPanel(QWidget):
         self.library_btn.setObjectName("ghost")
         self.library_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.library_btn.setToolTip(
-            "以前存过的板子都在这（焊接辅助读到的 + BOM 分析导入的）：\n"
-            "点一份就能不开立创页面直接看这块板要焊什么；BOM 分析也能从这儿载入。"
+            "以前存过的板子都在这（焊接辅助读到的 + 备料导入的）：\n"
+            "点一份就能不开立创页面直接看这块板要焊什么；备料页也能从这儿载入。"
         )
         self.machine_btn = QPushButton("机贴资料…")
         self.machine_btn.setObjectName("ghost")
@@ -3047,7 +3271,6 @@ class WeldPanel(QWidget):
 
         self.recommend = _RecommendCard(self)
         self.recommend.complete.connect(self._complete_group)
-        self.recommend.skip.connect(self._skip_group)
         self.recommend.prevRequested.connect(lambda: self._nav_recommend(-1))
         self.recommend.nextRequested.connect(lambda: self._nav_recommend(1))
         self.recommend.titleClicked.connect(self._show_recent_menu)
@@ -3065,6 +3288,8 @@ class WeldPanel(QWidget):
         self.board.categoryHovered.connect(self._preview_category)
         self.board.groupPicked.connect(self._pick_board_group)
         recommend_inner = QWidget()
+        recommend_inner.setObjectName("weldRecommendContent")
+        recommend_inner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         inner = QVBoxLayout(recommend_inner)
         inner.setContentsMargins(0, 0, 0, 0)
         inner.setSpacing(10)
@@ -3073,6 +3298,7 @@ class WeldPanel(QWidget):
         inner.addWidget(self.board)
         inner.setAlignment(self.board, Qt.AlignmentFlag.AlignTop)
         inner.addWidget(self.recommend, 1)
+        inner.setAlignment(self.recommend, Qt.AlignmentFlag.AlignTop)
         self.notice.hide()
         self.board.hide()
 
@@ -3091,14 +3317,6 @@ class WeldPanel(QWidget):
         self.stack.addWidget(self.table)
         self.stack.addWidget(self.empty)
         self.stack.installEventFilter(self)
-
-        footer = QLabel(
-            "推荐：Enter 完成当前组，Space 勾选；搜索：单击选中、再点展开，"
-            "↑↓ 选行，Esc 收起。详情点第二次展开；悬停展开表的库位文字看库位图。"
-        )
-        footer.setObjectName("hint")
-        footer.setWordWrap(True)
-        self.footer_hint = footer
 
         head = QHBoxLayout()
         head.setSpacing(8)
@@ -3121,12 +3339,11 @@ class WeldPanel(QWidget):
         self.filters_widget.setLayout(filters)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
         layout.addLayout(head)
         layout.addWidget(self.filters_widget)
         layout.addWidget(self.stack, 1)
-        layout.addWidget(footer)
 
         self.setStyleSheet(self._style_sheet())
 
@@ -3153,18 +3370,19 @@ class WeldPanel(QWidget):
         pt = self._scaled_pt()
         return (
             f"#weldPanel, #weldPanel QWidget{{font-size:{pt:.2f}pt;}}"
-            "#weldPanel{background:#ffffff;border:1px solid #e8ecf3;border-radius:10px;}"
-            "#weldPanel QLineEdit#weldSearch{background:#f4f6f9;border:1px solid transparent;"
-            "border-radius:8px;padding:5px 10px;}"
-            "#weldPanel QLineEdit#weldSearch:focus{background:#ffffff;border-color:#2f6fed;}"
-            "#weldPanel QPushButton#weldChip{border:0;border-radius:11px;padding:4px 11px;"
-            "color:#5b6577;background:#f2f5fa;}"
-            "#weldPanel QPushButton#weldChip:hover{background:#e9eef7;}"
-            "#weldPanel QPushButton#weldChip:checked{background:#2f6fed;color:#ffffff;}"
-            "#weldSegBox{background:#f1f4f9;border-radius:8px;}"
-            "#weldSeg{border:0;border-radius:6px;padding:4px 14px;color:#5b6577;"
+            "#weldPanel{background:#ffffff;border:1px solid #edf0f3;border-radius:8px;}"
+            "#weldPanel QLineEdit#weldSearch{background:#f7f8fa;border:1px solid #edf0f3;"
+            "border-radius:6px;padding:5px 10px;}"
+            "#weldPanel QLineEdit#weldSearch:focus{background:#ffffff;border-color:#cbdaf8;}"
+            "#weldPanel QPushButton#weldChip{border:0;border-radius:6px;padding:4px 9px;"
+            "color:#687386;background:#f6f7f9;}"
+            "#weldPanel QPushButton#weldChip:hover{background:#eef1f5;}"
+            "#weldPanel QPushButton#weldChip:checked{background:#eaf1fe;color:#2f6fed;"
+            "font-weight:600;}"
+            "#weldSegBox{background:#f5f6f8;border-radius:6px;}"
+            "#weldSeg{border:0;border-radius:5px;padding:4px 11px;color:#687386;"
             "background:transparent;}"
-            "#weldSeg:hover{background:#e9eef7;}"
+            "#weldSeg:hover{background:#eef1f5;}"
             "#weldSeg:checked{background:#ffffff;color:#1b2331;font-weight:600;}"
             "#weldBoard{color:#1b2331;font-weight:600;}"
             "#weldScale{background:transparent;border:0;color:#8b95a7;padding:2px 4px;}"
@@ -3173,7 +3391,7 @@ class WeldPanel(QWidget):
             "#weldTable{background:#ffffff;border:0;outline:0;}"
             "#weldTable::item{border:0;padding:0 8px;}"
             "#weldTable QHeaderView::section{background:#ffffff;border:0;"
-            "border-bottom:1px solid #eef1f6;color:#98a1b2;"
+            "border-bottom:1px solid #edf0f3;color:#8993a3;"
             "font-weight:500;padding:5px 8px;}"
             "#weldTable QScrollBar:vertical{width:8px;background:transparent;margin:2px;}"
             "#weldTable QScrollBar::handle:vertical{background:#d8dee9;border-radius:3px;"
@@ -3188,14 +3406,15 @@ class WeldPanel(QWidget):
             "#weldPanel QCheckBox::indicator:hover{border-color:#2f6fed;}"
             "#weldPanel QCheckBox::indicator:checked{background:#2f6fed;"
             "border:1px solid #2f6fed;}"
-            "#weldRecommendScroll{background:transparent;border:0;}"
-            "#weldCard{background:#ffffff;border:1px solid #e3e8f0;border-radius:12px;}"
+            "#weldRecommendScroll{background:#ffffff;border:0;}"
+            "#weldRecommendContent{background:#ffffff;}"
+            "#weldCard{background:#ffffff;border:1px solid #edf0f3;border-radius:8px;}"
             "#weldCardTitle{color:#1b2331;font-weight:700;}"
             "#weldCardCount{color:#5b6577;}"
-            "#weldCardSide{color:#2f6fed;background:#eef4ff;border-radius:8px;"
-            "padding:1px 8px;}"
-            "#weldNotice{background:#f3f7ff;border:1px solid #dbe6fb;"
-            "border-radius:12px;}"
+            "#weldCardSide{color:#2f6fed;background:#f2f6ff;border-radius:5px;"
+            "padding:1px 7px;}"
+            "#weldNotice{background:#f7f9fc;border:1px solid #edf0f3;"
+            "border-radius:8px;}"
             "#weldNoticeTitle{color:#1b2331;font-weight:700;}"
             "#weldNoticeText{color:#5b6577;}"
             "#weldNoticePrimary{background:#2f6fed;color:#ffffff;border:0;"
@@ -3205,10 +3424,10 @@ class WeldPanel(QWidget):
             "border:1px solid #c9daf7;border-radius:8px;padding:6px 16px;}"
             "#weldNoticeGhost:hover{background:#e8f0ff;border-color:#2f6fed;}"
             "#weldBoard{background:transparent;border:0;}"
-            "#weldCatBar{background:#f1f4f9;border-radius:8px;}"
-            "#weldCatButton{border:0;border-radius:6px;padding:5px 8px;"
+            "#weldCatBar{background:#f5f6f8;border-radius:6px;}"
+            "#weldCatButton{border:0;border-radius:5px;padding:5px 8px;"
             "color:#5b6577;background:transparent;}"
-            "#weldCatButton:hover{background:#e9eef7;}"
+            "#weldCatButton:hover{background:#eef1f5;}"
             "#weldCatButton:checked{background:#ffffff;color:#1b2331;"
             "font-weight:600;}"
             "#weldCatButton:disabled{color:#c2cad8;background:transparent;}"
@@ -3217,15 +3436,12 @@ class WeldPanel(QWidget):
             "#weldCardSpec{color:#7a8497;}"
             "#weldCardRefs{color:#3d4657;}"
             "#weldCardMore{color:#2f6fed;font-weight:600;background:transparent;}"
-            "#weldCardHint{color:#b26a00;background:#fff8ec;border-radius:6px;"
-            "padding:6px 8px;}"
+            "#weldCardHint{color:#96600e;background:#fff9ef;border-radius:5px;"
+            "padding:5px 8px;}"
             "#weldCardPrimary{background:#2f6fed;color:#ffffff;border:0;"
-            "border-radius:8px;padding:6px 12px;font-weight:600;}"
+            "border-radius:6px;padding:6px 10px;font-weight:600;}"
             "#weldCardPrimary:hover{background:#255ec9;}"
             "#weldCardPrimary:disabled{background:#c7d6f5;color:#ffffff;}"
-            "#weldCardSkip{background:#ffffff;color:#5b6577;border:1px solid #d7dde7;"
-            "border-radius:8px;padding:6px 16px;}"
-            "#weldCardSkip:hover{background:#f4f6f9;}"
             "#weldCardNav{background:transparent;border:0;color:#2f6fed;"
             "padding:2px 0;font-weight:600;}"
             "#weldCardNav:hover{color:#255ec9;}"
@@ -3262,6 +3478,8 @@ class WeldPanel(QWidget):
             "#weldInlineConfirm:hover{background:#255ec9;}"
             "#weldInlineConfirm:disabled{background:#e4e9f2;color:#9aa3b2;}"
             "#weldPendingCell{background:#f5faff;}"
+            '#weldPendingCell[selected="true"]{background:#eaf1fe;'
+            "border-left:3px solid #2f6fed;}"
             "#weldPendingTag{color:#1d6fd6;background:#e6f2ff;"
             "border-radius:3px;padding:0 4px;}"
             "#weldSlotMap{background:#ffffff;border:1px solid #dfe5ef;border-radius:10px;}"
@@ -3393,16 +3611,10 @@ class WeldPanel(QWidget):
             self._first_side = SIDE_TOP
             self._recommend_token = ""
             self._recommend_last = ""
+            self._recommend_viewing_welded = False
+            self._recommend_focused = ""
             self._phase_notice = None
-            self._skipped.clear()
         self.board.set_mode(mode)
-        self.footer_hint.setText(
-            "机贴：Enter / Space 标记当前组已贴；先顶面后底面，按坐标文件顺序上料。"
-            "坐标文件里没有的位号切到「手贴」模式处理。"
-            if mode == "machine"
-            else "推荐：Enter 完成当前组，Space 勾选；搜索：单击选中、再点展开，"
-            "↑↓ 选行，Esc 收起。详情点第二次展开；悬停展开表的库位文字看库位图。"
-        )
         self.filters_widget.setVisible(mode == "search")
         if mode == "search":
             self._rebuild()
@@ -3458,29 +3670,50 @@ class WeldPanel(QWidget):
     def has_machine(self) -> bool:
         return bool(self._machine_refs)
 
+    def _machine_scope(self) -> list[tuple[WeldRow, str]]:
+        """机贴模式管的组：整组位号都在坐标文件里。"""
+        return [
+            (row, token)
+            for row, token in self._items
+            if row.refs and row.usage > 0 and self._machine_state(row) == "machine"
+        ]
+
+    def _hand_scope(self, work_only: bool = False) -> list[tuple[WeldRow, str]]:
+        """手贴模式管的组：坐标文件里没有的（只对上一部分的也算手贴）。
+
+        `work_only` 只要真要动手的组；统计里的分母连「无需焊接」的组一起数，
+        这样没机贴资料时和以前的「已定位 / 已焊」一个口径。
+        """
+        return [
+            (row, token)
+            for row, token in self._items
+            if self._machine_state(row) != "machine"
+            and (not work_only or (row.refs and row.usage > 0))
+        ]
+
+    def mode_scope(self) -> tuple[list[tuple[WeldRow, str]], str]:
+        """当前模式自己那一拨组，和这一模式用的那个字（贴 / 焊）。
+
+        机贴和手贴是两拨完全不重叠的组：统计、看板、当前组只算自己那拨，
+        一方的进度不会跑到另一方去。搜索模式看全板。
+        """
+        if self._mode == "machine":
+            return self._machine_scope(), "贴"
+        if self._mode == "recommend":
+            return self._hand_scope(), "焊"
+        return list(self._items), "焊"
+
     def machine_groups(self) -> int:
         """机贴一组的数量（不算已贴）。"""
-        return sum(
-            1
-            for row, _token in self._items
-            if row.refs and row.usage > 0 and self._machine_state(row) == "machine"
-        )
+        return len(self._machine_scope())
 
     def machine_parts(self) -> int:
         """机贴一颗的总数。"""
-        return sum(
-            row.usage
-            for row, _token in self._items
-            if row.refs and row.usage > 0 and self._machine_state(row) == "machine"
-        )
+        return sum(row.usage for row, _token in self._machine_scope())
 
     def hand_groups(self) -> int:
         """留给手贴 / 手焊的组数。"""
-        return sum(
-            1
-            for row, _token in self._items
-            if row.refs and row.usage > 0 and self._machine_state(row) != "machine"
-        )
+        return len(self._hand_scope(work_only=True))
 
     def _machine_index(self, row: WeldRow) -> int:
         """贴片机贴这一组的顺序；取组里最靠前的位号。"""
@@ -3650,16 +3883,58 @@ class WeldPanel(QWidget):
             {"top": tuple(top), "bottom": tuple(bottom), "side": side}
         )
 
+    def group_mode(self, token: str) -> str:
+        """这一组归哪一拨：「machine」机贴，「hand」手贴；查不到返回空串。"""
+        row = next((item for item, tok in self._items if tok == token), None)
+        if row is None:
+            return ""
+        return "machine" if self._machine_state(row) == "machine" else "hand"
+
+    def in_mode_scope(self, token: str) -> bool:
+        """这一组归当前模式管吗；搜索模式看全板，一律算管。"""
+        if self._mode not in ("machine", "recommend"):
+            return True
+        owner = self.group_mode(token)
+        return owner == ("machine" if self._mode == "machine" else "hand")
+
     def _pick_board_group(self, token: str) -> None:
         """点看板上的组：切到这一组的详情卡，并在 3D 里选中对应元件。"""
         if not token:
             return
+        if not self.in_mode_scope(token):
+            # 3D 里点的是另一拨的组：这组不在当前模式的清单里，别硬塞进来
+            return
         if token in self._welded:
             self._set_recommend(token, allow_welded=True, force_focus=True)
         else:
-            self._skipped.discard(token)
             self._set_recommend(token, force_focus=True)
         self._update_stats()
+
+    def follow_group(self, token: str) -> bool:
+        """3D 里点了某一组里的元件：手贴 / 机贴页切到这一组。
+
+        组在别的分类（顶面 / 底面 / 直插）时先切类，否则下一轮刷新会被当前
+        分类的推荐顺序踢回去。返回是否真的换了组。
+        """
+        if self._mode not in ("recommend", "machine") or not token:
+            return False
+        row = next((item for item, tok in self._items if tok == token), None)
+        if row is None or token == self._recommend_token:
+            return False
+        if not self.in_mode_scope(token):
+            # 机贴的组别切到手贴页里（反过来也一样），免得拿错料
+            return False
+        cats = (
+            self._machine_categories(row)
+            if self._mode == "machine"
+            else self._categories_of(row)
+        )
+        if cats and self._category not in cats:
+            # 当前分类里没有这一组（或者还没选分类）：先切过去，否则下一轮
+            # 刷新会被推荐顺序踢回原来的分类
+            self._select_category(cats[0])
+        self._pick_board_group(token)
+        return True
 
     def _sync_board(self) -> None:
         """分类按钮显示进度；当前类的组打勾，焊完或无需焊接的都勾上。"""
@@ -3745,21 +4020,11 @@ class WeldPanel(QWidget):
             return []
         return [token for _row, token in self._category_order(self._category)]
 
-    def _recommend_successor(self, last_token: str, prefer_unskipped: bool = True) -> str:
+    def _recommend_successor(self, last_token: str) -> str:
         order = self._full_recommend_order()
         if not order:
             return ""
-        start = 0
-        if last_token in order:
-            start = order.index(last_token) + 1
-        for offset in range(len(order)):
-            token = order[(start + offset) % len(order)]
-            if token in self._welded:
-                continue
-            if prefer_unskipped and token in self._skipped:
-                continue
-            return token
-        # 全部跳过时也留一组在卡上，别把推荐卡整个藏起来
+        start = order.index(last_token) + 1 if last_token in order else 0
         for offset in range(len(order)):
             token = order[(start + offset) % len(order)]
             if token not in self._welded:
@@ -4008,7 +4273,7 @@ class WeldPanel(QWidget):
             token = self._recommend_token
         else:
             anchor = last_token or self._recommend_token or self._recommend_last
-            token = self._recommend_successor(anchor, prefer_unskipped=True)
+            token = self._recommend_successor(anchor)
             if not token:
                 token = tokens[0]
         self._set_recommend(token)
@@ -4042,7 +4307,6 @@ class WeldPanel(QWidget):
         if token in self._welded:
             self._set_recommend(token, allow_welded=True)
         else:
-            self._skipped.discard(token)
             self._set_recommend(token)
         self._update_stats()
 
@@ -4050,7 +4314,6 @@ class WeldPanel(QWidget):
         tokens = [tok for _row, tok in self._recommend_queue()]
         if token not in tokens:
             return
-        self._skipped.discard(token)
         self._set_recommend(token)
         self._update_stats()
 
@@ -4132,14 +4395,6 @@ class WeldPanel(QWidget):
         # 库里完全找不到这个元件：不显示位置，但「焊接完成」只记已焊、不扣库存。
         self._queue_mark(token, True)
 
-    def _skip_group(self, token: str) -> None:
-        if not token or token in self._welded:
-            return
-        self._skipped.add(token)
-        self._update_recommend(force_next=True, last_token=token)
-        self._update_stats()
-
-
     # ---------------- 数据 ----------------
     def set_data(
         self,
@@ -4207,7 +4462,7 @@ class WeldPanel(QWidget):
         self._machine_order = {
             ref: index for index, ref in enumerate(dict.fromkeys(ordered))
         }
-        # 分组归谁变了：分类、当前组、跳过记录都作废
+        # 分组归谁变了：分类和当前组作废
         self._category = ""
         self._first_side = SIDE_TOP
         self._recommend_token = ""
@@ -4215,7 +4470,6 @@ class WeldPanel(QWidget):
         self._recommend_focused = ""
         self._recommend_viewing_welded = False
         self._phase_notice = None
-        self._skipped.clear()
         return True
 
     def set_machine(self, refs, source: str = "") -> None:
@@ -4554,15 +4808,17 @@ class WeldPanel(QWidget):
             return
         kind = table.selected_kind()
         welded = action_token in self._welded
+        # 搜索页两种组混在一起：按钮用词跟着这一行自己的归属走
+        word = "贴" if self.group_mode(action_token) == "machine" else "焊"
         if welded:
             restorable = kind == "pending" or any(
                 key[0] == action_token for key in self._solder_state
             )
-            button.setText("取消已焊并恢复库存")
+            button.setText(f"取消已{word}并恢复库存")
             button.setEnabled(restorable)
             button.setToolTip("" if restorable else "没有可恢复的扣减记录")
             return
-        button.setText("确认焊接")
+        button.setText("确认焊接" if word == "焊" else "确认贴片")
         enabled = kind in ("slot", "alt", "pending")
         button.setEnabled(enabled)
         if enabled:
@@ -5004,32 +5260,28 @@ class WeldPanel(QWidget):
         self._repaint_rows()
 
     def _update_stats(self) -> None:
-        total = len(self._items)
-        located = sum(1 for row, _token in self._items if row.slots)
-        welded = len({token for _row, token in self._items if token in self._welded})
-        candidates = sum(
-            1 for row, _token in self._items if not row.slots and row.suggestions
-        )
-        text = f"已定位 {located}/{total} · 已焊 {welded}"
-        if candidates:
-            text += f" · 候选 {candidates}"
-        if self._machine_refs and self.width() >= 860:
-            text += f" · 机贴 {self.machine_groups()} 组"
-        self.stats.setText(text)
-        if self._mode == "machine" and self._machine_refs:
-            # 机贴看板只数机贴的组，别把手贴的余量算进来
-            groups = [
-                token
-                for row, token in self._items
-                if row.refs and row.usage > 0
-                and self._machine_state(row) == "machine"
-            ]
-            self._set_board_label(
-                f"{self._board_title} · 已贴 "
-                f"{sum(1 for token in groups if token in self._welded)}/{len(groups)}"
+        scope, word = self.mode_scope()
+        total = len(scope)
+        done = len({token for _row, token in scope if token in self._welded})
+        if self._mode == "machine":
+            # 机贴自己一套数：只说「已贴」，不把已焊 / 库位 / 候选混进来
+            text = f"已贴 {done}/{total} 组"
+            parts = self.machine_parts()
+            if parts:
+                text += f" · {parts} 颗"
+        else:
+            located = sum(1 for row, _token in scope if row.slots)
+            candidates = sum(
+                1 for row, _token in scope if not row.slots and row.suggestions
             )
-            return
-        self._set_board_label(f"{self._board_title} · 已焊 {welded}/{total}")
+            text = f"已定位 {located}/{total} · 已焊 {done}"
+            if candidates:
+                text += f" · 候选 {candidates}"
+            if self._machine_refs and self.width() >= 860:
+                # 手贴只做自己那拨；提一句机贴拿走多少组，免得以为漏了
+                text += f" · 机贴 {self.machine_groups()} 组"
+        self.stats.setText(text)
+        self._set_board_label(f"{self._board_title} · 已{word} {done}/{total}")
 
     # ---------------- 行底色 / 悬停 ----------------
     def _repaint_rows(self, *_args) -> None:
@@ -5257,6 +5509,70 @@ def _load_qwebchannel_js() -> str:
 
 QWEBCHANNEL_JS = _load_qwebchannel_js()
 
+PICTURE_BACKDROP = "#1b2226"
+PICTURE_TEXT = "#9aa4b2"
+
+
+class BoardPictureView(QWidget):
+    """右边放档案里的板图（静态），用在「这份板子没有可打开的立创 HTML」时。
+
+    3D 是立创页面自己画的，页面不在就没有 3D；但右边也不能继续显示上一块
+    板的 3D —— 那比空白更容易让人焊错。所以这里按比例铺满这块板自己的
+    板图，底下一行小字说清楚它是静态图。
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._pix = QPixmap()
+        self._hint = ""
+        self.setObjectName("weldPicture")
+
+    def has_picture(self) -> bool:
+        return not self._pix.isNull()
+
+    def set_data(self, data: bytes, hint: str) -> bool:
+        pix = QPixmap()
+        if not data or not pix.loadFromData(data):
+            self._pix = QPixmap()
+            self._hint = hint
+            self.update()
+            return False
+        self._pix = pix
+        self._hint = hint
+        self.update()
+        return True
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(PICTURE_BACKDROP))
+        if self._pix.isNull():
+            painter.setPen(QColor(PICTURE_TEXT))
+            painter.drawText(
+                self.rect().adjusted(40, 40, -40, -40),
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                self._hint,
+            )
+            return
+        area = self.rect().adjusted(16, 16, -16, -44)
+        if area.width() <= 0 or area.height() <= 0:
+            return
+        scaled = self._pix.scaled(
+            area.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        painter.drawPixmap(
+            area.x() + (area.width() - scaled.width()) // 2,
+            area.y() + (area.height() - scaled.height()) // 2,
+            scaled,
+        )
+        painter.setPen(QColor(PICTURE_TEXT))
+        painter.drawText(
+            self.rect().adjusted(16, 0, -16, -12),
+            Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter,
+            self._hint,
+        )
+
 
 class WeldPage(QWidget):
     locateRequested = Signal(int, int, int)
@@ -5296,6 +5612,23 @@ class WeldPage(QWidget):
         self._archived_board_id = 0
         self._archiving = False
         self._archive_label = ""
+        # 档案模式：右边不是这块板的立创页面（只有板图），2 秒轮询要停掉，
+        # 否则它会拿上一块板的 HTML 把刚载入的清单冲回去
+        self._archive_mode = False
+        # 这份档案当初是从哪个 HTML 读出来的（板子标识 → 本机路径，只存本机）
+        self._html_store = HtmlSourceStore(html_path(store.path))
+        # 从板子库挑了一板、正在等页面读到 BOM 来核对是不是这块板
+        # （比的是档案来源里的标识前缀，不是整张 BOM 的哈希：档案行过了
+        # plain()，重算出来的哈希和页面上的本来就不同）
+        self._expect_board_prefix = ""
+        self._expect_board_id = 0
+        # 这次开着的程序里试过、但里面装的是别的板的 HTML：别再反复打开它
+        self._bad_html: dict[int, str] = {}
+        self._picture_view: BoardPictureView | None = None
+        # 只有制版文件的档案：按 Gerber 画光板 3D（没有器件，但板形是真的）
+        self._fab_view: FabBoardView | None = None
+        # 板框 + 元件坐标都有时用这个：一比一模型，能转、能点选
+        self._model_view: Board3DView | None = None
         self._syncFromBoard = False
         self._pending_board_ref: str | None = None
         self._last_board_ref = ""
@@ -5378,7 +5711,7 @@ class WeldPage(QWidget):
         self.panel.sidePreview.connect(self._preview_side_3d)
         self.panel.machineRequested.connect(self.open_machine_dialog)
 
-        self.open_btn = QPushButton("打开立创焊接 HTML…")
+        self.open_btn = QPushButton("打开 Gerber / HTML…")
         self.open_btn.setObjectName("accent")
         self.open_btn.clicked.connect(self.open_file)
 
@@ -5417,6 +5750,26 @@ class WeldPage(QWidget):
         self.status.setMaximumWidth(430)
         self.status.setWordWrap(True)
 
+        # 自己画的那块 3D 的视角切换：顶面 / 立体 / 底面（立创页面那边不用它们）
+        self.top_btn = QPushButton("顶面")
+        self.top_btn.setToolTip("查看制版文件顶层的铜箔、阻焊、焊盘与丝印")
+        self.top_btn.clicked.connect(lambda: self._model_side("top"))
+        self.iso_btn = QPushButton("立体")
+        self.iso_btn.setToolTip("斜视查看板子与厚度")
+        self.iso_btn.clicked.connect(lambda: self._model_side("iso"))
+        self.bottom_btn = QPushButton("底面")
+        self.bottom_btn.setToolTip("查看制版文件底层的铜箔、阻焊、焊盘与丝印")
+        self.bottom_btn.clicked.connect(lambda: self._model_side("bottom"))
+        self._side_btns = (self.top_btn, self.iso_btn, self.bottom_btn)
+        self.fab_ref = QLineEdit()
+        self.fab_ref.setPlaceholderText("查位号")
+        self.fab_ref.setMaximumWidth(92)
+        self.fab_ref.setToolTip("输入完整位号并回车，在板上定位")
+        self.fab_ref.returnPressed.connect(self._find_fab_ref)
+        self.fab_ref.hide()
+        for button in self._side_btns:
+            button.setVisible(False)
+
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addWidget(self.open_btn)
@@ -5426,11 +5779,23 @@ class WeldPage(QWidget):
         top.addWidget(self.next_btn)
         top.addWidget(self.panel_btn)
         top.addWidget(self.view_btn)
+        for button in self._side_btns:
+            top.addWidget(button)
+        top.addWidget(self.fab_ref)
         top.addStretch(1)
         top.addWidget(self.status)
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self._make_empty())
+        self._picture_view = BoardPictureView()
+        self.stack.addWidget(self._picture_view)
+        self._fab_view = FabBoardView()
+        self.stack.addWidget(self._fab_view)
+        # 一比一的实体 3D（有板框 + 元件坐标时用它，能转、能点选）
+        self._model_view = Board3DView()
+        self._model_view.picked.connect(self._pick_in_3d)
+        self.stack.addWidget(self._model_view)
+        self._fab_view.placementPicked.connect(self._pick_in_fab)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setObjectName("weldSplitter")
@@ -5524,9 +5889,8 @@ class WeldPage(QWidget):
         online.clicked.connect(self.onlineRequested)
         online.setEnabled(QWebEngineView is not None)
 
-        button = QPushButton("打开立创焊接 HTML…")
+        button = QPushButton("打开 Gerber / HTML…")
         button.clicked.connect(self.open_file)
-        button.setEnabled(HAVE_WEBVIEW)
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
@@ -5655,9 +6019,9 @@ class WeldPage(QWidget):
         start = str(Path(self._path).parent) if self._path else str(Path.home())
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "打开立创焊接辅助 HTML",
+            "打开 Gerber 制版包或立创焊接 HTML",
             start,
-            "HTML (*.html *.htm);;所有文件 (*)",
+            "制版包或焊接 HTML (*.zip *.html *.htm);;Gerber 制版包 (*.zip);;立创焊接 HTML (*.html *.htm);;所有文件 (*)",
         )
         if path:
             self.open_path(path)
@@ -5667,9 +6031,12 @@ class WeldPage(QWidget):
         if not file.is_file():
             QMessageBox.warning(self, "无法打开", f"文件不存在：\n{file}")
             return
+        if file.suffix.lower() == ".zip":
+            self._open_fab_path(file)
+            return
         if file.suffix.lower() not in {".html", ".htm"}:
             QMessageBox.warning(
-                self, "文件类型不对", "请选择嘉立创焊接辅助工具导出的 .html 文件。"
+                self, "文件类型不对", "请选择 Gerber 制版包（.zip）或离线焊接 HTML。"
             )
             return
         web = self._ensure_web()
@@ -5689,12 +6056,40 @@ class WeldPage(QWidget):
         self.reload_btn.setEnabled(True)
         self.status.setText("正在加载立创焊接界面…")
         self.stack.setCurrentWidget(web)
+        self._show_side_buttons(False)
         self._timer.start()
         url = self._load_via_http(file)
         if url is None:
             QMessageBox.warning(self, "无法打开", "本地预览服务启动失败。")
             return
         self._load_page(url)
+
+    def _open_fab_path(self, path: Path) -> None:
+        try:
+            fab = gerber.load_fab(path) if zipfile.is_zipfile(path) else None
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile):
+            fab = None
+        if fab is None or fab.width <= 0 or fab.height <= 0:
+            QMessageBox.warning(self, "不能生成 PCB 3D", "没有读到有效的 Gerber 几何。请检查 ZIP 中是否有板框及制造层。")
+            return
+        self._gen += 1
+        self._loaded_once = True
+        self._path = ""
+        self._reset_board_state()
+        self._archive_mode = True
+        self._img_done = True
+        self._timer.stop()
+        self._3d_timer.stop()
+        self.reload_btn.setEnabled(False)
+        self.panel.set_board_title(path.stem)
+        self.panel.empty.setText("当前是 Gerber 光板，没有 BOM 清单。")
+        placements = placement_marks(fab.positions, fab)
+        self._show_fab(fab, path.stem, placements)
+        self.file_label.setText(self.file_label.fontMetrics().elidedText(
+            path.name, Qt.TextElideMode.ElideMiddle, self.file_label.maximumWidth() - 8
+        ))
+        self.file_label.setToolTip(str(path))
+        self._set_status(f"本地 PCB 3D · {fab.summary()} · {len(placements)} 个位置框")
 
     def _load_page(self, url: QUrl) -> None:
         if self._using_web2:
@@ -5703,6 +6098,9 @@ class WeldPage(QWidget):
             self._web.load(url)
 
     def reload(self) -> None:
+        if self._archive_mode:
+            # 档案模式右边是板图，没有可重载的页面
+            return
         if self._web is not None and self._path:
             self._gen += 1
             self._reset_board_state()
@@ -5728,6 +6126,9 @@ class WeldPage(QWidget):
         self._board_key = ""
         self._archived_board_id = 0
         self._archive_label = ""
+        self._archive_mode = False
+        self._expect_board_prefix = ""
+        self._expect_board_id = 0
         self._scraping = False
         self._scrape_token += 1
         self._degraded = False
@@ -5894,6 +6295,8 @@ class WeldPage(QWidget):
         self._view_loaded()
 
     def _load_finished(self, ok: bool) -> None:
+        if self._archive_mode:
+            return
         if not ok:
             self.status.setText("焊接 HTML 加载失败；文件可能不完整。")
             return
@@ -5905,6 +6308,8 @@ class WeldPage(QWidget):
         self._view_loaded()
 
     def _view_loaded(self) -> None:
+        if self._archive_mode:
+            return
         self.status.setText("已打开，正在读取 BOM…")
         self.view_btn.setEnabled(True)
         self._degraded = False
@@ -5916,6 +6321,10 @@ class WeldPage(QWidget):
     # ---------------- 只读抓取 ----------------
     def _scrape(self) -> None:
         if self._web is None or not self._path or self._scraping:
+            return
+        if self._archive_mode:
+            # 右边是档案板图、不是这块板的立创页面：继续轮询只会把刚载入的
+            # BOM 用上一块板的页面内容盖回去
             return
         # 每次轮询都确认「只留 3D」的 style 还在（页面重渲染后可能被冲掉）
         self._apply_3d_only()
@@ -5950,6 +6359,9 @@ class WeldPage(QWidget):
         rows = rows_from_scraped(data.get("tables") or [])
         if not rows and isinstance(data.get("pcbdata"), dict):
             rows = rows_from_pcbdata(data["pcbdata"])
+        if rows:
+            # 一行里正反面都有位号的贴片行，按面拆开：点亮、已焊、扣料各认各的面
+            rows = split_faces(rows)
         if not rows:
             if not self._rows:
                 self.status.setText(
@@ -5959,6 +6371,28 @@ class WeldPage(QWidget):
         self._rows = rows
         self._match_rows()
         self._ensure_board()
+        if self._expect_board_id:
+            expect = self._expect_board_prefix
+            self._expect_board_prefix = ""
+            board_id = self._expect_board_id
+            self._expect_board_id = 0
+            board = self.store.bom_board(board_id) if board_id else None
+            if not self._board_key.startswith(expect) and board is not None:
+                # 打开的 HTML 里装的是别的板（同名文件被换过 / 猜错了）：
+                # 不能把左边清单留在别的板上，退回这份档案的板图
+                self._bad_html[board.id] = self._path
+                self._show_archive_picture(
+                    board,
+                    rows_from_dicts(self.store.bom_board_items(board.id)),
+                    why="打开的 HTML 里装的是另一块板",
+                )
+                return
+            if board is not None:
+                # 核对上了：这就是从板子库挑的那块板
+                self._remember_html_source()
+                self._load_note = (
+                    f"已从板子库载入「{board.name}」· {board.created_at}"
+                )
         self._refresh_panel()
         self._run_js(ROW_FOCUS_JS)
         self._restore_welded()
@@ -5997,8 +6431,7 @@ class WeldPage(QWidget):
             self.panel._click_token = ""
             self._clear_page_focus()
             return
-        if self.panel.mode() in ("recommend", "machine"):
-            return  # 推荐模式固定高亮当前组，不跟着 3D 点选
+        # 手贴 / 机贴也跟 3D 点选：卡片切到这一组，同类整组在 3D 里点亮
         self._focus_ref_from_3d(ref)
 
     def _clear_page_focus(self) -> None:
@@ -6013,21 +6446,68 @@ class WeldPage(QWidget):
     def _on_panel_blank(self) -> None:
         if self.panel.mode() == "search":
             self._clear_page_focus()
+        if self._fab_view is not None:
+            self._fab_view.highlight(())
 
     def _focus_ref_from_3d(self, ref: str) -> None:
         if self._syncing:
             return
         self._syncing = True
         try:
-            result = self.panel.focus_ref(ref)
+            result = self._locate_from_3d(ref)
         finally:
             self._syncing = False
-        if result == "missing":
-            self._set_status(f"3D 里点的是 {ref}，BOM 里没有这一项")
-        elif result == "cleared":
-            self._set_status(f"已清除筛选以显示 {ref}")
-        else:
-            self._set_status(f"3D 里点了 {ref}，已定位到 BOM 行")
+        self._report_pick(ref, result)
+
+    def _face_groups(self) -> list[tuple[str, list[WeldRow]]]:
+        """拆成两面的跨面行：[(拼回整行时的 token, [各面的行…]), …]。
+
+        `split_faces` 把「一行里正反面都有位号」拆成两面两行；算板子标识、
+        认旧记录（旧记录里是整行一个 token）时，要能拼回原来那一行。
+        """
+        groups: dict[str, list[WeldRow]] = {}
+        for row in self._rows:
+            if not row.parent_key:
+                continue
+            groups.setdefault(row.parent_key, []).append(row)
+        out: list[tuple[str, list[WeldRow]]] = []
+        for rows in groups.values():
+            sample = rows[0]
+            top: list[str] = []
+            bottom: list[str] = []
+            for row in rows:
+                if row.face == SIDE_BOTTOM:
+                    bottom.extend(row.bottom_refs)
+                else:
+                    top.extend(row.top_refs)
+            if not top and not bottom:
+                top, bottom = list(sample.top_refs), list(sample.bottom_refs)
+            token = "|".join(
+                (
+                    ",".join(top + bottom),
+                    sample.value,
+                    sample.model,
+                    sample.footprint,
+                )
+            )
+            out.append((token, rows))
+        return out
+
+    def _board_tokens(self) -> list[str]:
+        """算板子标识用的行 token。
+
+        跨正反面的行（C10+C8、R7+R62…）现在拆成两面两行；如果把两面的 token
+        直接拿去算标识，同一块板就会算出跟以前不同的哈希，存好的进度、已焊、
+        扣料记录全都对不上。这里把同一份拆开的行拼回原来那一行再算，老记录
+        照样认得回来。
+        """
+        groups = self._face_groups()
+        tokens = [
+            self._row_token(row) for row in self._rows if not row.parent_key
+        ]
+        tokens.extend(token for token, _rows in groups)
+        return tokens
+
 
     def _match_rows(self) -> None:
         if not self._index_loaded:
@@ -6236,7 +6716,7 @@ class WeldPage(QWidget):
             if not top and not bottom:
                 self._clear_side_highlight()
                 return
-            self._run_js(side_preview_js(top, bottom, side))
+            self._run_js(apply_side_js(top, bottom, side))
             return
         refs = tuple(payload or ())
         if not refs:
@@ -6246,10 +6726,14 @@ class WeldPage(QWidget):
 
     def _clear_side_highlight(self) -> None:
         """清掉 3D 里的分层高亮（空 payload 就是清）。"""
-        self._run_js(side_preview_js((), ()))
+        self._run_js(apply_side_js((), ()))
 
     def _welded_refs(self) -> tuple[str, ...]:
-        """当前所有已焊组展开后的位号集合（去重排序，一次注入整组）。"""
+        """当前所有已处理组展开后的位号集合（去重排序，一次注入整组）。
+
+        板面绿色是这块板自己的状态（机贴贴过、手焊焊过都算处理完），两种模式
+        共用一份；面板上的「已贴 / 已焊」数字才各算各的。
+        """
         refs: set[str] = set()
         for row in self._rows:
             if self._row_token(row) not in self._welded:
@@ -6261,8 +6745,10 @@ class WeldPage(QWidget):
         return tuple(sorted(refs))
 
     def _sync_welded_refs(self, force: bool = False) -> None:
-        """只在已焊位号集合变化时注入；换板 / 重载清空成空数组。"""
+        """同步已完成位号到 3D；立创页和本地 Gerber 预览共用同一状态。"""
         refs = self._welded_refs()
+        if self._fab_view is not None and self.stack.currentWidget() is self._fab_view:
+            self._fab_view.set_welded(refs)
         if not force and refs == self._welded_refs_sent:
             return
         if self._web is None:
@@ -6455,13 +6941,27 @@ class WeldPage(QWidget):
             self._set_status(f"已从待入库 {payload} 扣 {fmt_qty(need)}")
 
     # ---------------- 板子勾选状态（落盘） ----------------
-    def _ensure_board(self) -> None:
-        """第一次读到 BOM 时定下板子标识，并把这块板上次的勾选装回来。"""
+    def _ensure_board(self, key: str | None = "") -> None:
+        """第一次读到 BOM 时定下板子标识，并把这块板上次的勾选装回来。
+
+        ``key`` 是已知的板子标识（从板子库载入时，记录或来源里记着它）：
+        按档案行重算出来的哈希和页面上的对不上（档案行过了 ``plain()``），
+        进度是按页面上那个标识存的，所以能从档案认回来就用认回来的。
+        传 ``None`` 表示「先别定」：页面正停在这块板的 Html 上，等它读到
+        BOM 自己算出来的才是真的。
+        """
+        if key is None:
+            return
         if self._board_key or not self._rows:
             return
-        self._board_key = board_key(self._row_token(row) for row in self._rows)
+        self._board_key = key or board_key(self._board_tokens())
         self.next_btn.setEnabled(True)
-        self._archive_current_board()
+        if self._expect_board_id:
+            # 档案可能只有绑定的 Html：页面首次读到位号不能另建一块板。
+            self._archived_board_id = self._expect_board_id
+        else:
+            self._archive_current_board()
+            self._remember_html_source()
         self._flush_pending_image()
         # 这块板的档案里已经有板图（上次就抓到了 / 从板子库载入的），别重复抓
         if self._board_picture_saved():
@@ -6487,8 +6987,14 @@ class WeldPage(QWidget):
 
     # ---------------- 机贴资料（贴片机坐标文件） ----------------
     def _restore_machine(self) -> None:
-        """换到一块板：把这块板上次导入的机贴资料装回面板。"""
+        """换到一块板：把这块板上次导入的机贴资料装回面板。
+
+        本地记录没有、但板子档案里带着坐标文件（板子库里传的 / 从云上补下来的）
+        时，顺手按它建一份：换台电脑不用再导一次。
+        """
         record = self._machine_store.get(self._board_key) if self._board_key else None
+        if record is None:
+            record = self._machine_from_board_file()
         self._machine = record or {}
         refs = list((record or {}).get("refs") or [])
         self._machine_feeders = [
@@ -6503,6 +7009,31 @@ class WeldPage(QWidget):
         elif self.panel.mode() == "machine":
             # 新板没有机贴资料：别停在一个空模式里，回到手贴
             self.panel.set_mode("recommend")
+
+    def _machine_from_board_file(self) -> dict | None:
+        """按档案里的坐标文件（CPL）建机贴记录；没有就 None。"""
+        board_id = self._archived_board_id
+        if not board_id or not self._board_key:
+            return None
+        board = self.store.bom_board(board_id)
+        if board is None or not board.file(board_files.CPL):
+            return None
+        path = board_files.cpl_of(self.store, board)
+        if path is None:
+            return None
+        try:
+            data = parse_placements(read_text(path), path.name)
+        except Exception:  # noqa: BLE001 - 坐标文件读坏了不该挡住载入
+            return None
+        if not data.refs:
+            return None
+        record = self._machine_store.set(
+            self._board_key,
+            list(data.refs),
+            path.name,
+            datetime.now().isoformat(timespec="seconds"),
+        )
+        return record
 
     def open_machine_dialog(self) -> None:
         """机贴资料…：选坐标文件 / 粘贴，解析后用到当前板。"""
@@ -6590,6 +7121,32 @@ class WeldPage(QWidget):
     def _board_source(self) -> str:
         return f"焊接辅助 · {self._board_key[:10]}" if self._board_key else "焊接辅助"
 
+    def _remember_html_source(self) -> None:
+        """记下这块板是从哪个 HTML 读出来的（顺带记档案 uid，云存档要用）。
+
+        档案里只有 BOM 行和一张板图，没有 3D 模型；下次从板子库挑这份档案时，
+        靠这条记录把当初的立创 HTML 重新打开，右边 3D 才会换成这块板。
+        """
+        if self._archive_mode or not self._board_key or not self._path:
+            return
+        if not self._html_store.set(self._board_key, self._path, self._board_uid(), automatic=True):
+            return
+        # 这块板确实能从这份 HTML 读出来：以前「对不上」的记录可以作废了
+        if self._archived_board_id:
+            self._bad_html.pop(self._archived_board_id, None)
+
+    def _board_uid(self) -> str:
+        """当前这块板的跨设备 uid（还没存档案时为空）。"""
+        board_id = self._archived_board_id
+        if board_id:
+            board = self.store.bom_board(board_id)
+            return str(getattr(board, "uid", "") or "") if board else ""
+        source = self._board_source()
+        for board in self.store.bom_boards(kind="weld"):
+            if board.source == source:
+                return str(board.uid or "")
+        return ""
+
     def _archive_current_board(self) -> int:
         """读到一块新板就自动存一份档案；同一块板（标识相同）不重复存。"""
         if self._archiving or not self._rows:
@@ -6599,6 +7156,10 @@ class WeldPage(QWidget):
             for board in self.store.bom_boards(kind="weld"):
                 if board.source == source:
                     self._archived_board_id = board.id
+                    # 档案里的名字是用户认得的那个：重新打开 HTML 后别让标题
+                    # 退回成文件名（板子库里挑的、起过名的都靠它）
+                    if not self._archive_label:
+                        self._archive_label = board.name
                     return board.id
             name = self._archive_label or self._board_label() or "焊接面板"
             items = []
@@ -6763,47 +7324,443 @@ class WeldPage(QWidget):
         self.load_board(dlg.chosen)
 
     def load_board(self, board_id: int) -> bool:
-        """从板子库读一块板：不用开立创页面也能看这块板要焊什么。"""
+        """从板子库读一块板，并让右边换成这块板。
+
+        右边优先开这块板的立创离线 HTML（真 3D）；没有 HTML 但有制版文件
+        （Gerber 包）就画光板 3D；两样都没有才退到档案里的板图 —— 总之不能
+        继续留着上一块板的 3D，那比空白更容易让人焊错。
+
+        找 HTML 不能拿档案行重算板子标识：档案行是过了 ``plain()`` 的
+        （``10kΩ详情`` → ``10kΩ``），页面抓下来的行还带着「详情」，同一个
+        板算出来的标识对不上。档案的来源里记着标识前缀（``焊接辅助 ·
+        c7acca52ad``），按它 + 档案 uid 找才准。板子库里上传的 Html 记在
+        同一个来源表里，所以这里一并认得。
+        """
         board = self.store.bom_board(board_id)
         if board is None:
             return False
         items = self.store.bom_board_items(board_id)
-        rows = rows_from_dicts(items)
-        if not rows:
+        found = self._source_html(board)
+        fab = self._board_fab(board) if not found else None
+        probe_sides: dict[str, set[str]] = {}
+        if fab is not None:
+            for position in fab.positions:
+                ref = str(position.ref or "").strip().upper()
+                side = str(position.side or "").strip().lower()
+                if ref and side in ("top", "bottom"):
+                    probe_sides.setdefault(ref, set()).add(side)
+        face_by_ref = {
+            ref: next(iter(sides))
+            for ref, sides in probe_sides.items()
+            if len(sides) == 1
+        }
+        rows = split_faces(rows_from_dicts(items, face_by_ref=face_by_ref))
+        prefix = self._source_key_prefix(board)
+        key = found[0] if found else self._known_key(prefix)
+        if not found and fab is not None:
+            why = "未绑定 HTML，使用本地制版文件" if rows else "档案没有位号，显示 Gerber 光板"
+            self._show_archive_picture(board, rows, why=why, key=key)
+            return True
+        if not rows and not found:
             QMessageBox.information(
                 self,
                 "这份档案在位号上没有记录",
-                "BOM 分析存的档案只有父件/子件/用量，没有位号，\n"
-                "在焊接页没法按位号点；去「BOM 分析」页载入它做齐套分析就行。",
+                "备料存的档案只有父件/子件/用量，没有位号，\n"
+                "在焊接页没法按位号点；去「备料」页载入它做齐套分析就行。",
             )
             return False
+        html = found[1] if found else self._guess_html(board)
+        if html is None:
+            # 档案没记着 Html：按「位号 + 板形」去找同一块板的那份导出
+            # （文件名是立创起的，按名字永远找不到）
+            html = self._matched_html(board)
+        if html is not None and self._bad_html.get(board.id) == str(html):
+            # 这份 HTML 里装的是别的板：已经证明对不上，别再打开一次
+            html = None
+        if html is not None:
+            # 页面上算出来的标识是认回这块板的凭据；没记过就只按名字猜，
+            # 猜的那份不做核对（老档案只有名字可用，宁可给 3D 也不留空白）
+            expect = prefix or (key[:10] if key else "")
+            if self._web is not None and self._path and Path(self._path) == html:
+                # 右边本来就是这块板的立创页面：不用重载，按档案把清单装回来。
+                # 认不出标识时先别定，页面自己算出来的才是真的（勾选按它存）
+                live = key or self._board_key
+                self._apply_archive_rows(board, rows, key=live or None)
+                if not live or not rows:
+                    self._expect_board_prefix = expect
+                    self._expect_board_id = board.id
+                # 上一块板可能是「只有板图」的档案，右边还停在板图上
+                self._use_web_pane(html)
+                self._load_note = f"已从板子库载入「{board.name}」· {board.created_at}"
+                self._set_status(self._load_note)
+                return True
+            self.open_path(str(html))
+            if self._path and Path(self._path) == html:
+                # 页面是异步读的：等它读到 BOM 时靠标识前缀认回这份档案
+                # （不重复存）。要放在 open_path 之后再设，因为它会
+                # _reset_board_state
+                self._expect_board_prefix = expect
+                self._expect_board_id = board.id
+                self._load_note = f"已从板子库载入「{board.name}」· {board.created_at}"
+                self._set_status(f"{self._load_note}，正在打开它的 3D…")
+                return True
+        self._show_archive_picture(board, rows, key=key)
+        return True
+
+    @staticmethod
+    def _source_key_prefix(board) -> str:
+        """档案来源里的板子标识前缀（``焊接辅助 · c7acca52ad`` → 那 10 位）。"""
+        source = str(getattr(board, "source", "") or "")
+        if "焊接辅助" not in source:
+            return ""
+        tail = source.rsplit("·", 1)[-1].strip().lower()
+        return tail if len(tail) >= 8 else ""
+
+    def _known_key(self, prefix: str) -> str:
+        """按标识前缀在已有的焊接进度里找回完整标识（16 位）。
+
+        老档案的来源里只记了前 10 位，而进度是按页面上算出来的完整标识存
+        的。能对上就直接用它 —— 比按档案行重算一个页面根本不认的标识强。
+        """
+        text = str(prefix or "").strip().lower()
+        if len(text) < 8:
+            return ""
+        try:
+            keys = self.store.weld_records()
+        except Exception:  # noqa: BLE001 - 读不到进度就当没有
+            return ""
+        for key in sorted(keys):
+            if str(key).startswith(text):
+                return str(key)
+        return ""
+
+    def _source_html(self, board) -> tuple[str, Path] | None:
+        """这份档案当初读的那个 HTML：先按 uid，再按标识前缀。"""
+        uid = str(getattr(board, "uid", "") or "")
+        # 同步线程可能刚补下来一份：读之前先刷一遍记录
+        self._html_store.reload()
+        if uid:
+            found = self._html_store.find_by_uid(uid)
+            if found is not None:
+                return found
+        prefix = self._source_key_prefix(board)
+        if prefix:
+            return self._html_store.find(prefix, uid)
+        return None
+
+    def _html_deleted(self, board) -> bool:
+        self._html_store.reload()
+        return board.uid in self._html_store.deleted_uids()
+
+    def _use_web_pane(self, html: Path) -> None:
+        """右边换回这个 HTML 的立创页面（从「只有板图」的档案切回来）。"""
+        web = self._web
+        if web is None:
+            return
+        self.stack.setCurrentWidget(web)
+        self._show_side_buttons(False)
+        self.file_label.setText(
+            self.file_label.fontMetrics().elidedText(
+                html.name,
+                Qt.TextElideMode.ElideMiddle,
+                self.file_label.maximumWidth() - 8,
+            )
+        )
+        self.file_label.setToolTip(str(html))
+        self.reload_btn.setEnabled(True)
+        self._timer.start()
+        # 页面被板图挡住这段时间是停画的，露出来后补一次「只留 3D」和重算画布
+        QTimer.singleShot(0, self._apply_3d_only)
+        self._resize_web()
+
+    def _guess_html(self, board) -> Path | None:
+        """老档案没记着 HTML：按档案名去 exports 里找同名的那份。
+
+        焊接档案的名字默认取的就是 HTML 文件名（``_board_label``），程序下载
+        的离线 Html 也都落在 ``data/exports``，所以同名的多半就是它。只是猜
+        的，读到的 BOM 万一是别的板，重新打开正确的那份 Html 就会改记过来。
+        """
+        name = str(board.name or "").strip()
+        if not name or self._html_deleted(board):
+            return None
+        folders = [Path(self.store.path).parent / "exports"]
+        if self._path:
+            folders.append(Path(self._path).parent)
+        for folder in folders:
+            for suffix in (".html", ".htm"):
+                file = folder / f"{name}{suffix}"
+                if file.is_file():
+                    return file
+        return None
+
+    def _apply_archive_rows(
+        self, board, rows, *, archive_mode: bool = False, key: str | None = ""
+    ) -> None:
+        """把档案里的 BOM 行装进左边清单，档案名当标题（不动右边页面）。"""
+        self._reset_board_state()
+        self._archive_mode = archive_mode
+        # 板子库载入的板用库里已有的图，不去抓当前页面的画布（那可能是别的板）
+        self._img_timer.stop()
+        self._img_done = True
         self._rows = rows
-        self._board_key = ""
         self._archive_label = board.name
+        self._archived_board_id = board.id
         self._archiving = True
         try:
             self._match_rows()
-            self._ensure_board()
+            self._ensure_board(key)
         finally:
             self._archiving = False
-        self._archived_board_id = board_id
-        # 板子库载入的板用库里已有的图，不去抓当前页面的画布
-        self._img_timer.stop()
-        self._img_done = True
         self._refresh_panel()
         self.panel.set_board_title(board.name)
-        self._load_note = f"已从板子库载入「{board.name}」· {board.created_at}"
+
+    def _show_archive_picture(
+        self, board, rows, why: str = "", key: str = ""
+    ) -> None:
+        """右边换成这块板自己的 3D：真的一比一模型，而不是一张贴图。
+
+        数据分两路凑：板框来自档案里的制版文件（Gerber 包），元件位置来自
+        这块板的立创离线 Html（``html_model`` 读出来的真实坐标），没有 Html
+        时退到坐标文件，两样都没有才是光板。渲染用 ``Board3DView``：能转视角、
+        能点选，点中的那颗会在图上点亮 —— 清单里选中的一组也会同步点亮。
+        """
+        # 先作废还在路上的抓取回调，再换板子状态
+        self._gen += 1
+        self._apply_archive_rows(board, rows, archive_mode=True, key=key)
+        # 右边还是上一块板的页面：2 秒轮询会拿它把清单冲回去，停掉
+        self._timer.stop()
+        self._3d_timer.stop()
+        reason = why or "没有找到这块板的立创 HTML"
+        fab = self._board_fab(board)
+        if fab is not None and self._fab_view is not None:
+            placements = self._placements_for_board(board, fab)
+            caption = self._show_fab(fab, board.name, placements)
+            if not rows:
+                self.panel.empty.setText("当前是 Gerber 光板，没有 BOM 清单。")
+            self._label_archive(board, caption)
+            self._load_note = (
+                f"已从板子库载入「{board.name}」· {board.created_at}；"
+                f"{reason}，右边显示 Gerber 板面和 {len(placements)} 个元件位置框"
+            )
+            self._set_status(self._load_note)
+            return
+        loaded = self._board_scene(board)
+        if loaded is not None and self._model_view is not None:
+            # 标题只给档案名：尺寸、几颗元件、现在哪一面由 3D 自己拼（切面会变）
+            self._model_view.set_scene(loaded.scene, board.name)
+            # 这组位号等用户点清单里某一行时再点亮；一进来全点亮会糊成一片黄
+            self._model_view.highlight(())
+            self.stack.setCurrentWidget(self._model_view)
+            self._show_side_buttons(True, "iso")
+            self._load_note = (
+                f"已从板子库载入「{board.name}」· {board.created_at}"
+                f"；{reason}，右边是这块板的一比一 3D（{loaded.summary()}），"
+                "顶栏「顶面 / 立体 / 底面」可以切视角"
+            )
+            self._label_archive(board, f"一比一 3D · {loaded.detail()}")
+            self._set_status(self._load_note)
+            return
+        data = b""
+        try:
+            data = self.store.bom_board_image(board.id) or b""
+        except Exception:  # noqa: BLE001 - 板图读不出来就当没有
+            data = b""
+        has_picture = False
+        if self._picture_view is not None:
+            hint = (
+                f"{board.name} · 板子库里的板图\n"
+                f"{reason}，3D 暂时出不来；"
+                "点「打开立创焊接 HTML…」重新载入它的离线 Html 就能看到 3D，"
+                "或者在板子库里给它传一份制版文件。"
+                if data
+                else f"这块板在板子库里没有板图，{reason}。\n"
+                "点「打开立创焊接 HTML…」载入它的离线 Html，"
+                "或者在板子库里给它传一份制版文件（Gerber 包），都能出 3D。"
+            )
+            has_picture = self._picture_view.set_data(data, hint)
+            self.stack.setCurrentWidget(self._picture_view)
+        self._show_side_buttons(False)
+        # 顶栏别再挂着上一块板的 HTML 文件名，那会让人以为右边还是它
+        self._label_archive(board, "板子库里的板图" if has_picture else "没有板图")
+        self.reload_btn.setEnabled(False)
+        self._load_note = (
+            f"已从板子库载入「{board.name}」· {board.created_at}"
+            + (
+                f"；{reason}，右边只显示板图，点「打开立创焊接 HTML…」可重新载入 3D"
+                if has_picture
+                else f"；{reason}，也没有板图，点「打开立创焊接 HTML…」载入它的离线 Html"
+            )
+        )
         self._set_status(self._load_note)
-        return True
+
+    def _show_fab(self, fab, name, placements) -> str:
+        caption = f"{name} · 本地 PCB 3D · 由制版文件生成 · {fab.summary()}"
+        if placements:
+            caption += f" · {len(placements)} 个位置框"
+        bom: dict[str, set[str]] = {}
+        for row in self._rows:
+            fields = [f"{label} {plain(value)}" for label, value in (("值", row.value), ("型号", row.model), ("封装", row.footprint)) if plain(value)]
+            for ref in row.refs:
+                values = bom.setdefault(ref.strip().upper(), set())
+                if fields:
+                    values.add(" · ".join(fields))
+        if bom:
+            positioned = {mark.ref.upper() for mark in placements}
+            caption += f" · BOM 位号匹配 {len(bom.keys() & positioned)}/{len(bom)}"
+            enriched = []
+            for mark in placements:
+                values = bom.get(mark.ref.upper())
+                if values:
+                    text = next(iter(values)) if len(values) == 1 else "同一位号有不同物料，请核对"
+                    mark = replace(mark, detail=" / ".join(filter(None, ("BOM：" + text, mark.detail))))
+                enriched.append(mark)
+            placements = enriched
+        self._fab_view.set_fab(fab, caption)
+        self._fab_view.set_placements(placements)
+        self._fab_view.set_welded(self._welded_refs())
+        self.stack.setCurrentWidget(self._fab_view)
+        self._show_side_buttons(True, "iso")
+        self.fab_ref.clear()
+        self.fab_ref.setVisible(bool(placements))
+        return caption
+
+    def _find_fab_ref(self) -> None:
+        ref = self.fab_ref.text().strip().upper()
+        if not ref:
+            return
+        side = self._fab_view.ref_sides([ref]).get(ref)
+        if side is None:
+            self._fab_view.highlight(())
+            self._set_status(f"{ref} 没有板上坐标")
+            return
+        self._model_side(side)
+        self._pick_in_fab(ref)
+        self._fab_view.highlight([ref])
+
+    def _label_archive(self, board, what: str) -> None:
+        """顶栏标签：档案名 + 右边这次显示的是什么。"""
+        self.file_label.setText(
+            self.file_label.fontMetrics().elidedText(
+                board.name,
+                Qt.TextElideMode.ElideMiddle,
+                self.file_label.maximumWidth() - 8,
+            )
+        )
+        self.file_label.setToolTip(
+            f"板子库 · {board.name} · {board.created_at} · {what}"
+        )
+
+    def _model_side(self, side: str) -> None:
+        """顶面 / 立体 / 底面：切换自己画的 3D 视角。"""
+        if self._fab_view is not None and self.stack.currentWidget() is self._fab_view:
+            self._fab_view.set_side(side)
+            for button, code in zip(self._side_btns, ("top", "iso", "bottom")):
+                button.setChecked(code == side)
+            label = {"top": "顶面", "bottom": "底面"}.get(side, "立体")
+            self._set_status(f"制版文件预览切到{label}")
+            return
+        if self._model_view is None:
+            return
+        self._model_view.show_side(side)
+        for button, code in zip(self._side_btns, ("top", "iso", "bottom")):
+            button.setChecked(code == side)
+        label = {"top": "顶面", "bottom": "底面"}.get(side, "立体")
+        self._set_status(f"3D 切到{label}视图")
+
+    def _placements_for_board(self, board, fab):
+        """优先用明确上传的 CPL，否则使用制版包附带的飞针元件坐标。"""
+        try:
+            path = board_files.cpl_of(self.store, board)
+            if path is not None:
+                marks = placement_marks(parse_placements(read_text(path), path.name).placements, fab)
+                if marks:
+                    return marks
+        except (OSError, ValueError):
+            pass
+        return placement_marks(fab.positions, fab)
+
+    def _show_side_buttons(self, visible: bool, side: str = "iso") -> None:
+        """只有自己画的 3D 在台上时才显示「顶面 / 立体 / 底面」。"""
+        self.fab_ref.hide()
+        for button in self._side_btns:
+            button.setVisible(visible)
+            button.setCheckable(visible)
+        if visible:
+            for button, code in zip(self._side_btns, ("top", "iso", "bottom")):
+                button.setChecked(code == side)
+                button.setFlat(False)
+
+    def _board_fab(self, board):
+        """这份档案的制版文件（解析好的）；没有就 None。"""
+        try:
+            return board_files.fab(self.store, board)
+        except Exception:  # noqa: BLE001 - 包坏了不该挡住载入
+            return None
+
+    def _board_scene(self, board):
+        """这份档案的一比一 3D（板框 + 元件）；什么都凑不出来时 None。"""
+        try:
+            if self._html_deleted(board):
+                loaded = board_scene.build(
+                    board, fab=self._board_fab(board),
+                    placements=board_scene._placements_of(self.store, board),
+                )
+            else:
+                loaded = board_scene.load(self.store, board)
+        except Exception:  # noqa: BLE001 - 数据坏了也不该挡住载入
+            return None
+        if loaded is None or not loaded.has_board():
+            return None
+        return loaded
+
+    def _matched_html(self, board) -> Path | None:
+        """按位号覆盖率找这块板的离线 Html（找不到返回 None）。
+
+        档案里没记着 Html 时用。这里**不**核对板形：打开之后页面会读自己的 BOM，
+        再用档案来源里的标识前缀核对是不是同一块板（`_scrape_done`），装错了会
+        自动退回板图。板形核对留给自己画的那条路径（`board_scene`），那边没有
+        「页面自己核对」这一步，只能靠尺寸认。
+        """
+        if self._html_deleted(board):
+            return None
+        try:
+            refs = board_scene._refs_of(self.store, board)
+        except Exception:  # noqa: BLE001 - 读不到位号就按名字猜
+            return None
+        if not refs:
+            return None
+        try:
+            found = html_match.find(refs, html_match.candidates(self.store))
+        except Exception:  # noqa: BLE001 - 找 Html 失败不该挡住载入
+            return None
+        return found[0] if found is not None else None
 
     def _restore_board(self, record: dict) -> tuple[int, int, int]:
         """把记录装进内存；库位没了或数量对不上的条目跳过，绝不写库存。"""
         by_token = {self._row_token(row): row for row in self._rows}
+        # 老记录里跨正反面的行是整行一个 token；现在拆成两面两行，
+        # 按拆之前的 token 也认得出这两面（已焊标记两面都恢复）
+        alias: dict[str, list[WeldRow]] = {
+            token: rows for token, rows in self._face_groups()
+        }
         restored = 0
         skipped = 0
         for item in record.get("solder") or []:
             token = item.get("token")
             row = by_token.get(token)
+            if row is None:
+                group = alias.get(token) or []
+                box_id, r, c = item["box"], item["row"], item["col"]
+                row = next(
+                    (
+                        candidate
+                        for candidate in group
+                        if self._find_slot(candidate, box_id, r, c) is not None
+                    ),
+                    group[0] if group else None,
+                )
+                if row is not None:
+                    token = self._row_token(row)
             if row is None:
                 skipped += 1
                 continue
@@ -6823,34 +7780,48 @@ class WeldPage(QWidget):
             restored += 1
         welded = 0
         for token in record.get("welded") or []:
-            if token in by_token:
-                self._welded.add(token)
+            targets: list[WeldRow] = []
+            row = by_token.get(token)
+            if row is not None:
+                targets = [row]
+            elif token in alias:
+                targets = list(alias[token])
+            if not targets:
+                continue
+            for target in targets:
+                self._welded.add(self._row_token(target))
                 welded += 1
         raw_welded_at = record.get("welded_at")
         if isinstance(raw_welded_at, dict):
             for token, value in raw_welded_at.items():
-                if token not in self._welded:
-                    continue
+                targets = []
+                if token in by_token:
+                    targets = [by_token[token]]
+                elif token in alias:
+                    targets = list(alias[token])
                 try:
-                    self._welded_at[token] = float(value)
+                    stamp = float(value)
                 except (TypeError, ValueError):
                     continue
+                for target in targets:
+                    self._welded_at[self._row_token(target)] = stamp
         raw_active = record.get("active_slot")
         if isinstance(raw_active, dict):
             for token, pos in raw_active.items():
-                if token not in by_token:
+                if token not in by_token and token not in alias:
                     continue
                 if not isinstance(pos, (list, tuple)) or len(pos) != 3:
                     continue
                 try:
-                    self._active[token] = (
-                        int(pos[0]),
-                        int(pos[1]),
-                        int(pos[2]),
-                    )
-                    self._active_explicit.add(token)
+                    key = (int(pos[0]), int(pos[1]), int(pos[2]))
                 except (TypeError, ValueError):
                     continue
+                targets = (
+                    [by_token[token]] if token in by_token else list(alias[token])
+                )
+                for target in targets:
+                    self._active[self._row_token(target)] = key
+                    self._active_explicit.add(self._row_token(target))
         self._sync_welded()
         return restored, skipped, len(self._welded)
 
@@ -6918,7 +7889,9 @@ class WeldPage(QWidget):
         self._save_board()
         self._refresh_panel()
         self._apply_row_native(row, checked)
-        word = "贴" if self.panel.mode() == "machine" else "焊"
+        # 用词跟着这一行自己的归属走：机贴的组说「已贴」，手贴的说「已焊」，
+        # 在搜索模式里也不混。
+        word = "贴" if self.panel.group_mode(token) == "machine" else "焊"
         self._set_status(
             f"已记录这一行{word}了（没有库位，未扣库存）"
             if checked
@@ -7092,27 +8065,164 @@ class WeldPage(QWidget):
         if not ref:
             # 页面点空白：只清反向联动的高亮，不动选中和滚动。
             self.panel.clear_board_highlight()
+            if self.panel.mode() == "search":
+                # 顺手把按组点亮的分层配色收回（手贴 / 机贴的当前组常亮，别动）
+                self._clear_page_focus()
             return
         self._last_board_ref = ref
         self._last_board_ref_at = time.monotonic()
+        result = self._locate_from_3d(ref)
+        self._report_pick(ref, result)
+
+    def _end_board_sync(self) -> None:
+        """反向联动放开：给 `_sync_recommend_focus` 排的那一拍留出空档。"""
+        self._syncFromBoard = False
+
+    def _locate_from_3d(self, ref: str) -> str:
+        """3D 里点了某个位号：左侧选中这一组，3D 里同一面的同类一起点亮。
+
+        搜索页选中 / 展开对应那行；手贴、机贴页把详情卡切到这一组。
+        点元件时立创自己只亮被点的那一颗，同一面的其他同类由 `_light_group` 补。
+        """
+        row = self._row_for_ref(ref)
         self._syncFromBoard = True
+        delayed = False
         try:
             result = self.panel.focus_ref(ref)
+            if row is not None:
+                # 3D 点过来的这一组不用再点回立创那一行：那会把刚点亮的分层配色冲掉
+                delayed = self.panel.follow_group(self._row_token(row))
+                self._light_group(row, ref)
         finally:
-            self._syncFromBoard = False
+            if delayed:
+                # 卡片切组会排一拍 rowFocus 回去；等它过去再放开反向联动
+                QTimer.singleShot(0, self._end_board_sync)
+            else:
+                self._syncFromBoard = False
+        return result
+
+    def _report_pick(self, ref: str, result: str) -> None:
         if result == "missing":
             self._set_status(f"3D 里点的是 {ref}，BOM 里没有这一项")
         elif result == "cleared":
             self._set_status(f"已清除筛选以显示 {ref}")
+        elif self.panel.mode() in ("recommend", "machine"):
+            row = self._row_for_ref(ref)
+            token = self._row_token(row) if row is not None else ""
+            if token and not self.panel.in_mode_scope(token):
+                other = "手贴" if self.panel.mode() == "machine" else "机贴"
+                self._set_status(
+                    f"3D 里点的是 {ref}，这一组归「{other}」模式管，切过去看"
+                )
+                return
+            self._set_status(f"3D 里点了 {ref}，已切到这一组")
         else:
             self._set_status(f"3D 里点了 {ref}，已定位到 BOM 行")
+
+    def _row_for_ref(self, ref: str) -> WeldRow | None:
+        """位号 → BOM 行；大小写 / 空格不一样时也认。"""
+        text = str(ref or "").strip()
+        if not text:
+            return None
+        for row in self._rows:
+            if text in row.refs:
+                return row
+        upper = text.upper()
+        for row in self._rows:
+            if any(str(item).strip().upper() == upper for item in row.refs):
+                return row
+        return None
+
+    def _light_group(self, row: WeldRow, ref: str) -> None:
+        """点亮和 row 同类型、且和这次点的是同一面的那些位号。
+
+        立创点元件只亮被点的那一颗；这一面的其他同类（同值同封装，包括被
+        立创拆成分外一行的）由这里补上。点顶层就只染顶层那些蓝色，底面的
+        同值元件不动，反过来也一样——不然相机一转过去，另一面还会亮一片
+        不相干的颜色。直插件同一个位号两面都是它自己，两面都亮。
+        """
+        if self._web is None:
+            return
+        self._side_focus_token = self._row_token(row)
+        top, bottom = same_type_refs(self._rows, row)
+        upper = str(ref or "").strip().upper()
+        on_top = any(item.upper() == upper for item in top)
+        on_bottom = any(item.upper() == upper for item in bottom)
+        if on_top and not on_bottom:
+            bottom = []
+        elif on_bottom and not on_top:
+            top = []
+        self._run_js(apply_side_js(top, bottom))
 
     def _focus_group(self, token: str) -> None:
         """面板点行 → 3D 聚焦；反向联动期间必须短路，避免自激。"""
         if self._syncing or self._syncFromBoard:
             return
+        row = next(
+            (item for item in self._rows if self._row_token(item) == token), None
+        )
+        if self._fab_view is not None and self.stack.currentWidget() is self._fab_view:
+            refs = row.refs if row is not None else []
+            found = self._fab_view.ref_sides(refs)
+            sides = set(found.values())
+            if len(sides) == 1:
+                side = next(iter(sides))
+                if side != self._fab_view.side() and not (side == "top" and self._fab_view.side() == "iso"):
+                    self._model_side(side)
+            self._fab_view.highlight(found)
+            self._set_status("板面已定位：" + "、".join(found) if found else "这组 BOM 位号没有板上坐标")
+            return
+        # 自己画的一比一 3D：把这一组的位号点亮（立创那边也照常点一遍）
+        if self._model_view is not None and row is not None:
+            refs = [ref for ref in row.refs if ref]
+            self._model_view.highlight(refs)
+            if refs:
+                names = "、".join(refs[:6]) + ("…" if len(refs) > 6 else "")
+                self._set_status(f"3D 里点亮 {len(refs)} 颗：{names}")
+        split = row is not None and bool(row.top_refs) and bool(row.bottom_refs)
+        if not split:
+            # 单面组交给立创自己点行点亮（青色）：先把上一次的分层配色收回，
+            # 否则「清空高亮」会把立创刚点上的青色一起关掉。
+            self._focus_group_side(token)
         self._focus_page_row(token)
-        self._focus_group_side(token)
+        if split:
+            # 正反面都有：等立创点完行再补分层配色，不然会被它自己的青色盖掉
+            self._focus_group_side(token)
+
+    def _pick_in_3d(self, ref: str) -> None:
+        """在自己画的 3D 里点了一颗元件：把左边清单跳到那一组。"""
+        key = str(ref or "").upper()
+        if not key:
+            return
+        for row in self._rows:
+            if key in {item.upper() for item in row.refs}:
+                token = self._row_token(row)
+                self._syncing = True
+                try:
+                    self.panel._select_token(token)
+                finally:
+                    self._syncing = False
+                self._set_status(f"3D 里选中的 {key} → 清单已跳到这一组")
+                return
+        self._set_status(
+            f"3D 里选中的 {key} 不在这份 BOM 里（可能是测试点 / 不贴的）"
+        )
+
+    def _pick_in_fab(self, ref: str) -> None:
+        """Gerber 板面点了位置框：同步选中清单并高亮同组位号。"""
+        key = str(ref or "").strip().upper()
+        if not key:
+            return
+        row = self._row_for_ref(key)
+        detail = self._fab_view.ref_detail(key) or "未提供元件值"
+        if row is not None:
+            self.panel.focus_ref(next(ref for ref in row.refs if ref.strip().upper() == key))
+            self._fab_view.highlight(row.refs)
+            self.panel.follow_group(self._row_token(row))
+            self._set_status(f"{key} · {detail} · 已定位 BOM 行")
+        else:
+            self._fab_view.highlight((key,))
+            self._set_status(f"{key} · {detail}" + (" · 不在这份 BOM 里" if self._rows else ""))
 
     def _focus_group_side(self, token: str) -> None:
         """这一组顶层、底层都有位号时，按层分色点亮：顶层蓝、底层橙。
@@ -7132,7 +8242,7 @@ class WeldPage(QWidget):
             return  # 单面组：立创自己的青色就够，别多跑一次 JS
         if split:
             self._side_focus_token = token
-            self._run_js(side_preview_js(top, bottom))
+            self._run_js(apply_side_js(top, bottom))
             return
         self._side_focus_token = ""
         self._clear_side_highlight()
@@ -7210,7 +8320,7 @@ class WeldPage(QWidget):
                 f"{fmt_qty(need)}"
                 + (f"（并恢复 {fmt_qty(restored)}）" if restored else "")
                 # 库位本来就比用量少：照扣（对账要留痕），但当场说清楚，
-                # 不然库存悄悄变成负数，BOM 分析里看着就像算错了。
+                # 不然库存悄悄变成负数，备料页里看着就像算错了。
                 + (
                     f"；这个库位只剩 {fmt_qty(current)}，已扣成 {fmt_qty(left)}，"
                     "记得补入库"

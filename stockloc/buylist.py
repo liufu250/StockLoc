@@ -248,6 +248,8 @@ class BuyItem:
     status: str = STATUS_TODO
     note: str = ""
     source: str = ""
+    # 这条缺口是从哪块板（板子库 id）来的；0 = 不知道（老清单 / 手加的）
+    board: int = 0
     locations: str = ""
     added_at: str = ""
     updated_at: str = ""
@@ -408,6 +410,7 @@ class BuyItem:
             status=str(data.get("status") or STATUS_TODO),
             note=str(data.get("note") or ""),
             source=str(data.get("source") or ""),
+            board=_int(data.get("board")) or 0,
             locations=str(data.get("locations") or ""),
             added_at=str(data.get("added_at") or ""),
             updated_at=str(data.get("updated_at") or ""),
@@ -450,6 +453,7 @@ def item_from_line(
     source: str = "",
     *,
     added_at: str = "",
+    board: int = 0,
 ) -> BuyItem:
     """采购单的一行 → 待购买的一行（数量、需求、编号、链接都带过来）。"""
     stamp = added_at or now_text()
@@ -471,14 +475,17 @@ def item_from_line(
         status=STATUS_TODO,
         note=line.note,
         source=source,
+        board=int(board or 0),
         locations=line.locations,
         added_at=stamp,
         updated_at=stamp,
     )
 
 
-def items_from_lines(lines: Iterable[PurchaseLine], source: str = "") -> list[BuyItem]:
-    return [item_from_line(line, source) for line in lines]
+def items_from_lines(
+    lines: Iterable[PurchaseLine], source: str = "", *, board: int = 0
+) -> list[BuyItem]:
+    return [item_from_line(line, source, board=board) for line in lines]
 
 
 def merge_items(existing: Iterable[BuyItem], incoming: Iterable[BuyItem]) -> list[BuyItem]:
@@ -511,6 +518,8 @@ def merge_items(existing: Iterable[BuyItem], incoming: Iterable[BuyItem]) -> lis
             old.note = new.note
         if not old.source and new.source:
             old.source = new.source
+        if not old.board and new.board:
+            old.board = new.board
         if old.qty is None:
             old.qty = new.qty
         elif new.qty is not None and new.qty > old.qty:
@@ -519,6 +528,50 @@ def merge_items(existing: Iterable[BuyItem], incoming: Iterable[BuyItem]) -> lis
         fresh.append(old)
     tail = list(by_pn.values())
     return [*fresh, *tail]
+
+
+def source_board_name(item: BuyItem) -> str:
+    """这一行来自哪块板（给人看的名字）。
+
+    卡片上记的是 ``board``（板子库 id）；老清单只有 ``source``（``BOM · 板名``）。
+    两样都没有时算「未归属」——手加的、或很久以前加进来又说不清出处的行。
+    """
+    text = str(item.source or "").strip()
+    if text.startswith("BOM ·"):
+        return text[len("BOM ·"):].strip() or "未命名板"
+    return text or ""
+
+
+def board_keys(items: Iterable[BuyItem]) -> dict[tuple[int, str], int]:
+    """清单按板子分组：``{(板子 id, 显示名): 条数}``（顺序按清单里出现的先后）。
+
+    **有 id 就只用 id**：``source`` 里写的是板子的 BOM 根件（``BOM · PCB-A``），
+    和板子库里的名字（``控制板``）不是一回事，混用会把同一块板拆成两条。
+    只有老清单没有 id 时才退回用 ``source`` 里的名字归类；id 为 0 且没有名字的
+    行归到「未归属」。
+    """
+    out: dict[tuple[int, str], int] = {}
+    for item in items:
+        board = int(item.board or 0)
+        name = "" if board else (source_board_name(item) or "未归属")
+        key = (board, name)
+        out[key] = out.get(key, 0) + 1
+    return out
+
+
+def items_of_board(
+    items: Iterable[BuyItem], board: int, name: str = ""
+) -> list[BuyItem]:
+    """挑出属于某块板的行；``board`` 为 0 时按 ``name``（老清单的 source）匹配。"""
+    board = int(board or 0)
+    if board:
+        return [item for item in items if int(item.board or 0) == board]
+    return [
+        item
+        for item in items
+        if not int(item.board or 0)
+        and (source_board_name(item) or "未归属") == (name or "未归属")
+    ]
 
 
 def load_document(path: str | Path) -> tuple[list[BuyItem], str]:
@@ -731,10 +784,10 @@ class BuyListStore:
         return None
 
     def add_lines(
-        self, lines: Iterable[PurchaseLine], source: str = ""
+        self, lines: Iterable[PurchaseLine], source: str = "", *, board: int = 0
     ) -> tuple[int, int]:
         """把采购单的行并进清单；返回（新增条数，更新条数）。"""
-        incoming = items_from_lines(lines, source)
+        incoming = items_from_lines(lines, source, board=board)
         before = {item.pn for item in self.items}
         before_rows = {item.pn: item for item in self.items}
         merged = merge_items(self.items, incoming)
@@ -783,6 +836,7 @@ __all__ = [
     "STATUS_VALUES",
     "TAOBAO_SEARCH_URL",
     "TaobaoOffer",
+    "board_keys",
     "buy_path",
     "cheapest_offer",
     "export_csv",
@@ -792,6 +846,7 @@ __all__ = [
     "is_stale",
     "item_from_line",
     "items_from_lines",
+    "items_of_board",
     "items_without_price",
     "lcsc_url",
     "load_buy_list",
@@ -801,6 +856,7 @@ __all__ = [
     "parse_price",
     "parse_ship",
     "save_buy_list",
+    "source_board_name",
     "taobao_offers",
     "taobao_query",
     "taobao_url",

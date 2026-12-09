@@ -321,7 +321,7 @@ class SmdPhaseTest(unittest.TestCase):
         self.assertIn(done, self.page._welded)
         self.assertNotEqual(panel._recommend_token, done)
 
-        # 上一组可以回到已焊组查看，但跳过和扣库存按钮都不可用
+        # 上一组可以回到已焊组查看，确认按钮不可用
         panel.recommend.prev_btn.click()
         QTest.qWait(30)
         self.assertEqual(panel._recommend_token, done)
@@ -329,7 +329,7 @@ class SmdPhaseTest(unittest.TestCase):
             panel.recommend.primary.text(), "已焊接（仅查看）"
         )
         self.assertFalse(panel.recommend.primary.isEnabled())
-        self.assertFalse(panel.recommend.skip_btn.isEnabled())
+        self.assertTrue(panel.recommend.next_btn.isEnabled())
         done_row = next(
             row for row in self.page._rows if self._token(row.value) == done
         )
@@ -337,19 +337,16 @@ class SmdPhaseTest(unittest.TestCase):
             slot.qty for slot in self.store.search(done_row.value)
         ]
         panel.recommend.primary.click()
-        panel.recommend.skip_btn.click()
         QTest.qWait(30)
         self.assertEqual(
             [slot.qty for slot in self.store.search(done_row.value)], before
         )
-        self.assertNotIn(panel._recommend_token, panel._skipped)
 
         # 下一组回到未焊组，按钮恢复
         panel.recommend.next_btn.click()
         QTest.qWait(30)
         self.assertNotIn(panel._recommend_token, self.page._welded)
         self.assertTrue(panel.recommend.primary.isEnabled())
-        self.assertTrue(panel.recommend.skip_btn.isEnabled())
 
         panel.set_mode("search")
         QTest.qWait(30)

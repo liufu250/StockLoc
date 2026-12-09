@@ -1,7 +1,8 @@
-"""20×15mm 标签：预览、打印。"""
+"""标签预览与打印。"""
 
 from __future__ import annotations
 
+import json
 import re
 
 from PySide6.QtCore import QMarginsF, QRectF, QSettings, QSizeF, Qt, QTimer
@@ -19,10 +20,13 @@ from PySide6.QtGui import (
 from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
+    QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -35,6 +39,74 @@ from ..printing import printer_online
 from ..store import Slot, spec_lines
 
 BLACK = QColor("#000000")
+
+LABEL_TEMPLATE_CHOICES = (
+    ("pn_spec", "大号料号 + 规格"),
+    ("pn_lcsc", "大号料号 + 立创编号"),
+    ("full", "完整信息"),
+)
+DEFAULT_LABEL_TEMPLATE = "pn_spec"
+DEFAULT_PAPER_PROFILE = {
+    "name": "20×10 mm",
+    "width_mm": 20.0,
+    "height_mm": 10.0,
+    "gap_mm": 2.0,
+    "builtin": True,
+}
+
+
+def label_template_key(value: object) -> str:
+    key = str(value or "")
+    return key if key in dict(LABEL_TEMPLATE_CHOICES) else DEFAULT_LABEL_TEMPLATE
+
+
+def load_paper_profiles(settings: QSettings) -> list[dict]:
+    """读入命名纸型；保留一个不能删除的 20×10 mm 常用规格。"""
+    default = dict(DEFAULT_PAPER_PROFILE)
+    default["saved"] = True
+    try:
+        saved = json.loads(str(settings.value("paper_profiles", "") or ""))
+    except (TypeError, ValueError):
+        saved = []
+
+    profiles = [default]
+    if not isinstance(saved, list):
+        return profiles
+    for item in saved:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name", "")).strip()
+        try:
+            width = float(item["width_mm"])
+            height = float(item["height_mm"])
+            gap = float(item.get("gap_mm", 2.0))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not name or not (5 <= width <= 80 and 5 <= height <= 80 and 0 <= gap <= 5):
+            continue
+        profile = {
+            "name": name,
+            "width_mm": width,
+            "height_mm": height,
+            "gap_mm": gap,
+            "builtin": (
+                name == default["name"]
+                and width == 20
+                and height == 10
+                and gap == default["gap_mm"]
+            ),
+            "saved": True,
+        }
+        if profile["builtin"]:
+            profiles[0] = profile
+        elif not any(p["name"].casefold() == name.casefold() for p in profiles):
+            profiles.append(profile)
+    return profiles
+
+
+def save_paper_profiles(settings: QSettings, profiles: list[dict]) -> None:
+    settings.setValue("paper_profiles", json.dumps(profiles, ensure_ascii=False))
+    settings.sync()
 
 IC_PREFIX = re.compile(r"^IC-", re.IGNORECASE)
 
@@ -330,6 +402,8 @@ def draw_label(
     painter: QPainter,
     rect: QRectF,
     slot: Slot,
+    template: str = DEFAULT_LABEL_TEMPLATE,
+    show_sequence: bool = False,
 ) -> None:
     """在 rect 内绘制标签；所有尺寸按 rect 的比例算，打印/预览共用。"""
     painter.save()
@@ -338,7 +412,13 @@ def draw_label(
     painter.fillRect(rect, Qt.white)
     painter.setPen(BLACK)
 
+    template = label_template_key(template)
     w, h = rect.width(), rect.height()
+    if template != "full" or (h > 0 and w / h >= 1.8):
+        _draw_compact_label(painter, rect, slot, template, show_sequence)
+        painter.restore()
+        return
+
     pad_x = w * 0.05
     pad_y = h * 0.055
     left = rect.x() + pad_x
@@ -351,10 +431,11 @@ def draw_label(
     tag = label_tag(slot)
     spec_parts = spec_lines(spec, slot.voltage)
     lines = [" ".join(spec_parts)] if spec_parts else []
+    if template == "pn_lcsc":
+        lines = [f"立创 {lcsc}" if lcsc else "暂无立创编号"]
 
-    # 纵向分配：料号 / 规格（封装和耐压同一行）/ 立创编号 / 格位+类型
     loc_h = inner_h * 0.16
-    lcsc_h = inner_h * 0.12 if lcsc else 0.0
+    lcsc_h = inner_h * 0.12 if lcsc and template == "full" else 0.0
     line_h = inner_h * 0.17
     spec_h = line_h * len(lines)
     max_spec_h = inner_h - loc_h - lcsc_h - inner_h * 0.34
@@ -364,50 +445,92 @@ def draw_label(
     pn_h = inner_h - loc_h - lcsc_h - spec_h
 
     pn_rect = QRectF(left, rect.y() + pad_y, inner_w, pn_h)
-    pn_font, pn_lines = _fit_wrapped(
-        text, inner_w, pn_h, pn_h * 1.1, h * 0.10
-    )
+    pn_font, pn_lines = _fit_wrapped(text, inner_w, pn_h, pn_h * 1.1, h * 0.10)
     pn_metrics = QFontMetricsF(pn_font)
     pn_line_h = max(1.0, pn_metrics.height() * 1.02)
-    pn_text_h = pn_line_h * len(pn_lines)
-    pn_y = pn_rect.y() + max(0.0, (pn_h - pn_text_h) / 2)
+    pn_y = pn_rect.y() + max(0.0, (pn_h - pn_line_h * len(pn_lines)) / 2)
     painter.save()
     painter.setClipRect(pn_rect)
     painter.setFont(pn_font)
     for line in pn_lines:
-        painter.drawText(
-            QRectF(left, pn_y, inner_w, pn_line_h),
-            Qt.AlignCenter,
-            line,
-        )
+        painter.drawText(QRectF(left, pn_y, inner_w, pn_line_h), Qt.AlignCenter, line)
         pn_y += pn_line_h
     painter.restore()
 
     y = rect.y() + pad_y + pn_h
     for line in lines:
         line_rect = QRectF(left, y, inner_w, line_h)
-        line_font = _fit_font(line, inner_w, line_h * 0.84, h * 0.09)
-        painter.setFont(line_font)
+        painter.setFont(_fit_font(line, inner_w, line_h * 0.84, h * 0.09))
         painter.drawText(line_rect, Qt.AlignCenter, line)
         y += line_h
 
-    if lcsc:
+    if lcsc and template == "full":
         lcsc_rect = QRectF(left, y, inner_w, lcsc_h)
         lcsc_text = f"立创 {lcsc}"
-        lcsc_font = _fit_font(lcsc_text, inner_w, lcsc_h * 0.85, h * 0.08)
-        painter.setFont(lcsc_font)
+        painter.setFont(_fit_font(lcsc_text, inner_w, lcsc_h * 0.85, h * 0.08))
         painter.drawText(lcsc_rect, Qt.AlignCenter, lcsc_text)
 
     bottom = QRectF(left, rect.bottom() - pad_y - loc_h, inner_w, loc_h)
-    loc_font = _font(min(h * 0.15, loc_h * 0.9), bold=True)
-    painter.setFont(loc_font)
-    painter.drawText(bottom, Qt.AlignLeft | Qt.AlignVCenter, slot.label)
-
+    loc_text = f"{slot.number} · {slot.label}" if show_sequence else slot.label
+    painter.setFont(_fit_font(loc_text, inner_w * 0.58 if tag else inner_w, loc_h * 0.9, h * 0.08))
+    painter.drawText(bottom, Qt.AlignLeft | Qt.AlignVCenter, loc_text)
     if tag and tag.upper() not in text.upper():
-        tag_font = _fit_font(tag, inner_w * 0.58, h * 0.115, h * 0.085)
-        painter.setFont(tag_font)
+        painter.setFont(_fit_font(tag, inner_w * 0.38, h * 0.115, h * 0.085))
         painter.drawText(bottom, Qt.AlignRight | Qt.AlignVCenter, tag)
     painter.restore()
+
+
+def _draw_compact_label(
+    painter: QPainter,
+    rect: QRectF,
+    slot: Slot,
+    template: str,
+    show_sequence: bool,
+) -> None:
+    """宽标签上突出料号，底部按模板放规格、立创编号和序号。"""
+    w, h = rect.width(), rect.height()
+    left = rect.x() + w * 0.05
+    inner_w = w * 0.9
+    pn = display_pn(slot.pn) or "—"
+    tag = label_tag(slot)
+    footer_h = h * 0.19 if show_sequence or tag else 0.0
+    pn_h = h * 0.55 if footer_h else h * 0.64
+    detail_h = h * 0.21 if footer_h else h * 0.28
+    pn_rect = QRectF(left, rect.y() + h * 0.02, inner_w, pn_h)
+    painter.save()
+    painter.setClipRect(pn_rect)
+    painter.setFont(_fit_font(pn, inner_w, pn_h * 0.82, h * 0.14))
+    painter.drawText(pn_rect, Qt.AlignCenter, pn)
+    painter.restore()
+
+    spec_parts = spec_lines(slot.spec, slot.voltage)
+    tolerance = re.search(r"\d+(?:\.\d+)?\s*%", slot.note)
+    if tolerance and tolerance.group().replace(" ", "") not in " ".join(spec_parts):
+        spec_parts.append(tolerance.group().replace(" ", ""))
+    lcsc = slot.lcsc.strip()
+    if template == "pn_lcsc":
+        detail = f"立创 {lcsc}" if lcsc else "暂无立创编号"
+    else:
+        details = list(spec_parts)
+        if template == "full" and lcsc:
+            details.append(f"立创 {lcsc}")
+        detail = " · ".join(details) or slot.label
+    detail_rect = QRectF(left, rect.y() + h * 0.58, inner_w, detail_h)
+    painter.save()
+    painter.setClipRect(detail_rect)
+    painter.setFont(_fit_font(detail, inner_w, detail_h * 0.9, h * 0.11))
+    painter.drawText(detail_rect, Qt.AlignCenter, detail)
+    painter.restore()
+
+    footer = QRectF(left, rect.y() + h * 0.80, inner_w, footer_h)
+    if show_sequence:
+        sequence_rect = QRectF(footer.x(), footer.y(), inner_w * 0.2, footer.height())
+        painter.setFont(_fit_font(str(slot.number), sequence_rect.width(), h * 0.15, h * 0.10))
+        painter.drawText(sequence_rect, Qt.AlignLeft | Qt.AlignVCenter, str(slot.number))
+    if tag and tag.upper() not in pn.upper():
+        tag_rect = QRectF(footer.x() + inner_w * 0.4, footer.y(), inner_w * 0.6, footer.height())
+        painter.setFont(_fit_font(tag, tag_rect.width(), h * 0.15, h * 0.10))
+        painter.drawText(tag_rect, Qt.AlignRight | Qt.AlignVCenter, tag)
 
 
 # 打印位图的超采样倍数：先在 4 倍画布上排版，再按 4×4 面积平均成打印机分辨率。
@@ -423,6 +546,8 @@ def render_label_gray(
     supersample: int = PRINT_SUPERSAMPLE,
     offset_x_mm: float = 0.0,
     offset_y_mm: float = 0.0,
+    template: str = DEFAULT_LABEL_TEMPLATE,
+    show_sequence: bool = False,
 ) -> QImage:
     """把标签渲染成 width×height 的灰度图（超采样后按面积平均）。
 
@@ -443,7 +568,7 @@ def render_label_gray(
     painter = QPainter(image)
     painter.scale(scale, scale)
     painter.translate(offset_x_mm / 25.4 * dpi, offset_y_mm / 25.4 * dpi)
-    draw_label(painter, QRectF(0, 0, width, height), slot)
+    draw_label(painter, QRectF(0, 0, width, height), slot, template, show_sequence)
     painter.end()
 
     area = scale * scale
@@ -538,16 +663,32 @@ def halftone_image(image: QImage, algorithm: str) -> QImage:
     return QImage(bytes(out), width, height, width, QImage.Format_Grayscale8).copy()
 
 
+def _prepare_usb_image(image: QImage, algorithm: str) -> QImage:
+    """USB 驱动路径按打印方向补偿左右镜像；蓝牙位图方向不变。"""
+    return halftone_image(image, algorithm).mirrored(True, False)
+
+
 class LabelPreview(QWidget):
     def __init__(self, slot: Slot, parent: QWidget | None = None):
         super().__init__(parent)
         self.slot = slot
-        self.ratio = 20 / 15
+        self.ratio = 20 / 10
+        self.template = DEFAULT_LABEL_TEMPLATE
+        self.show_sequence = False
         self.setMinimumSize(300, 240)
 
-    def update_label(self, slot: Slot, width_mm: float, height_mm: float) -> None:
+    def update_label(
+        self,
+        slot: Slot,
+        width_mm: float,
+        height_mm: float,
+        template: str = DEFAULT_LABEL_TEMPLATE,
+        show_sequence: bool = False,
+    ) -> None:
         self.slot = slot
         self.ratio = width_mm / height_mm
+        self.template = label_template_key(template)
+        self.show_sequence = show_sequence
         self.update()
 
     def paintEvent(self, _event) -> None:
@@ -568,7 +709,7 @@ class LabelPreview(QWidget):
         p.setPen(QPen(QColor("#cfd6e2"), 1))
         p.setBrush(QColor("#ffffff"))
         p.drawRect(rect)
-        draw_label(p, rect, self.slot)
+        draw_label(p, rect, self.slot, self.template, self.show_sequence)
 
 
 class LabelPanel(QWidget):
@@ -577,10 +718,20 @@ class LabelPanel(QWidget):
         self.slot = slot
         self.settings = QSettings("stockloc", "label")
         self._preconnect_tried = False
+        self._loading_paper = False
         self.setFixedWidth(300)
 
-        width = float(self.settings.value("width", 20))
-        height = float(self.settings.value("height", 15))
+        self.paper_profiles = load_paper_profiles(self.settings)
+        saved_name = str(self.settings.value("paper_profile_name", "") or "")
+        selected = next(
+            (p for p in self.paper_profiles if p["name"] == saved_name), None
+        )
+        if selected:
+            width, height, gap = selected["width_mm"], selected["height_mm"], selected["gap_mm"]
+        else:
+            width = float(self.settings.value("width", 20))
+            height = float(self.settings.value("height", 10))
+            gap = float(self.settings.value("gap", 2.0) or 0.0)
 
         self.preview = LabelPreview(slot)
         self.preview.setMinimumSize(280, 210)
@@ -601,8 +752,41 @@ class LabelPanel(QWidget):
         self.height_box.setSuffix(" mm")
         self.height_box.setFixedWidth(92)
 
+        self.gap_box = QDoubleSpinBox()
+        self.gap_box.setRange(0, 5)
+        self.gap_box.setDecimals(1)
+        self.gap_box.setSingleStep(0.5)
+        self.gap_box.setValue(gap)
+        self.gap_box.setSuffix(" mm")
+        self.gap_box.setFixedWidth(92)
+
+        self.paper_profile_combo = QComboBox()
+        self.paper_profile_combo.setMinimumWidth(140)
+        self.paper_profile_combo.currentIndexChanged.connect(self._apply_paper_profile)
+        self.save_paper_btn = QPushButton("存纸型")
+        self.save_paper_btn.clicked.connect(self._save_paper_profile)
+        self.delete_paper_btn = QPushButton("删除")
+        self.delete_paper_btn.clicked.connect(self._delete_paper_profile)
+
+        self.template_combo = QComboBox()
+        self.template_combo.setMinimumWidth(140)
+        for key, label in LABEL_TEMPLATE_CHOICES:
+            self.template_combo.addItem(label, key)
+        template = label_template_key(self.settings.value("label_template", DEFAULT_LABEL_TEMPLATE))
+        self.template_combo.setCurrentIndex(max(0, self.template_combo.findData(template)))
+        self.sequence_check = QCheckBox("显示序号")
+        self.sequence_check.setChecked(
+            str(self.settings.value("show_sequence", "false")).lower() == "true"
+        )
+
         self.swap_btn = QPushButton("交换宽高")
         self.swap_btn.clicked.connect(self._swap)
+
+        profile_row = QHBoxLayout()
+        profile_row.setSpacing(6)
+        profile_row.addWidget(self.paper_profile_combo, 1)
+        profile_row.addWidget(self.save_paper_btn)
+        profile_row.addWidget(self.delete_paper_btn)
 
         size_row = QHBoxLayout()
         size_row.setSpacing(6)
@@ -610,6 +794,11 @@ class LabelPanel(QWidget):
         size_row.addWidget(QLabel("×"))
         size_row.addWidget(self.height_box)
         size_row.addStretch(1)
+
+        template_row = QHBoxLayout()
+        template_row.setSpacing(6)
+        template_row.addWidget(self.template_combo, 1)
+        template_row.addWidget(self.sequence_check)
 
         swap_row = QHBoxLayout()
         swap_row.addWidget(self.swap_btn)
@@ -629,7 +818,10 @@ class LabelPanel(QWidget):
         size_form = QFormLayout()
         size_form.setContentsMargins(0, 0, 0, 0)
         size_form.setSpacing(8)
+        size_form.addRow("纸型", profile_row)
         size_form.addRow("尺寸", size_row)
+        size_form.addRow("间隙", self.gap_box)
+        size_form.addRow("模板", template_row)
         size_form.addRow("", swap_row)
 
         self.print_btn = QPushButton("打印")
@@ -655,16 +847,162 @@ class LabelPanel(QWidget):
         layout.addLayout(buttons)
         layout.addWidget(self.status)
 
-        for widget in (self.width_box, self.height_box):
+        self._refresh_paper_combo()
+        for widget in (self.width_box, self.height_box, self.gap_box):
             widget.valueChanged.connect(self._refresh)
             widget.valueChanged.connect(self._remember)
+        self.template_combo.currentIndexChanged.connect(self._remember_template)
+        self.sequence_check.toggled.connect(self._remember_template)
         self._refresh()
         self.refresh_printer_info()
         QTimer.singleShot(0, self._preconnect)
 
+    def _current_paper_values(self) -> dict:
+        return {
+            "width_mm": self.width_box.value(),
+            "height_mm": self.height_box.value(),
+            "gap_mm": self.gap_box.value(),
+        }
+
+    def _profile_text(self, profile: dict) -> str:
+        if profile.get("temporary"):
+            return f"当前尺寸 {profile['width_mm']:g}×{profile['height_mm']:g} mm"
+        return f"{profile['name']} · {profile['width_mm']:g}×{profile['height_mm']:g} mm"
+
+    def _refresh_paper_combo(self) -> None:
+        values = self._current_paper_values()
+        selected_name = str(self.settings.value("paper_profile_name", "") or "")
+        def matches_values(profile: dict) -> bool:
+            return (
+                abs(profile["width_mm"] - values["width_mm"]) < 0.05
+                and abs(profile["height_mm"] - values["height_mm"]) < 0.05
+                and abs(profile["gap_mm"] - values["gap_mm"]) < 0.05
+            )
+        match = next(
+            (
+                p for p in self.paper_profiles
+                if p["name"] == selected_name and matches_values(p)
+            ),
+            None,
+        ) or next((p for p in self.paper_profiles if matches_values(p)), None)
+        profiles = list(self.paper_profiles)
+        if match is None:
+            match = {
+                "name": "",
+                **values,
+                "builtin": False,
+                "saved": False,
+                "temporary": True,
+            }
+            profiles.append(match)
+
+        self._loading_paper = True
+        self.paper_profile_combo.blockSignals(True)
+        self.paper_profile_combo.clear()
+        selected_index = 0
+        for index, profile in enumerate(profiles):
+            self.paper_profile_combo.addItem(
+                self._profile_text(profile), json.dumps(profile, ensure_ascii=False)
+            )
+            if profile is match:
+                selected_index = index
+        self.paper_profile_combo.setCurrentIndex(selected_index)
+        self.paper_profile_combo.blockSignals(False)
+        self._loading_paper = False
+        self.delete_paper_btn.setEnabled(bool(match.get("saved") and not match.get("builtin")))
+        self.settings.setValue("paper_profile_name", match["name"] if match.get("saved") else "")
+
+    def _selected_paper_profile(self) -> dict | None:
+        raw = self.paper_profile_combo.currentData()
+        try:
+            profile = json.loads(str(raw or ""))
+        except (TypeError, ValueError):
+            return None
+        return profile if isinstance(profile, dict) else None
+
+    def _apply_paper_profile(self, index: int) -> None:
+        if self._loading_paper or index < 0:
+            return
+        profile = self._selected_paper_profile()
+        if not profile:
+            return
+        self._loading_paper = True
+        self.width_box.setValue(float(profile["width_mm"]))
+        self.height_box.setValue(float(profile["height_mm"]))
+        self.gap_box.setValue(float(profile["gap_mm"]))
+        self._loading_paper = False
+        self.settings.setValue("width", self.width_box.value())
+        self.settings.setValue("height", self.height_box.value())
+        self.settings.setValue("gap", self.gap_box.value())
+        active_name = profile["name"] if profile.get("saved") else ""
+        self.settings.setValue("paper_profile_name", active_name)
+        self.settings.sync()
+        self.delete_paper_btn.setEnabled(bool(profile.get("saved") and not profile.get("builtin")))
+        self._refresh()
+
+    def _save_paper_profile(self) -> None:
+        current = self._selected_paper_profile() or {}
+        default_name = current.get("name") or (
+            f"{self.width_box.value():g}×{self.height_box.value():g} mm"
+        )
+        name, ok = QInputDialog.getText(self, "保存纸型", "纸型名称", text=default_name)
+        name = name.strip()
+        if not ok or not name:
+            return
+        existing = next(
+            (p for p in self.paper_profiles if p["name"].casefold() == name.casefold()),
+            None,
+        )
+        if existing and existing.get("builtin"):
+            QMessageBox.warning(self, "名称已占用", "内置纸型不能覆盖，请换一个名称。")
+            return
+        if existing and QMessageBox.question(self, "覆盖纸型", f"「{name}」已存在，要覆盖吗？") != QMessageBox.Yes:
+            return
+        profile = {
+            "name": name,
+            **self._current_paper_values(),
+            "builtin": False,
+            "saved": True,
+        }
+        profiles = [p for p in self.paper_profiles if p["name"].casefold() != name.casefold()]
+        profiles.append(profile)
+        self.paper_profiles = profiles
+        save_paper_profiles(self.settings, [p for p in profiles if not p.get("builtin")])
+        self._refresh_paper_combo()
+        for index in range(self.paper_profile_combo.count()):
+            p = json.loads(self.paper_profile_combo.itemData(index))
+            if p.get("name") == name:
+                self.paper_profile_combo.setCurrentIndex(index)
+                break
+        self.settings.setValue("paper_profile_name", name)
+        self.settings.sync()
+
+    def _delete_paper_profile(self) -> None:
+        profile = self._selected_paper_profile()
+        if not profile or profile.get("builtin") or not profile.get("saved"):
+            return
+        if QMessageBox.question(self, "删除纸型", f"确定删除「{profile['name']}」吗？") != QMessageBox.Yes:
+            return
+        self.paper_profiles = [p for p in self.paper_profiles if p["name"] != profile["name"]]
+        save_paper_profiles(self.settings, [p for p in self.paper_profiles if not p.get("builtin")])
+        self.settings.setValue("paper_profile_name", "")
+        self._refresh_paper_combo()
+        self.settings.sync()
+
+    def _remember_template(self, *_args) -> None:
+        self.settings.setValue(
+            "label_template", label_template_key(self.template_combo.currentData())
+        )
+        self.settings.setValue("show_sequence", self.sequence_check.isChecked())
+        self.settings.sync()
+        self._refresh()
+
     def set_slot(self, slot: Slot) -> None:
         self.slot = slot
-        self.preview.update_label(slot, self.width_box.value(), self.height_box.value())
+        self.preview.update_label(
+            slot, self.width_box.value(), self.height_box.value(),
+            self.template_combo.currentData(), self.sequence_check.isChecked(),
+        )
         self.print_btn.setEnabled(bool(slot.pn.strip()))
         if slot.pn.strip():
             QTimer.singleShot(0, self._preconnect)
@@ -699,6 +1037,8 @@ class LabelPanel(QWidget):
             self.slot,
             self.width_box.value(),
             self.height_box.value(),
+            self.template_combo.currentData(),
+            self.sequence_check.isChecked(),
         )
         self._update_size_info()
 
@@ -718,8 +1058,12 @@ class LabelPanel(QWidget):
         )
 
     def _remember(self) -> None:
+        if self._loading_paper:
+            return
         self.settings.setValue("width", self.width_box.value())
         self.settings.setValue("height", self.height_box.value())
+        self.settings.setValue("gap", self.gap_box.value())
+        self._refresh_paper_combo()
         self.settings.sync()
 
     def refresh_printer_info(self) -> None:
@@ -746,6 +1090,7 @@ class LabelPanel(QWidget):
 
         if PrintSettingsDialog(self).exec() == QDialog.Accepted:
             self.settings.sync()
+            self.gap_box.setValue(float(self.settings.value("gap", self.gap_box.value()) or 0.0))
             self.refresh_printer_info()
             self._update_size_info()
             self._preconnect_tried = False
@@ -760,6 +1105,8 @@ class LabelPanel(QWidget):
         offset_y = float(self.settings.value("offset_y", 0.0) or 0.0)
         copies = max(1, int(self.settings.value("copies", 1) or 1))
         halftone = self._current_halftone()
+        template = label_template_key(self.template_combo.currentData())
+        show_sequence = self.sequence_check.isChecked()
 
         if transport == "usb":
             from .printer_link import get_printer_link
@@ -797,7 +1144,10 @@ class LabelPanel(QWidget):
             error_hint = "检查打印机电源、USB 线和系统打印队列。"
 
             def send() -> None:
-                self._print_usb(name, dpi, offset_x, offset_y, copies, halftone)
+                self._print_usb(
+                    name, dpi, offset_x, offset_y, copies, halftone,
+                    template, show_sequence,
+                )
 
         else:
             address = str(self.settings.value("ble_address", ""))
@@ -828,6 +1178,8 @@ class LabelPanel(QWidget):
                     offset_x_mm=offset_x,
                     offset_y_mm=offset_y,
                     halftone=halftone,
+                    template=template,
+                    show_sequence=show_sequence,
                 )
             except Exception as exc:  # noqa: BLE001 - 缺 lzokay 等依赖
                 QMessageBox.critical(self, "打印失败", f"蓝牙打印组件加载失败：{exc}")
@@ -864,6 +1216,7 @@ class LabelPanel(QWidget):
 
         session = get_ble_session()
         session.job_finished.connect(self._ble_job_finished, Qt.UniqueConnection)
+        session.job_sent.connect(self._ble_job_sent, Qt.UniqueConnection)
         session.job_retry.connect(self._ble_job_retry, Qt.UniqueConnection)
         self._print_target = target
         self._print_dpi = dpi
@@ -879,6 +1232,10 @@ class LabelPanel(QWidget):
             self._print_ok(message)
         else:
             self._print_failed(message)
+
+    def _ble_job_sent(self, message: str) -> None:
+        if self.print_btn.text() == "正在打印…":
+            self.status.setText(message)
 
     def _ble_job_retry(self, attempt: int) -> None:
         if self.print_btn.text() == "正在打印…":
@@ -903,8 +1260,10 @@ class LabelPanel(QWidget):
         self.print_btn.setEnabled(True)
         self.settings_btn.setEnabled(True)
         self.print_btn.setText("打印")
-        self.status.setText("打印失败")
-        QMessageBox.critical(self, "打印失败", f"{message}\n\n{self._print_hint}")
+        uncertain = "结果无法确认" in message or "未收到打印机完成确认" in message
+        title = "打印结果待确认" if uncertain else "打印失败"
+        self.status.setText(title)
+        QMessageBox.critical(self, title, f"{message}\n\n{self._print_hint}")
 
     def _print_usb(
         self,
@@ -914,6 +1273,8 @@ class LabelPanel(QWidget):
         offset_y_mm: float,
         copies: int,
         halftone: str = DEFAULT_HALFTONE,
+        template: str = DEFAULT_LABEL_TEMPLATE,
+        show_sequence: bool = False,
     ) -> None:
         info = QPrinterInfo.printerInfo(name)
         if info.isNull():
@@ -922,6 +1283,8 @@ class LabelPanel(QWidget):
         printer.setPrinterName(name)
         if not printer.isValid():
             raise RuntimeError(f"打印机「{name}」不可用，任务已取消。")
+        # 份数由下方 newPage() 循环控制，关闭驱动侧重复份数。
+        printer.setCopyCount(1)
 
         printer.setResolution(dpi)
         want_w = self.width_box.value()
@@ -934,7 +1297,7 @@ class LabelPanel(QWidget):
         label_w = want_w / 25.4 * dpi
         label_h = want_h / 25.4 * dpi
         page_mm = printer.pageLayout().pageSize().size(QPageSize.Millimeter)
-        # 驱动没接受 20×15 的纸张时，按真实尺寸居中画，别把标签拉变形
+        # 驱动没接受所选纸张尺寸时，按真实尺寸居中画，别把标签拉变形
         if abs(page_mm.width() - want_w) > 1 or abs(page_mm.height() - want_h) > 1:
             label_w = min(label_w, rect.width())
             label_h = min(label_h, rect.height())
@@ -950,7 +1313,7 @@ class LabelPanel(QWidget):
         # 和蓝牙打印共用同一套超采样：先把标签画在 4 倍画布上再平均成灰度。
         # auto 保留灰度交给驱动做半色调；其它算法先自己转成 1bit。
         key = halftone_key(halftone)
-        image = halftone_image(
+        image = _prepare_usb_image(
             render_label_gray(
                 self.slot,
                 max(1, int(round(label_w))),
@@ -958,6 +1321,8 @@ class LabelPanel(QWidget):
                 dpi,
                 offset_x_mm=offset_x_mm,
                 offset_y_mm=offset_y_mm,
+                template=template,
+                show_sequence=show_sequence,
             ),
             key,
         )
@@ -976,7 +1341,14 @@ class LabelPanel(QWidget):
 
 
 
-def make_preview_pixmap(slot: Slot, width_mm: float, height_mm: float, dpi: int = 300) -> QPixmap:
+def make_preview_pixmap(
+    slot: Slot,
+    width_mm: float,
+    height_mm: float,
+    dpi: int = 300,
+    template: str = DEFAULT_LABEL_TEMPLATE,
+    show_sequence: bool = False,
+) -> QPixmap:
     """给外部（截图/自检）用：把标签渲染成图片。"""
     w = int(round(width_mm / 25.4 * dpi))
     h = int(round(height_mm / 25.4 * dpi))
@@ -986,6 +1358,6 @@ def make_preview_pixmap(slot: Slot, width_mm: float, height_mm: float, dpi: int 
     image.setDotsPerMeterY(dpm)
     image.fill(Qt.white)
     painter = QPainter(image)
-    draw_label(painter, QRectF(0, 0, w, h), slot)
+    draw_label(painter, QRectF(0, 0, w, h), slot, template, show_sequence)
     painter.end()
     return QPixmap.fromImage(image)

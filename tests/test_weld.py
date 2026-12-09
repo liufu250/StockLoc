@@ -22,6 +22,7 @@ from stockloc.weld import (
     rows_from_pcbdata,
     rows_from_scraped,
     side_label,
+    split_faces,
     split_refs,
 )
 
@@ -262,6 +263,43 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(rows[0].refs, ["R1", "R2"])
         self.assertEqual(rows[0].value, "2.7K")
         self.assertEqual(rows[0].footprint, "R0603")
+
+
+class SplitFacesTest(unittest.TestCase):
+    """一行里正反面都有位号的贴片行，拆成两面两行（各认各的）。"""
+
+    @staticmethod
+    def row(top, bottom, qty=None, footprint="0402", key="k"):
+        return WeldRow(
+            top_refs=list(top),
+            bottom_refs=list(bottom),
+            value="1kΩ 详情",
+            footprint=footprint,
+            bom_qty=qty,
+            key=key,
+        )
+
+    def test_cross_face_row_becomes_one_row_per_face(self) -> None:
+        rows = split_faces([self.row(["C10"], ["C8"], qty=2)])
+        self.assertEqual(len(rows), 2)
+        got = sorted((tuple(row.top_refs), tuple(row.bottom_refs)) for row in rows)
+        self.assertEqual(got, [((), ("C8",)), (("C10",), ())])
+        self.assertEqual({row.face for row in rows}, {SIDE_TOP, SIDE_BOTTOM})
+        # 两面的 key 还是原来那一行：点原生「已焊接」勾选框点的是同一行
+        self.assertEqual({row.key for row in rows}, {"k"})
+
+    def test_usage_is_split_across_the_two_faces(self) -> None:
+        rows = split_faces([self.row(["R7"], ["R62", "R2", "R6"], qty=4)])
+        self.assertEqual(sum(row.usage for row in rows), 4)
+        self.assertEqual(sorted(row.usage for row in rows), [1, 3])
+
+    def test_single_face_and_through_hole_rows_are_kept(self) -> None:
+        single = self.row(["C2"], [])
+        through = self.row(["J1"], ["J1"], footprint="HDR-2.54")
+        rows = split_faces([single, through])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1].refs, ["J1", "J1"])
+        self.assertFalse(rows[1].face)
 
 
 class RecommendOrderTest(unittest.TestCase):

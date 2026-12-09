@@ -26,6 +26,8 @@ def render_mono(
     offset_y_mm: float = 0.0,
     supersample: int = PRINT_SUPERSAMPLE,
     halftone: str = "auto",
+    template: str = "pn_spec",
+    show_sequence: bool = False,
 ) -> tuple[bytes, int, int]:
     """按打印机 dpi 渲染 1bit 位图。TSPL 里 0=黑、1=白。"""
     width = max(8, int(round(width_mm / 25.4 * dpi)))
@@ -41,6 +43,8 @@ def render_mono(
             supersample=supersample,
             offset_x_mm=offset_x_mm,
             offset_y_mm=offset_y_mm,
+            template=template,
+            show_sequence=show_sequence,
         ),
         halftone,
     )
@@ -96,6 +100,8 @@ def build_job(
     offset_x_mm: float = 0.0,
     offset_y_mm: float = 0.0,
     halftone: str = "auto",
+    template: str = "pn_spec",
+    show_sequence: bool = False,
 ) -> TsplJob:
     raster, width_bytes, height = render_mono(
         slot,
@@ -106,6 +112,8 @@ def build_job(
         offset_x_mm=offset_x_mm,
         offset_y_mm=offset_y_mm,
         halftone=halftone,
+        template=template,
+        show_sequence=show_sequence,
     )
     payload = tspl_payload(width_mm, height_mm, dpi, gap_mm, copies, raster, width_bytes, height)
     return TsplJob(payload=payload, width_bytes=width_bytes, height=height, dpi=dpi)

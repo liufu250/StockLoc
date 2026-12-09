@@ -24,14 +24,17 @@ if sys.platform == "win32":
     os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 
 TAB_NAMES = [
+    "首页",
     "库存查询",
     "库位图",
     "变动记录",
-    "BOM 分析",
+    "备料",
     "立创在线",
     "焊接",
-    "入库",
+    "购买订单入库",
     "待入库",
+    "待购买",
+    "设置",
 ]
 
 # 示例数据只占了 A 盒前 4 行多，出图时格子空一半不好看。这里补满剩下的格位，
@@ -250,7 +253,7 @@ def main(argv: list[str]) -> int:
     win.map.focus_cell(box.id, 2, 3)
     snap("map.png", f"库位图 · {win.map.meta.text()}")
 
-    # 4) BOM 分析：根件 PCB-CTRL-V1，投入 20（能看出缺料）
+    # 4) 备料：根件 PCB-CTRL-V1，投入 20（能看出缺料）
     win.tabs.setCurrentWidget(win.bom)
     app.processEvents()
     win.bom.root.setCurrentText("PCB-CTRL-V1")
@@ -260,7 +263,7 @@ def main(argv: list[str]) -> int:
     win.bom._archive_board("控制板 V2", source="BOM_CTRL_V2.xlsx", root="PCB-CTRL-V1")
     for _ in range(4):
         app.processEvents()
-    snap("bom.png", f"BOM 分析 · {win.bom.summary.text()}")
+    snap("bom.png", f"备料 · {win.bom.summary.text()}")
 
     win.close()
     return 0

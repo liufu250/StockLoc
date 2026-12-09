@@ -66,8 +66,8 @@ def dump(store: Store) -> dict:
     }
     boards = {}
     for r in store.conn.execute(
-        "SELECT uid, name, created_at, root, source, kind, rows_json, image_sha1"
-        " FROM bom_boards WHERE uid<>'' ORDER BY id"
+        "SELECT uid, name, created_at, root, source, kind, rows_json, image_sha1,"
+        " files_json, assembly_json FROM bom_boards WHERE uid<>'' ORDER BY id"
     ):
         item = {
             "name": r["name"],
@@ -77,6 +77,8 @@ def dump(store: Store) -> dict:
             "kind": r["kind"] or "bom",
             "rows_json": r["rows_json"] or "[]",
             "image": r["image_sha1"] or "",
+            "files": store.files_from_json(r["files_json"] or "{}"),
+            "assembly": store.assembly_from_text(r["assembly_json"] or "{}"),
         }
         boards[r["uid"]] = item
     weld = {
@@ -207,7 +209,8 @@ def _apply_box(store: Store, op: dict) -> None:
     if kind in ("create", "adopt"):
         if _blocked(store, op):
             return
-        payload = op["new"] or {}
+        payload = dict(op["new"] or {})
+        payload.setdefault("storage_type", "散料")
         existing = store.conn.execute(
             "SELECT id FROM boxes WHERE uid=?", (uid,)
         ).fetchone()
@@ -221,7 +224,8 @@ def _apply_box(store: Store, op: dict) -> None:
         else:
             store.conn.execute(
                 "INSERT INTO boxes(name, rows, cols, blocks, cell_w, cell_h,"
-                " photo, rect, note, quad, uid) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                " photo, rect, note, quad, storage_type, uid)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 [payload.get(name) for name in BOX_FIELDS] + [uid],
             )
         _set_clock(store, op, "*")
@@ -438,6 +442,18 @@ def _apply_board(store: Store, op: dict) -> None:
         except (ValueError, TypeError):
             rows_json = "[]"
     image_sha1 = str(payload.get("image") or "")
+    # 附件：老客户端（不认识 files）写回来时没有这个键 —— 那就保持本机现有的，
+    # 别把本机已经上传的制版 / 坐标抹掉；键在（哪怕是空对象）才按它覆盖。
+    raw_files = payload.get("files", MISSING)
+    files = _board_files(store, raw_files) if raw_files is not MISSING else None
+    # 装配进度同理：老客户端不认识 assembly，写回来时没有这个键 —— 保留本机进度；
+    # 键在（哪怕是空对象）才按它覆盖（空对象 = 对方「装配重置」过）。
+    raw_assembly = payload.get("assembly", MISSING)
+    assembly = (
+        None
+        if raw_assembly is MISSING
+        else store.assembly_from_text(raw_assembly)
+    )
     exists = store.conn.execute(
         "SELECT id, image_sha1 FROM bom_boards WHERE uid=?", (uid,)
     ).fetchone()
@@ -445,20 +461,34 @@ def _apply_board(store: Store, op: dict) -> None:
     created_at = str(payload.get("created_at") or "")
     root = str(payload.get("root") or "")
     source = str(payload.get("source") or "")
-    board_kind = "weld" if str(payload.get("kind") or "") == "weld" else "bom"
+    raw_kind = str(payload.get("kind") or "")
+    board_kind = raw_kind if raw_kind in ("weld", "fab") else "bom"
     if exists is None:
         store.conn.execute(
             "INSERT INTO bom_boards(name, created_at, root, source, kind, rows_json,"
-            " image, image_sha1, uid) VALUES(?,?,?,?,?,?,NULL,?,?)",
-            (name, created_at, root, source, board_kind, rows_json, image_sha1, uid),
+            " image, image_sha1, uid, files_json, assembly_json)"
+            " VALUES(?,?,?,?,?,?,NULL,?,?,?,?)",
+            (
+                name,
+                created_at,
+                root,
+                source,
+                board_kind,
+                rows_json,
+                image_sha1,
+                uid,
+                json.dumps(files or {}, ensure_ascii=False),
+                json.dumps(assembly or {}, ensure_ascii=False, sort_keys=True),
+            ),
         )
         _set_clock(store, op, "*")
         return
-    # 已有的档案：不要用空的 image_sha1 盖掉本机已经有图的板（对方可能只是还没传图）
+    # 已有的档案：不要用空的 image_sha1 盖掉本机已经有图的板（对方可能只是还没传图）；
+    # 附件同理：对方没给 files 就保留本机这份（老客户端写回的快照里没这个键）
     keep_sha1 = str(exists["image_sha1"] or "")
     store.conn.execute(
         "UPDATE bom_boards SET name=?, created_at=?, root=?, source=?, kind=?,"
-        " rows_json=?, image_sha1=? WHERE uid=?",
+        " rows_json=?, image_sha1=?, files_json=?, assembly_json=? WHERE uid=?",
         (
             name,
             created_at,
@@ -467,10 +497,30 @@ def _apply_board(store: Store, op: dict) -> None:
             board_kind,
             rows_json,
             image_sha1 or keep_sha1,
+            (
+                json.dumps(files, ensure_ascii=False)
+                if files is not None
+                else store.conn.execute(
+                    "SELECT files_json FROM bom_boards WHERE uid=?", (uid,)
+                ).fetchone()["files_json"]
+            ),
+            (
+                json.dumps(assembly, ensure_ascii=False, sort_keys=True)
+                if assembly is not None
+                else store.conn.execute(
+                    "SELECT assembly_json FROM bom_boards WHERE uid=?", (uid,)
+                ).fetchone()["assembly_json"]
+            ),
             uid,
         ),
     )
     _set_clock(store, op)
+
+
+def _board_files(store: Store, raw) -> dict[str, dict]:
+    """附件表规范化：对方可能只给了角色和 sha1，缺的字段补空。"""
+    text = raw if isinstance(raw, str) else json.dumps(raw or {})
+    return store.files_from_json(text)
 
 
 def _apply_weld(store: Store, op: dict) -> None:

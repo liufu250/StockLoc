@@ -21,6 +21,12 @@ data/device*.json
 data/mobile_server*.json
 data/weld_state.json
 data/weld_state.json.tmp
+data/weld_html.json
+data/weld_html.json.tmp
+data/weld_html-*.json
+data/weld_html-*.json.tmp
+data/board_html/
+data/board_files/
 data/jlc_cache.json
 data/jlc_cache.json.tmp
 data/buy_list.json
@@ -63,3 +69,14 @@ data/mobile/
 # 宣传截图/临时库的中间产物（随时可重跑生成）
 .promo_tmp/
 .tmp_test/
+
+# 3D ��Ⱦ������ͼ����ʱ������ py tools/_check_board3d.py ���ɣ�
+data/_3d_samples/
+# 官网 / 宣传素材（体积大、可由 tools 重跑生成，不入库）
+docs/官网/
+docs/宣传页/shots/
+docs/宣传页/video/
+docs/宣传页/宣传图/
+mobile_app/test/promo/
+.openchamber/
+.tmp_hprt.html

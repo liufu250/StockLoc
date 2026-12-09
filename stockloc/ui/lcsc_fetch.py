@@ -45,6 +45,7 @@ except Exception:
 
 from ..lcsc_cny import (
     LcscQuote,
+    card_quotes,
     normalize_code,
     parse_item_detail,
     parse_ladder_lines,
@@ -105,6 +106,87 @@ ITEM_JS = r"""
 _MAX_TRIES = 8
 _RETRY_MS = 800
 _SETTLE_MS = 900
+# 搜索页一页 30 条；比价只看「按销量」前两页（60 条），够覆盖常见的便宜料，
+# 再多也不会更便宜——越往后是几乎没人买的型号。
+CARD_PAGE_SIZE = 30
+CARD_PAGES = 2
+
+# 点一下「销量」把结果按销量排序（默认是「综合排序」，里面混着贵的料）。
+SORT_JS = r"""
+(() => {
+  for (const el of document.querySelectorAll("div")) {
+    if ((el.textContent || "").trim() !== "销量") continue;
+    if (!/cursor-pointer/.test((el.className || "").toString())) continue;
+    el.click();
+    return "1";
+  }
+  return "0";
+})()
+"""
+
+
+def page_js(page: int) -> str:
+    """点搜索结果的分页按钮（``page`` 从 1 开始）。"""
+    return rf"""
+(() => {{
+  const want = "{int(page)}";
+  for (const a of document.querySelectorAll("a")) {{
+    if ((a.textContent || "").trim() !== want) continue;
+    if (!/size-\[32px\]/.test((a.className || "").toString())) continue;
+    a.click();
+    return "1";
+  }}
+  for (const li of document.querySelectorAll("li")) {{
+    if ((li.textContent || "").trim() !== want) continue;
+    (li.querySelector("a") || li).click();
+    return "1";
+  }}
+  return "0";
+}})()
+"""
+
+# 搜索页：整页卡片一次读出来（编号 / 商品 ID / 型号 / 品牌 / 封装 / 类目 / 特征 /
+# 价格梯度）。价格梯度就是商城真价，读到它就不必再一颗颗开商品页。
+CARDS_JS = r"""
+(() => {
+  const cards = [];
+  const seen = new Set();
+  for (const a of document.querySelectorAll("a[href]")) {
+    const href = a.getAttribute("href") || "";
+    const m = href.match(/item\.szlcsc\.com\/(\d+)\.html/);
+    if (!m || seen.has(m[1])) continue;
+    let card = a, best = null;
+    for (let i = 0; i < 14 && card; i += 1) {
+      const t = card.textContent || "";
+      if (/C\d{4,}/.test(t)) {
+        const labels = Array.from(card.querySelectorAll("label"))
+          .filter((l) => /^\d+\+$/.test((l.textContent || "").trim()));
+        if (labels.length) { best = card; break; }
+        if (!best) best = card;
+      }
+      card = card.parentElement || null;
+    }
+    if (!best) continue;
+    seen.add(m[1]);
+    const tiers = [];
+    for (const lab of best.querySelectorAll("label")) {
+      const start = (lab.textContent || "").trim();
+      if (!/^\d+\+$/.test(start)) continue;
+      let price = null;
+      for (const cell of Array.from((lab.parentElement || lab).children)) {
+        const mm = (cell.textContent || "").trim().match(/^[￥¥](\d+(?:\.\d+)?)$/);
+        if (mm) { price = parseFloat(mm[1]); break; }
+      }
+      if (price) tiers.push([parseInt(start.replace("+", ""), 10), price]);
+    }
+    const text = (best.textContent || "").replace(/\s+/g, " ").trim();
+    const code = (text.match(/编号C\d{4,}/) || [""])[0].replace("编号", "");
+    if (!code || !tiers.length) continue;
+    cards.push({ pid: m[1], code: code, tiers: tiers, text: text.slice(0, 1200) });
+  }
+  return JSON.stringify({ cards: cards.slice(0, 40) });
+})()
+"""
 
 
 class LcscFetcher(QObject):
@@ -124,6 +206,8 @@ class LcscFetcher(QObject):
     finished = Signal()
     statusText = Signal(str)
     progress = Signal(int, int, str)  # 已完成 / 总数 / 当前料号
+    # 整页搜索结果：{"query": 关键词, "cards": [{code,pid,tiers,text}, …]}
+    cardsReady = Signal(object)
 
     def __init__(
         self,
@@ -139,7 +223,13 @@ class LcscFetcher(QObject):
         self._codes: list[str] = []
         self._queue: list[str] = []
         self._current = ""
-        self._stage = "idle"  # idle / search / item
+        self._stage = "idle"  # idle / search / item / cards
+        self._queries: list[str] = []
+        self._qdone = 0
+        self._cards: list[dict] = []
+        self._page = 1
+        self._pages = 0
+        self._sorted = True
         self._pid = ""
         self._card_text = ""
         self._detail: dict = {}
@@ -304,10 +394,38 @@ class LcscFetcher(QObject):
             return
         self._next()
 
+    def search(self, queries: list[str], *, raw: bool = False) -> None:
+        """搜一批关键词，把**整页卡片**连同价格梯度交回去（``cardsReady``）。
+
+        这是比价的主路径：一页卡片就有整页候选的商城真价，不用再一颗颗开商品页
+        （几十颗要几十秒）。``raw`` 只给测试/调试用：直接把关键词当 URL 片段。
+        """
+        batch = [str(q or "").strip() for q in queries or []]
+        batch = [q for q in batch if q]
+        self._queries = batch
+        self._qdone = 0
+        self._stopped = False
+        self._stage = "cards" if batch else "idle"
+        if not batch:
+            self.finished.emit()
+            return
+        self._search_next()
+        return
+
+    def _poll_cards(self) -> None:
+        """（内部）等页面渲染完再读卡片；由 ``_load`` 之后的定时器驱动。"""
+        if self._stopped or self._stage != "cards":
+            return
+        if not self._sorted and self._page == 1:
+            self._sort_and_page()
+            return
+        self._read_page()
+
     def stop(self) -> None:
         self._stopped = True
         self._codes = []
         self._queue = []
+        self._queries = []
         self._stage = "idle"
         self.finished.emit()
 
@@ -315,6 +433,7 @@ class LcscFetcher(QObject):
         self._stopped = True
         self._codes = []
         self._queue = []
+        self._queries = []
         self._stage = "idle"
         if self._owns_view and self._view is not None:
             try:
@@ -322,6 +441,108 @@ class LcscFetcher(QObject):
             except Exception:
                 pass
         self._view = None
+
+    def _search_next(self) -> None:
+        if self._stopped:
+            return
+        if self._qdone >= len(self._queries):
+            self._stage = "idle"
+            self.finished.emit()
+            return
+        query = self._queries[self._qdone]
+        self._current = query
+        self._cards = []
+        self._page = 1
+        self._pages = 0
+        self._sorted = False
+        self.statusText.emit(f"正在搜立创：{query}")
+        self.progress.emit(self._qdone, len(self._queries), query)
+        self._tries = 0
+        self._load(SEARCH_URL.format(code=query.replace(" ", "%20")))
+
+    def _sort_and_page(self) -> None:
+        """先把结果切到「销量」排序，再读当前页卡片。"""
+        self._run_js(SORT_JS, self._after_sort)
+
+    def _after_sort(self, result) -> None:
+        if self._stopped or self._stage != "cards":
+            return
+        self._sorted = str(result or "").strip() not in ("", "0", "None", "null")
+        QTimer.singleShot(_SETTLE_MS, self._read_page)
+
+    def _read_page(self) -> None:
+        if self._stopped or self._stage != "cards":
+            return
+        self._run_js(CARDS_JS, self._on_cards)
+
+    def _on_cards(self, result) -> None:
+        if self._stopped or self._stage != "cards":
+            return
+        data = None
+        if isinstance(result, str) and result:
+            try:
+                data = json.loads(result)
+            except ValueError:
+                data = None
+        cards = (data or {}).get("cards") if isinstance(data, dict) else None
+        if not cards:
+            if self._pages:
+                self._finish_query()  # 第一页有了、这页空着：按已读到的收尾
+                return
+            self._retry_or_fail("立创搜索页还没有结果（页面没打开、改版或被限流）")
+            return
+        # 卡片上的价就是商城真价：顺手写进缓存，后面「查立创价」不用再开商品页
+        for quote in card_quotes(cards, fetched_at=self._now()):
+            self._store_cache(quote)
+        self._collect_cards(cards)
+        self._pages += 1
+        self._tries = 0  # 这一页读到了，下一页重新给满重试次数
+        if self._pages >= CARD_PAGES:
+            self._finish_query()
+            return
+        self._page += 1
+        self._click_page(retries=3)
+
+    def _click_page(self, retries: int = 3) -> None:
+        """点分页按钮；按钮还没渲染出来时重试几次，别把第二页丢了。"""
+        if self._stopped or self._stage != "cards":
+            return
+
+        def after(result) -> None:
+            if self._stopped or self._stage != "cards":
+                return
+            if str(result or "").strip() in ("1", "2", "li2"):
+                QTimer.singleShot(_SETTLE_MS, self._read_page)
+                return
+            if retries > 0:
+                QTimer.singleShot(_RETRY_MS, lambda: self._click_page(retries - 1))
+                return
+            # 实在点不动：按已读到的这一页收尾
+            self.statusText.emit(f"立创第 {self._page} 页点不开，按已读到的收尾")
+            self._finish_query()
+
+        self._run_js(page_js(self._page), after)
+
+    def _collect_cards(self, cards) -> None:
+        """把这一页的卡片按编号并进 ``self._cards``（同一编号只留第一条）。"""
+        seen = {str(card.get("code") or "").upper() for card in self._cards}
+        for card in cards:
+            code = str(card.get("code") or "").upper()
+            if not code or code in seen:
+                continue
+            seen.add(code)
+            self._cards.append(card)
+
+    def _finish_query(self) -> None:
+        """一个关键词的（前两页）卡片都读完了：一起交回去，再搜下一个词。"""
+        cards = list(self._cards)
+        self._cards = []
+        if cards:
+            self.cardsReady.emit(
+                {"query": self._current, "cards": cards, "sorted": self._sorted}
+            )
+        self._qdone += 1
+        self._search_next()
 
     def _next(self) -> None:
         if self._stopped:
@@ -340,17 +561,28 @@ class LcscFetcher(QObject):
         self._load(SEARCH_URL.format(code=self._current))
 
     def _poll(self) -> None:
-        if self._stopped or self._stage not in ("search", "item"):
+        if self._stopped or self._stage not in ("search", "item", "cards"):
             return
         if self._stage == "search":
             self._run_js(PID_JS % json.dumps(self._current), self._on_pid)
+        elif self._stage == "cards":
+            self._poll_cards()
         else:
             self._run_js(ITEM_JS, self._on_item)
 
     def _retry_or_fail(self, reason: str) -> None:
         self._tries += 1
         if self._tries <= _MAX_TRIES:
-            QTimer.singleShot(_RETRY_MS, self._poll)
+            if self._stage == "cards":
+                QTimer.singleShot(_RETRY_MS, self._poll_cards)
+            else:
+                QTimer.singleShot(_RETRY_MS, self._poll)
+            return
+        if self._stage == "cards":
+            # 一页没搜到不算失败：跳过这个关键词，继续下一个
+            self.statusText.emit(f"{reason}：{self._current}")
+            self._qdone += 1
+            self._search_next()
             return
         self._fail(reason)
 
@@ -435,9 +667,14 @@ class LcscFetcher(QObject):
 
 __all__ = [
     "CACHE_NAME",
+    "CARD_PAGE_SIZE",
+    "CARD_PAGES",
+    "CARDS_JS",
     "ITEM_JS",
     "LcscFetcher",
     "NO_WEB_TEXT",
     "PID_JS",
+    "SORT_JS",
+    "page_js",
     "parse_ladder_rows",
 ]

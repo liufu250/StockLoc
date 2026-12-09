@@ -1,4 +1,4 @@
-"""3D 点元件 → 左侧清单高亮 / 滚到 BOM 行 / 清筛选 / 防回环。"""
+﻿"""3D 点元件 → 左侧清单高亮 / 滚到 BOM 行 / 清筛选 / 防回环。"""
 
 from __future__ import annotations
 
@@ -58,7 +58,8 @@ class Click3DTest(unittest.TestCase):
     def _pick(self, ref: str, t: float) -> None:
         """走新的页面主动回传路径（boardRef → on_board_ref）。"""
         self.page.on_board_ref(ref, t)
-        QTest.qWait(50)
+        # 回传走 30ms 防抖：整机跑测试时进程可能被卡住，等宽裕一点再断言
+        QTest.qWait(300)
 
     def test_pick_selects_scrolls_and_flashes_once(self) -> None:
         calls = []
@@ -147,3 +148,4 @@ class Click3DTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

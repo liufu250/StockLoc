@@ -19,10 +19,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QPainter  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
+from stockloc import assembly  # noqa: E402
 from stockloc import weld as wl  # noqa: E402
 from stockloc.store import Store  # noqa: E402
+from stockloc.weld_html import HtmlSourceStore, html_path  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -67,6 +69,22 @@ def _png(width: int, height: int, box: tuple[int, int, int, int] | None) -> byte
 
 def png_data_url(**kwargs) -> str:
     return "data:image/png;base64," + base64.b64encode(png_bytes(**kwargs)).decode("ascii")
+
+
+HEADERS = [
+    "已焊接", "顶层位号", "底层位号", "参数",
+    "元件型号", "元件封装", "立创编号", "用量",
+]
+
+
+def scraped_row(value: str, footprint: str, refs: str, qty: int) -> dict:
+    """页面表格里的一行（和立创焊接辅助的列顺序一致）。"""
+    return {
+        "cells": ["", refs, "", value, value, footprint, "", f"使用:{qty}"],
+        "checked": False,
+        "has_check": True,
+        "key": f"{value}-{refs}",
+    }
 
 
 def raw_data_url(data: bytes) -> str:
@@ -295,6 +313,129 @@ class BomPageBoardTest(unittest.TestCase):
         self.assertFalse(self.page._load_board(board_id))
 
 
+class BomHomeModeTest(unittest.TestCase):
+    """「跟着首页」那一栏：列首页的板、点一块就载入、改数量写回装配记录。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["STOCKLOC_SETTINGS_DIR"] = str(Path(self.tmp.name) / "settings")
+        self.store = Store(Path(self.tmp.name) / "boards.db")
+        from stockloc.ui.bom_page import BomPage
+
+        self.first = self.store.add_bom_board(
+            "控制板", [("PCB-A", "10K-0603", 4)], root="PCB-A"
+        )
+        self.second = self.store.add_bom_board(
+            "灯板", [("LED-A", "LED-0603", 8)], root="LED-A"
+        )
+        self.weld_only = self.store.add_bom_board(
+            "焊接板", [{"top": ["R1"], "value": "10K"}], kind="weld"
+        )
+        self.page = BomPage(self.store)
+
+    def tearDown(self):
+        self.page.close()
+        self.page.deleteLater()
+        _app.processEvents()
+        self.store.conn.close()
+        self.tmp.cleanup()
+        os.environ.pop("STOCKLOC_SETTINGS_DIR", None)
+
+    def _labels(self) -> list:
+        return [
+            self.page.board_list.item(i).text()
+            for i in range(self.page.board_list.count())
+        ]
+
+    def _click(self, board_id: int) -> None:
+        for row in range(self.page.board_list.count()):
+            item = self.page.board_list.item(row)
+            if int(item.data(Qt.UserRole) or 0) == board_id:
+                self.page._on_board_activated(item)
+                for _ in range(4):
+                    _app.processEvents()
+                return
+        raise AssertionError(f"板子表里没有 {board_id}")
+
+    def test_board_list_shows_home_boards_and_their_counts(self):
+        labels = self._labels()
+        self.assertEqual(len(labels), 3)
+        # 顺序按首页（这里没挑过 = 全摆，按档案时间倒序），内容逐条对
+        control = self._label_of(self.first)
+        self.assertIn("控制板", control)
+        self.assertIn("×1", control)
+        self.assertIn("1 行", control)
+        self.assertIn("只有焊接位号", self._label_of(self.weld_only))
+
+    def _label_of(self, board_id: int) -> str:
+        for row in range(self.page.board_list.count()):
+            item = self.page.board_list.item(row)
+            if int(item.data(Qt.UserRole) or 0) == board_id:
+                return item.text()
+        raise AssertionError(f"板子表里没有 {board_id}")
+
+    def test_clicking_a_board_loads_it_and_runs_analysis(self):
+        self._click(self.second)
+        self.assertEqual(self.page._board_id, self.second)
+        self.assertIsNotNone(self.page.analysis)
+        self.assertEqual(self.page.analysis.root, "LED-A")
+        self.assertIn("LED-0603", [row.pn for row in self.page.analysis.needs])
+
+    def test_qty_comes_from_the_assembly_record_and_writes_back(self):
+        self.store.set_bom_board_assembly(self.first, assembly.set_qty({}, 3))
+        self._click(self.first)
+        self.assertEqual(self.page.qty.value(), 3)
+        self.assertEqual(self.page.analysis.qty, 3)
+        changed = []
+        self.page.assemblyChanged.connect(lambda: changed.append(1))
+        self.page.qty.setValue(5)
+        self.assertEqual(changed, [1])
+        self.assertEqual(assembly.board_qty(self.store.bom_board_assembly(self.first)), 5)
+        self.assertIn("×5", self._label_of(self.first))
+
+    def test_weld_only_board_explains_why_it_cannot_be_analysed(self):
+        self._click(self.weld_only)
+        self.assertTrue(self.page.board_hint.isVisibleTo(self.page))
+        self.assertIn("只有焊接位号", self.page.board_hint.text())
+
+    def test_board_list_follows_home_shown_boards(self):
+        from stockloc.ui.home_page import _settings
+
+        _settings().setValue("shown", str(self.second))
+        _settings().sync()
+        self.page.refresh()
+        self.assertEqual(self._labels(), ["灯板　×1　1 行"])
+
+    def test_home_jump_returns_to_home_mode_and_selects_the_board(self):
+        self.page.mode.changed.emit(1)
+        _app.processEvents()
+        self.assertEqual(self.page._mode, "import")
+        self.assertTrue(self.page.load_for_home(self.second, qty=2))
+        for _ in range(4):
+            _app.processEvents()
+        self.assertEqual(self.page._mode, "home")
+        self.assertEqual(self.page._board_id, self.second)
+        self.assertEqual(self.page.qty.value(), 2)
+        self.assertEqual(assembly.board_qty(self.store.bom_board_assembly(self.second)), 2)
+        self.assertTrue(self.page.board_list.isVisibleTo(self.page))
+        self.assertIn("×2", self._label_of(self.second))
+
+    def test_import_mode_switches_the_two_sets_of_controls(self):
+        self.page.mode.changed.emit(1)
+        _app.processEvents()
+        self.assertEqual(self.page._mode, "import")
+        self.assertFalse(self.page.board_list.isVisibleTo(self.page))
+        self.assertTrue(self.page.import_btn.isVisibleTo(self.page))
+        self.assertTrue(self.page.library_btn.isVisibleTo(self.page))
+        self.assertEqual(self.page.qty_label.text(), "投入数量")
+        self.page.mode.changed.emit(0)
+        _app.processEvents()
+        self.assertEqual(self.page._mode, "home")
+        self.assertTrue(self.page.board_list.isVisibleTo(self.page))
+        self.assertFalse(self.page.import_btn.isVisibleTo(self.page))
+        self.assertEqual(self.page.qty_label.text(), "要焊几块")
+
+
 class LibraryDialogTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -464,7 +605,7 @@ class WeldPageArchiveTest(unittest.TestCase):
     def _fake_web(self, payload: str):
         page = self.page
 
-        class FakeWeb:
+        class FakeWeb(QWidget):
             calls = 0
 
             def evaluate_js(self, script, callback=None):
@@ -473,6 +614,7 @@ class WeldPageArchiveTest(unittest.TestCase):
                     callback({"success": True, "result": payload})
 
         page._web = FakeWeb()
+        page.stack.addWidget(page._web)
         page._using_web2 = True
         return page._web
 
@@ -678,6 +820,241 @@ class WeldPageArchiveTest(unittest.TestCase):
             self.page.open_board_library()
         self.assertEqual(len(self.page._rows), 2)
         self.assertEqual(self.page._archived_board_id, board.id)
+
+    # ---- 3D 跟着板子库换：档案记着当初的 HTML 就重新打开，不然放板图 ----
+    def _html(self, name: str = "board.html") -> Path:
+        file = Path(self.tmp.name) / name
+        file.write_text("<html><body>3D</body></html>", encoding="utf-8")
+        return file
+
+    def test_html_source_is_remembered_per_board(self):
+        html = self._html()
+        self.page._path = str(html)
+        self._load()
+        self.assertTrue(self.page._board_key)
+        saved = HtmlSourceStore(html_path(self.store.path))
+        self.assertEqual(saved.get(self.page._board_key), str(html))
+
+    def test_load_board_reopens_the_same_html(self):
+        html = self._html()
+        self.page._path = str(html)
+        self._load()
+        board = self.store.bom_boards(kind="weld")[0]
+        # 现在右边换成另一块板的 HTML 了：再挑回这份档案就该把它的 HTML 打开
+        self.page._path = str(self._html("other.html"))
+        self.page._rows = []
+        self.page._board_key = ""
+        opened = []
+
+        def fake_open(path):
+            opened.append(path)
+            self.page._path = str(path)
+
+        with mock.patch.object(self.page, "open_path", fake_open):
+            self.assertTrue(self.page.load_board(board.id))
+        self.assertEqual(opened, [str(html)])
+        self.assertIn(board.name, self.page._load_note)
+
+    def test_open_path_keeps_the_expected_board_prefix(self):
+        """真走 open_path（会 _reset_board_state）：核对用的标识前缀不能丢。"""
+        html = self._html()
+        self.page._path = str(html)
+        self._load()
+        board = self.store.bom_boards(kind="weld")[0]
+        key = self.page._board_key
+        other = Path(self.tmp.name) / "another.html"
+        other.write_text("<html></html>", encoding="utf-8")
+        self.page._path = str(other)
+        self.page._html_store.set(key, str(html), board.uid)
+        with mock.patch.object(
+            self.page, "_ensure_web", lambda: self.page.stack
+        ), mock.patch.object(self.page, "_load_via_http", lambda _f: None):
+            self.assertTrue(self.page.load_board(board.id))
+        self.assertEqual(self.page._path, str(html))
+        self.assertEqual(self.page._expect_board_prefix, key[:10])
+        self.assertEqual(self.page._expect_board_id, board.id)
+
+    def test_load_board_without_html_shows_its_picture(self):
+        self._load()
+        board = self.store.bom_boards(kind="weld")[0]
+        self.store.set_bom_board_image(board.id, png_bytes())
+        web = self._fake_web('{"tables": []}')
+        self.page._path = str(self._html("old.html"))
+        self.page._timer.start()
+        self.assertTrue(self.page.load_board(board.id))
+        # 右边换成这块板自己的板图，而不是继续留着上一块板的 3D
+        self.assertTrue(self.page._archive_mode)
+        self.assertTrue(self.page._picture_view.has_picture())
+        self.assertIs(self.page.stack.currentWidget(), self.page._picture_view)
+        self.assertFalse(self.page._timer.isActive())
+        # 上一块板的页面还在，但不能拿它去覆盖刚载入的清单
+        web.calls = 0
+        self.page._scrape()
+        self.assertEqual(web.calls, 0)
+        self.assertEqual(len(self.page._rows), 2)
+        self.assertEqual(len(self.store.bom_boards(kind="weld")), 1)
+
+    def test_load_board_without_html_or_picture_shows_a_hint(self):
+        self._load()
+        board = self.store.bom_boards(kind="weld")[0]
+        self.assertTrue(self.page.load_board(board.id))
+        self.assertFalse(self.page._picture_view.has_picture())
+        self.assertIs(self.page.stack.currentWidget(), self.page._picture_view)
+        self.assertIn("打开立创焊接 HTML", self.page.status.text())
+
+    def test_load_board_that_has_html_again_switches_back_to_3d(self):
+        """先挑了一块只有板图的板，再挑回有 Html 的那块：右边要切回 3D。"""
+        self._load()
+        board = self.store.bom_boards(kind="weld")[0]
+        web = self._fake_web('{"tables": []}')
+        # 切到板图模式（模拟刚挑了另一块没有 Html 的板）
+        self.page._show_archive_picture(board, list(self.page._rows))
+        self.assertIs(self.page.stack.currentWidget(), self.page._picture_view)
+        # 这份档案记着 Html，而且右边正好开着它
+        html = self._html()
+        self.page._path = str(html)
+        self.page._html_store.set(self.page._board_key, str(html))
+        self.assertTrue(self.page.load_board(board.id))
+        self.assertIs(self.page.stack.currentWidget(), web)
+        self.assertFalse(self.page._archive_mode)
+        self.assertTrue(self.page._timer.isActive())
+        self.assertEqual(len(self.page._rows), 2)
+
+    def test_load_board_clears_the_previous_board_checkmarks(self):
+        self._load()
+        self.page._welded.add("C1")
+        board = self.store.bom_boards(kind="weld")[0]
+        self.assertTrue(self.page.load_board(board.id))
+        self.assertNotIn("C1", self.page._welded)
+
+    def test_load_board_finds_html_by_archive_name(self):
+        """老档案没记着 HTML：exports 里的同名 Html 就当它的 3D 来源。"""
+        self._load()
+        board = self.store.bom_boards(kind="weld")[0]
+        key = self.page._board_key
+        self.assertEqual(self.page._html_store.get(key), "")
+        exports = Path(self.tmp.name) / "exports"
+        exports.mkdir()
+        html = exports / f"{board.name}.html"
+        html.write_text("<html></html>", encoding="utf-8")
+        self.page._rows = []
+        self.page._board_key = ""
+        opened = []
+
+        def fake_open(path):
+            opened.append(path)
+            self.page._path = str(path)
+
+        with mock.patch.object(self.page, "open_path", fake_open):
+            self.assertTrue(self.page.load_board(board.id))
+        self.assertEqual(opened, [str(html)])
+        # 老档案只有来源里的标识前缀：核对就按前缀比
+        self.assertEqual(self.page._expect_board_prefix, key[:10])
+        self.assertEqual(self.page._expect_board_id, board.id)
+
+    def test_load_board_opens_the_html_brought_down_from_cloud(self):
+        """云端补下来的 Html 只知道 uid（还没在页面上认过标识）：也能打开。"""
+        self._load()
+        board = self.store.bom_boards(kind="weld")[0]
+        key = self.page._board_key
+        html = self._html("from_cloud.html")
+        HtmlSourceStore(html_path(self.store.path)).set_file(board.uid, str(html))
+        self.page._path = str(self._html("other.html"))
+        self.page._rows = []
+        self.page._board_key = ""
+        opened = []
+
+        def fake_open(path):
+            opened.append(path)
+            self.page._path = str(path)
+
+        with mock.patch.object(self.page, "open_path", fake_open):
+            self.assertTrue(self.page.load_board(board.id))
+        self.assertEqual(opened, [str(html)])
+        self.assertEqual(self.page._expect_board_prefix, key[:10])
+        self.assertEqual(self.page._expect_board_id, board.id)
+
+    def test_board_key_is_not_invented_from_archive_rows(self):
+        """页面就停在这块板上时别按档案行瞎算标识：勾选是按页面算的标识存的。"""
+        self._load()
+        board = self.store.bom_boards(kind="weld")[0]
+        html = self._html("live.html")
+        HtmlSourceStore(html_path(self.store.path)).set_file(board.uid, str(html))
+        self.page._reset_board_state()
+        self.page._path = str(html)
+        self._fake_web(json.dumps({"tables": []}))
+        self.assertTrue(self.page.load_board(board.id))
+        # 先空着，等页面读到 BOM 自己算
+        self.assertEqual(self.page._board_key, "")
+        self.assertTrue(self.page._expect_board_prefix)
+
+    def test_legacy_archive_restores_progress_by_key_prefix(self):
+        """老档案只有 10 位前缀：进度是按完整标识存的，认回来才能接着焊。"""
+        self._load()
+        board = self.store.bom_boards(kind="weld")[0]
+        full = self.page._board_key
+        token = self.page._row_token(self.page._rows[0])
+        # 有库位的行：勾了库位才算「已焊接」（见 _sync_welded）
+        self.store.set_weld_record(
+            full,
+            {
+                "solder": [
+                    {
+                        "token": token,
+                        "box": self.box,
+                        "row": 0,
+                        "col": 0,
+                        "before": 20,
+                        "used": 0,
+                    }
+                ]
+            },
+        )
+        # 抹掉「哪个 HTML」的记录，只剩档案来源里那 10 位前缀
+        HtmlSourceStore(html_path(self.store.path)).drop(full)
+        self.page._reset_board_state()
+        self.page._rows = []
+        self.page._board_key = ""
+        self.assertTrue(self.page.load_board(board.id))
+        self.assertEqual(self.page._board_key, full)
+        self.assertIn(token, self.page._welded)
+
+    def test_html_with_another_board_falls_back_to_picture(self):
+        """记下来的 HTML 里装的是别的板：核对后不能把清单留在别的板上。"""
+        self._load()
+        board = self.store.bom_boards(kind="weld")[0]
+        key = self.page._board_key
+        self.store.set_bom_board_image(board.id, png_bytes())
+        html = self._html("other.html")
+        # 模拟 load_board 打开这份 HTML 之后的状态（页面刚换、还没读到 BOM）
+        self.page._reset_board_state()
+        self.page._path = str(html)
+        self.page._expect_board_prefix = key[:10]
+        self.page._expect_board_id = board.id
+        payload = json.dumps(
+            {
+                "tables": [
+                    {
+                        "headers": HEADERS,
+                        "rows": [scraped_row("4K7", "R0805", "R9", 1)],
+                    }
+                ]
+            }
+        )
+        self.page._scrape_done(self.page._gen, payload)
+        self.assertTrue(self.page._archive_mode)
+        self.assertTrue(self.page._picture_view.has_picture())
+        self.assertIs(self.page.stack.currentWidget(), self.page._picture_view)
+        self.assertEqual(self.page._archived_board_id, board.id)
+        self.assertEqual(len(self.page._rows), 2)
+        self.assertEqual(self.page._bad_html.get(board.id), str(html))
+        # 下一次再挑这块板：别再打开这份 HTML 了
+        opened = []
+        with mock.patch.object(
+            self.page, "open_path", lambda path: opened.append(path)
+        ):
+            self.assertTrue(self.page.load_board(board.id))
+        self.assertEqual(opened, [])
 
 
 if __name__ == "__main__":

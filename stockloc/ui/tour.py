@@ -70,13 +70,24 @@ def _settings() -> QSettings:
     return QSettings("stockloc", "tour")
 
 
+# 页签改过名的页面：教程「已看过」的标记还留在旧名字下面，认回来免得又问一次。
+RENAMED_PAGES = {"备料": "BOM 分析"}
+
+
 def already_seen(page_name: str) -> bool:
-    return bool(_settings().value(f"seen/{page_name}", False, bool))
+    keys = [page_name]
+    old = RENAMED_PAGES.get(page_name)
+    if old:
+        keys.append(old)
+    return any(bool(_settings().value(f"seen/{key}", False, bool)) for key in keys)
 
 
 def mark_seen(page_name: str) -> None:
     s = _settings()
     s.setValue(f"seen/{page_name}", True)
+    old = RENAMED_PAGES.get(page_name)
+    if old:  # 旧名字也记上：万一回退版本，别又弹一遍
+        s.setValue(f"seen/{old}", True)
     s.sync()
 
 
@@ -429,9 +440,10 @@ class TourController(QObject):
 def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
     """按操作顺序返回每页的教程步骤。
 
-    顺序：库位图（建盒子/识图）→ 库存查询 → BOM 分析 → 待购买 → 入库 → 待入库
-          → 立创在线 → 焊接 → 变动记录。
+    顺序：首页（一块板从备料到焊完）→ 库位图（建盒子/识图）→ 库存查询 → 备料
+          → 待购买 → 购买订单入库 → 待入库 → 立创在线 → 焊接 → 变动记录。
     """
+    home = win.home
     m = win.map
     inv = win.inventory
     bom = win.bom
@@ -441,6 +453,28 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
     on = win.online
     weld = win.weld
     log = win.stock_log
+
+    home_steps = [
+        TourStep(home, _w(home, "library_btn"),
+                 "首页顶上「板子库…」看所有存过的板子：上传文件、重命名、删除。"
+                 "板子库随库存一起同步，换台电脑也是同一份。", click=True),
+        TourStep(home, _w(home, "steps_host"),
+                 "每块板一张一样大的卡。第一张是「+」：点它从板子库挑一块板放到首页；"
+                 "卡片右上「✕」只是把它从首页移走（档案和库存都不动），全移走也行。"),
+        TourStep(home, _w(home, "steps_host"),
+                 "卡上五步：备料 → 待购买 → 待入库 → 元件盒 → 焊接。每行开头是编号和标题，"
+                 "中间是这一步的数字，行尾「✓」打勾、「↗」跳到那一页。"
+                 "「备料」跳过去会先把这块板的 BOM 自动导入再分析；在备料页点「加入待购买」之后，"
+                 "「待购买」那一步会自动打勾。双击这一行打开详细页，列出这一步要准备哪些元件盒，"
+                 "页底可以「跳转」或「取消跳转」。不必按顺序来，先做后面那一步再回头也行。"),
+        TourStep(home, _w(home, "boxes_scroll"),
+                 "卡头右上「要焊几块」：同一份 BOM 焊 3 块就填 3，需求数量按它 ×N。"
+                 "「⋯」里是文件（3D版图 / BOM / 制版 / 坐标，能上传也能把文件拖进去）、"
+                 "装配完成、装配重置。数字按现在的库存和待入库现算，入库后回来就变。"),
+        TourStep(home, _w(home, "boxes_scroll"),
+                 "焊完在卡头「⋯ → 装配完成」：五步一起打勾并记下时间；"
+                 "「装配重置」只清勾选（要焊几块留着），库存、焊接进度和板子档案都不动。"),
+    ]
 
     map_steps = [
         TourStep(m, _w(m, "combo"),
@@ -495,17 +529,16 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
     ]
 
     bom_steps = [
-        TourStep(bom, _w(bom, "import_btn"),
-                 "点「导入 BOM…」：每行「父件, 子件, 用量」（支持多层），"
-                 "或两列「料号, 数量」；Excel / CSV 直接读。"
-                 "表格很乱就在导入窗口点「AI 解析」整理成完整字段。", click=True),
-        TourStep(bom, _w(bom, "library_btn"),
-                 "每份导入的 BOM 都会按「板子名」存一份档案（名字可重复，按时间区分）。"
-                 "点「板子库…」看卡片：双击载入接着分析；焊接辅助读到的板子也在这里，"
-                 "开 3D 预览时会自动截板图，纯 BOM 导入的没有图。",
+        TourStep(bom, _w(bom, "mode"),
+                 "备料有两种入口：「跟着首页」直接选首页上摆着的板子，"
+                 "「导入 BOM」是自己导入一份 BOM（「导入 BOM…」和「板子库…」在那边）。",
                  click=True),
-        TourStep(bom, _w(bom, "root"),
-                 "选「根件料号」，下面填「投入数量」。", click=True),
+        TourStep(bom, _w(bom, "board_list"),
+                 "「跟着首页」这一栏列的就是首页那几块板（板名、要焊几块、几行料），"
+                 "点一块就载入它的 BOM 并分析；灰掉的只有焊接位号，没有父件/子件用料。",
+                 click=True),
+        TourStep(bom, _w(bom, "qty"),
+                 "「要焊几块」改了会写回这块板，首页卡头那个数字跟着变。", click=True),
         TourStep(bom, _w(bom, "run_btn"),
                  "点「运行分析」：电阻/电容按「值-封装」（如 10K-0603）匹配库存，"
                  "芯片按型号匹配。", click=True),
@@ -571,25 +604,23 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
     ]
 
     buy_steps = [
+        TourStep(buy, _w(buy, "board_list"),
+                 "左边按板子分组：首页摆了哪几块板这里就列哪几块（首页加的板会自动出现），"
+                 "每块板后面的数字是它有几项缺口。点一块板只看它的料，"
+                 "点「全部板子」回到整张清单。"),
         TourStep(buy, _w(buy, "lcsc_btn"),
                  "BOM 页「加入待购买」把缺口带到这里。勾选要买的行，点「查立创价」："
                  "按料号/型号自动对到同值同封装的立创料，写入 C 编号、单价和立创库存；"
                  "阻容要值+封装对上，芯片要型号主体一致，低置信度不会自动写。", click=True),
+        TourStep(buy, _w(buy, "cheapest_btn"),
+                 "想省钱就点「找最便宜（立创）」：先把性能对不上的候选筛掉，"
+                 "再搜立创结果页——一页卡片就带整页候选的商城阶梯价，"
+                 "按这一行真要花多少钱挑最便宜的那颗；已有编号也会重新挑。"
+                 "右键单行可以只找一颗，或看候选自己挑。", click=True),
         TourStep(buy, _w(buy, "table"),
-                 "表格里可直接改采购数、手填立创编号或淘宝价（区间价取下限），"
-                 "「最低价」自动取两个价里便宜的那个，「金额」= 采购数 × 最低价；"
+                 "表格里可直接改采购数、手填立创编号或备注；"
+                 "「立创小计」按实买数量 × 落档单价算，缺口小于起订量时按起订量买；"
                  "勾选列最上面的表头勾选框可以全选/取消全选。"),
-        TourStep(buy, _w(buy, "taobao_btn"),
-                 "点「淘宝询价…」：内嵌淘宝搜索页里登录一次，点「读这一页价格」，"
-                 "选中一条点「填选中价」写回；双击一条打开商品页，按要买的数量看单价和运费，"
-                 "回来填上运费就算出实付。读不到可以「浏览器打开」自己看，回来双击「淘宝价」手填。",
-                 click=True),
-        TourStep(buy, _w(buy, "auto_btn"),
-                 "要一次查很多行就点「淘宝自动询价」：勾选要查的行（没勾就查所有还缺淘宝价的行），"
-                 "开始前没登录淘宝会先停在登录页，扫码或「账号密码登录」后自动开始；"
-                 "一行一行读，只写值和封装都对得上的价，对不上留空。默认「稳妥」节奏：同一个词只查一次，"
-                 "每 6 行歇一会儿；验证码太勤就把节奏调慢，连续 3 次会自动停，失败的行可以「重试失败的」。",
-                 click=True),
         TourStep(buy, _w(buy, "pending_btn"),
                  "到货后勾选这些行，点「加入待入库（勾选）」：数量一起带过去，状态改「已到货」；"
                  "再到「待入库」页核对，去库位图双击格子完成入库。", click=True),
@@ -615,8 +646,9 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
         TourStep(weld, _w(weld, "panel.library_btn"),
                  "读到一块板的 BOM 会自动存进「板子库…」（名字 + 时间），"
                  "顺手把 3D 画面里的板图截下来存进这份档案；"
-                 "下次点它就能不开立创页面直接看这块板要焊什么；"
-                 "BOM 分析页的板子库也读同一份档案。", click=True),
+                 "挑另一块板时程序会重新打开它的立创 Html，右边 3D 跟着换成"
+                 "这块板（Html 不在了就放它的板图，换台电脑同步时会自动补下来）；"
+                 "备料页的板子库也读同一份档案。", click=True),
         TourStep(weld, _w(weld, "stack"),
                  "中间仍是立创原生界面：3D / 简图、已焊接勾选、搜索、顶层/底层切换。"),
         TourStep(weld, _w(weld, "stack"),
@@ -647,6 +679,7 @@ def build_tours(win) -> list[tuple[QWidget, list[TourStep]]]:
     ]
 
     return [
+        (home, home_steps),
         (m, map_steps),
         (inv, inventory_steps),
         (bom, bom_steps),

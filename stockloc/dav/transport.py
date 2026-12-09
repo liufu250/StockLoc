@@ -22,6 +22,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 import platform
 import re
 import socket
@@ -29,8 +30,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 
+from ..board_files import source_prefix
 from ..ops import (
     MISSING,
     OP_SCHEMA_VERSION,
@@ -44,12 +47,15 @@ from ..ops import (
     encode_value,
 )
 from ..replay import apply_ops
+from ..weld_html import HtmlSourceStore, html_path
 from .client import DavClient, DavConflict, DavError, DavNotFound
 from .config import DavSettings, normalize_base_url, normalize_library
-from .state import SyncState, state_path
+from .state import HTML_DELETED, HTML_MARKED, SyncState, state_path
 
 SEGMENT_MAX_OPS = 500
 SEGMENT_MAX_BYTES = 256 * 1024
+# 单份离线 Html 的上限：一块板十几 MB，超过这个多半是导出时把整片拼板都塞进去了
+HTML_MAX_BYTES = 40 * 1024 * 1024
 SEGMENT_RE = re.compile(r"^(\d{6,})\.jsonl(\.gz)?$")
 DEVICE_RE = re.compile(r"^[0-9a-f]{12}$")
 HLC_RE = re.compile(r"^\d{13}-\d{4}-[0-9a-f]{12}$")
@@ -113,6 +119,8 @@ class SyncResult:
     unrecognized: int = 0
     board_images_uploaded: int = 0
     board_images_fetched: int = 0
+    board_html_uploaded: int = 0
+    board_html_fetched: int = 0
     need_upgrade: bool = False
     manifest_ok: bool = True
     devices: dict[str, int] = field(default_factory=dict)
@@ -133,6 +141,10 @@ class SyncResult:
             parts.append(
                 f"板图 上{self.board_images_uploaded}/下{self.board_images_fetched}"
             )
+        if self.board_html_uploaded or self.board_html_fetched:
+            parts.append(
+                f"3D版图 上{self.board_html_uploaded}/下{self.board_html_fetched}"
+            )
         if self.errors:
             parts.append(f"{len(self.errors)} 个错误")
         if self.warnings:
@@ -150,6 +162,8 @@ class SyncResult:
             "unrecognized": int(self.unrecognized),
             "board_images_uploaded": int(self.board_images_uploaded),
             "board_images_fetched": int(self.board_images_fetched),
+            "board_html_uploaded": int(self.board_html_uploaded),
+            "board_html_fetched": int(self.board_html_fetched),
             "need_upgrade": bool(self.need_upgrade),
             "devices": {key: int(value) for key, value in self.devices.items()},
             "warnings": list(self.warnings)[:20],
@@ -318,6 +332,8 @@ class DavTransport:
                 self._pull(result)
             # 板图走独立的内容寻址通道：op 只带 sha1，字节在这里补（不阻塞 op 同步）
             self._sync_board_images(result)
+            # 离线立创 Html（能画出真 3D 的那份）也上云：按档案 uid 一份
+            self._sync_board_html(result)
             if compact:
                 self._compact(result)
             # manifest 最后写：段列表已经包含压实后的 .gz 名字
@@ -389,8 +405,9 @@ class DavTransport:
             self.state.log(f"上传板图 {uploaded} 张")
             result.board_images_uploaded = uploaded
 
-        # 拉取：本机只有 sha1、没有字节的板图
+        # 拉取：本机只有 sha1、没有字节的板图 / 附件（同一张内容寻址表）
         missing = self.store.missing_board_images()
+        missing.update(self.store.missing_board_files())
         if not missing:
             return
         fetched = 0
@@ -442,6 +459,107 @@ class DavTransport:
         except DavError as exc:
             result.warnings.append(f"上传板图 {sha1[:8]} 失败：{exc}")
             return False
+
+    # ---------------- 离线立创 Html（3D 版图，按档案 uid） ----------------
+    @property
+    def html_rel(self) -> str:
+        """``stockloc/<库>/board-html``：库标识就在路径里，别的库看不到。"""
+        return f"{self.root}/board-html"
+
+    def _sync_board_html(self, result: SyncResult) -> None:
+        """先读远端目录，再逐块对账。只有显式恢复可以覆盖远端删除标记。"""
+        boards = self.store.bom_boards()
+        if not boards:
+            return
+        try:
+            self._retry(lambda: self.client.ensure_collection(self.html_rel))
+            entries = self._retry(lambda: self.client.propfind(self.html_rel, depth=1))
+        except DavError as exc:
+            result.warnings.append(f"3D 版图通道不可用：{exc}")
+            return
+        remote = {entry.name for entry in entries if not entry.is_dir}
+        sources = HtmlSourceStore(html_path(self.store.path))
+        deleted = sources.deleted_uids()
+        restored = sources.restored_uids()
+        folder = Path(self.store.path).parent.resolve() / "board_html"
+        for board in boards:
+            self._check_cancel()
+            uid = board.uid
+            if not re.fullmatch(r"[\w.-]+", uid):  # 远端 op 里的 uid 也必须是单个文件名
+                continue
+            prefix = source_prefix(board)
+            target = folder / f"{uid}.html"
+            rel = f"{self.html_rel}/{uid}"
+            present = target.name in remote
+            marked = f"{uid}.deleted" in remote
+            last = self.state.board_html.get(uid)
+            deletion_seen = last in (HTML_MARKED, HTML_DELETED)
+            restore = uid in restored
+            try:
+                if uid in deleted and not deletion_seen:
+                    if not marked:
+                        self._retry(lambda: self.client.put(rel + ".deleted", b""))
+                        marked = True
+                    self.state.board_html[uid] = HTML_MARKED
+                if marked and not restore:
+                    # 只有发布删除的一方清正文；失败后只补这一步，不重发标记。
+                    if present and self.state.board_html.get(uid) == HTML_MARKED:
+                        self._retry(lambda: self.client.delete(rel + ".html"))
+                    sources.drop_uid(uid, prefix)
+                    self.state.board_html[uid] = HTML_DELETED
+                    # 只清按 uid 命名的本机缓存，不删用户登记的源文件。
+                    if folder.resolve() == folder:
+                        target.unlink(missing_ok=True)
+                    continue
+
+                # 已确认的删除不是新指令：对端恢复后以下载为准。v1 来源按前缀找。
+                source = sources.find_by_uid(uid) if restore else None
+                if not restore and not deletion_seen:
+                    source = sources.find_by_uid(uid) or sources.find(prefix, uid)
+                if source:
+                    self._push_board_html(uid, source[1], restore, marked, sources, result)
+                elif present and not restore:
+                    if folder.resolve() != folder:
+                        raise OSError(f"缓存目录指向其它位置：{folder}")
+                    data = self._retry(lambda: self.client.get(rel + ".html"))
+                    folder.mkdir(parents=True, exist_ok=True)
+                    tmp = target.with_name(target.name + ".tmp")
+                    tmp.write_bytes(data)
+                    os.replace(tmp, target)
+                    sources.set_file(uid, str(target))
+                    sources.clear_restored(uid)  # 补回远端文件不是本机的显式重传
+                    self.state.board_html[uid] = hashlib.sha1(data).hexdigest()
+                    result.board_html_fetched += 1
+            except (DavError, OSError) as exc:
+                result.warnings.append(f"同步 3D 版图 {uid[:8]} 失败：{exc}")
+        if result.board_html_uploaded:
+            self.state.log(f"上传 3D 版图 {result.board_html_uploaded} 份")
+        if result.board_html_fetched:
+            self.state.log(f"补齐 3D 版图 {result.board_html_fetched} 份")
+
+    def _push_board_html(
+        self, uid: str, file: Path, restore: bool, marked: bool,
+        sources: HtmlSourceStore, result: SyncResult,
+    ) -> None:
+        size = file.stat().st_size
+        if size > HTML_MAX_BYTES:
+            result.warnings.append(
+                f"{file.name} 有 {size // (1024 * 1024)} MB，超过上限没上传"
+                "（换台电脑只能看到板图）"
+            )
+            return
+        data = file.read_bytes()
+        sha1 = hashlib.sha1(data).hexdigest()
+        if not restore and self.state.board_html.get(uid) == sha1:
+            return
+        rel = f"{self.html_rel}/{uid}"
+        self._retry(lambda: self.client.put(rel + ".html", data))
+        if marked:  # 仅显式恢复能走到这里，先传成功再撤标记
+            self._retry(lambda: self.client.delete(rel + ".deleted"))
+        if restore:
+            sources.clear_restored(uid)
+        self.state.board_html[uid] = sha1
+        result.board_html_uploaded += 1
 
     # ---------------- 发布 ----------------
     def _publish(self, result: SyncResult) -> None:
@@ -794,6 +912,14 @@ class DavTransport:
                 new.get("rows_json", "[]"), (str, list)
             ):
                 raise _Corrupt("板子档案的 rows_json 既不是字符串也不是数组")
+            if isinstance(new, dict) and not isinstance(
+                new.get("files", {}), (dict, str)
+            ):
+                raise _Corrupt("板子档案的 files 既不是对象也不是字符串")
+            if isinstance(new, dict) and not isinstance(
+                new.get("assembly", {}), (dict, str)
+            ):
+                raise _Corrupt("板子档案的 assembly 既不是对象也不是字符串")
         if tbl == "weld":
             if field_name not in ("", "record"):
                 raise _Corrupt("weld 只有 record 字段")

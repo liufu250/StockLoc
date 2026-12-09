@@ -17,11 +17,15 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from stockloc import board_files
 from stockloc.dav import DavSettings, build_transport
-from stockloc.ops import encode_key, encode_value
+from stockloc.dav import transport as transport_module
+from stockloc.ops import MISSING, encode_key, encode_value
 from stockloc.replay import apply_ops, assert_same, dump, op_rows
 from stockloc.store import Store
+from stockloc.weld_html import HtmlSourceStore, html_path
 
 # tests/test_dav_transport.py 里的假 WebDAV 服务器（同进程、同协议边界）
 from tests.test_dav_transport import FakeDav
@@ -111,6 +115,16 @@ class BoardWriteTest(BoardOpBase):
             self.store.conn.execute("SELECT COUNT(*) FROM ops").fetchone()[0], before
         )
 
+    def test_fab_board_replays_without_inventing_bom_rows(self):
+        board_id = self.store.add_bom_board("光板", [], kind="fab")
+        self.store.set_bom_board_file(board_id, "fab", "光板.zip", b"Gerber")
+        board = self.store.bom_board(board_id)
+        target = self.extra()
+        self.replay_into(target)
+        copied = target.bom_board_by_uid(board.uid)
+        self.assertEqual((copied.kind, copied.rows, copied.files), ("fab", 0, board.files))
+        self.assertEqual(target.bom_board_items(copied.id), [])
+
     def test_board_image_is_content_addressed(self):
         board_id = self.store.add_bom_board("灯板", board_rows())
         sha1 = "ab" * 20
@@ -193,8 +207,8 @@ class DavBoardSyncTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
         self.server = FakeDav(self.base / "webdav")
-        self.a = Store(self.base / "a.db")
-        self.b = Store(self.base / "b.db")
+        self.a = Store(self.base / "device-a" / "stock.db")
+        self.b = Store(self.base / "device-b" / "stock.db")
 
     def tearDown(self):
         for store in (self.a, self.b):
@@ -274,6 +288,319 @@ class DavBoardSyncTest(unittest.TestCase):
         again = self.transport(self.b).sync_once()
         self.assertEqual(again.board_images_fetched, 1)
         self.assertEqual(self.b.bom_board_image(copied.id), b"\x89PNG-fake")
+
+    # ---- 离线 Html（真 3D 的来源）也上云，按库标识分目录 ----
+    def test_board_html_travels_under_its_library(self):
+        board_id = self.a.add_bom_board("灯板", board_rows(), kind="weld")
+        board = self.a.bom_board(board_id)
+        html = self.base / "灯板.html"
+        html.write_text("<html>3D</html>", encoding="utf-8")
+        HtmlSourceStore(html_path(self.a.path)).set(
+            "c7acca52adf77161", str(html), board.uid
+        )
+
+        result = self.transport(self.a).sync_once()
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(result.board_html_uploaded, 1)
+        # 远端路径带着库标识（home）：别的库是另一个目录，看不到这份
+        stored = (
+            self.server.root / "stockloc" / "home" / "board-html" / f"{board.uid}.html"
+        )
+        self.assertTrue(stored.is_file())
+        self.assertEqual(stored.read_bytes(), b"<html>3D</html>")
+
+        # 内容没变：下一轮不再重传（十几 MB 的东西不能每轮都发）
+        again = self.transport(self.a).sync_once()
+        self.assertEqual(again.board_html_uploaded, 0)
+
+        # 另一台电脑：同步时把 Html 补到本地，记进 sources（按 uid）
+        pulled = self.transport(self.b).sync_once()
+        self.assertTrue(pulled.ok, pulled.errors)
+        self.assertEqual(pulled.board_html_fetched, 1)
+        b_sources = HtmlSourceStore(html_path(self.b.path))
+        found = b_sources.find_by_uid(board.uid)
+        self.assertIsNotNone(found)
+        self.assertEqual(
+            found[1], self.b.path.parent / "board_html" / f"{board.uid}.html"
+        )
+        self.assertEqual(found[1].read_bytes(), b"<html>3D</html>")
+        # 补下来之后不再重复拉，也不把它当「本机新文件」传回去
+        again = self.transport(self.b).sync_once()
+        self.assertEqual(again.board_html_fetched, 0)
+        self.assertEqual(again.board_html_uploaded, 0)
+
+    def test_board_files_travel_with_the_board(self):
+        """BOM / 制版 / 坐标这些附件也按 sha1 走板图通道，换台电脑补得下来。"""
+        board_id = self.a.add_bom_board("灯板", board_rows(), kind="weld")
+        self.a.set_bom_board_file(board_id, "bom", "bom.csv", b"parent,child,qty\n")
+        self.a.set_bom_board_file(
+            board_id, "fab", "fab.zip", b"PK\x03\x04 fake gerber"
+        )
+        board = self.a.bom_board(board_id)
+        result = self.transport(self.a).sync_once()
+        self.assertTrue(result.ok, result.errors)
+        self.transport(self.b).sync_once()
+        copied = self.b.bom_board_by_uid(board.uid)
+        self.assertIsNotNone(copied)
+        self.assertEqual(sorted(copied.files), ["bom", "fab"])
+        self.assertEqual(copied.files["bom"]["name"], "bom.csv")
+        self.assertEqual(
+            self.b.bom_board_file(copied.id, "fab")[1], b"PK\x03\x04 fake gerber"
+        )
+
+    def test_html_removal_and_explicit_same_file_restore_across_two_devices(self):
+        board = self.a.bom_board(self.a.add_bom_board("光板", [], kind="fab"))
+        original = self.base / "原始导出.html"
+        original.write_bytes(b"<html>board</html>")
+        board_files.set_html(self.a, board, original)
+        self.assertEqual(self.transport(self.a).sync_once().board_html_uploaded, 1)
+        self.assertEqual(self.transport(self.b).sync_once().board_html_fetched, 1)
+        copied = self.b.bom_board_by_uid(board.uid)
+        cache = board_files.html_of(self.b, copied)
+        self.assertEqual(cache.read_bytes(), original.read_bytes())
+        remote = self.server.root / "stockloc" / "home" / "board-html" / cache.name
+        marker = remote.with_suffix(".deleted")
+
+        self.assertTrue(board_files.forget_html(self.a, board))
+        for device in (self.a, self.b, self.a, self.b):
+            result = self.transport(device).sync_once()
+            self.assertEqual(result.warnings, [])
+            self.assertIsNone(board_files.html_of(device, device.bom_board_by_uid(board.uid)))
+            self.assertTrue(marker.is_file())
+            self.assertFalse(remote.exists())
+        self.assertFalse(cache.exists())
+        self.assertEqual(original.read_bytes(), b"<html>board</html>")
+
+        self.assertTrue(board_files.set_html(self.a, board, original))
+        self.assertEqual(self.transport(self.a).sync_once().board_html_uploaded, 1)
+        self.assertEqual(self.transport(self.b).sync_once().board_html_fetched, 1)
+        self.assertFalse(marker.exists())
+        for device in (self.a, self.b):
+            self.assertEqual(HtmlSourceStore(html_path(device.path)).restored_uids(), set())
+            again = self.transport(device).sync_once()
+            self.assertEqual((again.board_html_uploaded, again.board_html_fetched), (0, 0))
+            self.assertEqual(board_files.html_of(device, device.bom_board_by_uid(board.uid)).read_bytes(), original.read_bytes())
+
+    def test_remote_removal_only_affects_known_board_and_wins_over_stale_source(self):
+        board = self.a.bom_board(self.a.add_bom_board("灯板", board_rows(), kind="weld"))
+        original = self.base / "原始导出.html"
+        original.write_bytes(b"original")
+        board_files.set_html(self.a, board, original)
+        self.transport(self.a).sync_once()
+        self.transport(self.b).sync_once()
+        copied = self.b.bom_board_by_uid(board.uid)
+        local_copy = board_files.html_of(self.b, copied)
+        # 一台离线机器上的旧文件有变化，不能把另一台已删掉的附件自动传回来。
+        local_copy.write_bytes(b"stale")
+        board_files.forget_html(self.a, board)
+        self.transport(self.a).sync_once()
+        foreign = local_copy.with_name("other-board.html")
+        foreign.write_bytes(b"other library")
+        sources = HtmlSourceStore(html_path(self.b.path))
+        sources.set_file("other-board", foreign)
+        sources.drop_uid("gone-board")
+        remote = self.server.root / "stockloc" / "home" / "board-html"
+        (remote / "other-board.deleted").write_bytes(b"")
+        (remote / "gone-board.html").write_bytes(b"keep")
+        self.assertEqual(self.transport(self.b).sync_once().board_html_uploaded, 0)
+        self.assertIsNone(board_files.html_of(self.b, copied))
+        self.assertFalse(local_copy.exists())
+        sources.reload()
+        self.assertEqual(sources.find_by_uid("other-board"), ("", foreign))
+        self.assertEqual(foreign.read_bytes(), b"other library")
+        self.assertEqual((remote / "gone-board.html").read_bytes(), b"keep")
+        self.assertFalse((remote / "gone-board.deleted").exists())
+        self.assertEqual(original.read_bytes(), b"original")
+
+    def test_html_delete_retries_without_destroying_the_unmarked_remote_file(self):
+        board = self.a.bom_board(self.a.add_bom_board("灯板", board_rows()))
+        cache = board_files.save_html(self.a, board, "灯板.html", b"original")
+        self.transport(self.a).sync_once()
+        remote = self.server.root / "stockloc" / "home" / "board-html" / cache.name
+        marker = remote.with_suffix(".deleted")
+        board_files.forget_html(self.a, board)
+        transport = self.transport(self.a)
+        put = transport.client.put
+
+        def fail_marker(rel, data):
+            if rel.endswith(".deleted"):
+                raise transport_module.DavError("marker offline")
+            put(rel, data)
+
+        with mock.patch.object(transport.client, "put", side_effect=fail_marker):
+            self.assertIn("marker offline", " ".join(transport.sync_once().warnings))
+        self.assertFalse(marker.exists())
+        self.assertEqual(remote.read_bytes(), b"original")
+
+        transport = self.transport(self.a)
+        with mock.patch.object(transport.client, "delete", side_effect=transport_module.DavError("delete offline")):
+            self.assertIn("delete offline", " ".join(transport.sync_once().warnings))
+        self.assertTrue(marker.is_file())
+        self.assertEqual(remote.read_bytes(), b"original")
+        stamp = marker.stat().st_mtime_ns
+        self.assertEqual(self.transport(self.a).sync_once().warnings, [])
+        self.assertFalse(remote.exists())
+        self.assertFalse(cache.exists())
+        self.assertEqual(marker.stat().st_mtime_ns, stamp)
+
+    def test_explicit_restore_without_intervening_sync_bypasses_the_old_hash(self):
+        board = self.a.bom_board(self.a.add_bom_board("灯板", board_rows()))
+        original = self.base / "灯板.html"
+        original.write_bytes(b"same bytes")
+        board_files.set_html(self.a, board, original)
+        self.assertEqual(self.transport(self.a).sync_once().board_html_uploaded, 1)
+        board_files.forget_html(self.a, board)
+        board_files.set_html(self.a, board, original)
+        self.assertEqual(self.transport(self.a).sync_once().board_html_uploaded, 1)
+        self.assertEqual(self.transport(self.a).sync_once().board_html_uploaded, 0)
+
+    def test_missing_board_file_bytes_are_refetched(self):
+        board_id = self.a.add_bom_board("灯板", board_rows(), kind="weld")
+        self.a.set_bom_board_file(board_id, "bom", "bom.csv", b"a,b")
+        self.transport(self.a).sync_once()
+        self.transport(self.b).sync_once()
+        copied = self.b.bom_board_by_uid(self.a.bom_board(board_id).uid)
+        sha1 = copied.files["bom"]["sha1"]
+        self.b.conn.execute(
+            "DELETE FROM bom_board_images WHERE sha1=?", (sha1,)
+        )
+        self.b.conn.commit()
+        self.assertIsNone(self.b.bom_board_file(copied.id, "bom"))
+        again = self.transport(self.b).sync_once()
+        self.assertEqual(again.board_images_fetched, 1)
+        self.assertEqual(self.b.bom_board_file(copied.id, "bom")[1], b"a,b")
+
+    def test_board_files_are_isolated_between_libraries(self):
+        """另一个库名（work）看不到 home 库的附件：目录都不同。"""
+        board_id = self.a.add_bom_board("灯板", board_rows(), kind="weld")
+        self.a.set_bom_board_file(board_id, "fab", "fab.zip", b"payload")
+        self.transport(self.a).sync_once()
+        home_dir = self.server.root / "stockloc" / "home" / "board-images"
+        self.assertTrue(home_dir.is_dir())
+        self.assertTrue(any(home_dir.iterdir()))
+        # 另一台只有 work 库的机器：板图目录根本不存在，更拉不到东西
+        c = Store(self.base / "c.db")
+        try:
+            work = build_transport(
+                c,
+                DavSettings(
+                    enabled=True,
+                    base_url=self.server.base_url,
+                    username="tester",
+                    password="secret",
+                    library="work",
+                ),
+                retry_delays=(),
+            )
+            result = work.sync_once()
+            self.assertEqual(result.board_images_fetched, 0)
+            self.assertIsNone(
+                c.bom_board_by_uid(self.a.bom_board(board_id).uid)
+            )
+        finally:
+            c.conn.close()
+        # work 库自己的板图目录是空的：home 那份附件没有跑过来
+        work_dir = self.server.root / "stockloc" / "work" / "board-images"
+        self.assertEqual(sorted(work_dir.iterdir()) if work_dir.is_dir() else [], [])
+
+    def test_old_snapshot_without_files_keeps_local_attachments(self):
+        """老客户端（快照里没有 files）写回来时，不能把本机的附件抹掉。"""
+        from stockloc.replay import _apply_board
+
+        board_id = self.a.add_bom_board("灯板", board_rows(), kind="weld")
+        self.a.set_bom_board_file(board_id, "fab", "fab.zip", b"payload")
+        board = self.a.bom_board(board_id)
+        payload = self.a._board_payload(board_id)
+        payload.pop("files")
+        op = {
+            "op_id": "legacy-1",
+            "device": self.a.device.device,
+            "seq": 1,
+            "hlc": "0000000000001-0000-000000000000",
+            "action": "改板子",
+            "tbl": "boards",
+            "key": {"uid": board.uid},
+            "key_json": encode_key({"uid": board.uid}),
+            "field": "",
+            "kind": "set",
+            "old": MISSING,
+            "new": payload,
+            "old_json": encode_value(MISSING),
+            "new_json": encode_value(payload),
+            "delta": None,
+        }
+        _apply_board(self.a, op)
+        self.assertEqual(self.a.bom_board(board.id).files["fab"]["name"], "fab.zip")
+        # 键在（哪怕是空对象）就按它覆盖：这是新客户端「把附件删掉」的表达
+        # （时钟要比上一条晚，否则会被 LWW 挡住 —— 现实里后写的本来就晚）
+        newer = dict(op, hlc="9999999999999-0000-000000000000")
+        newer["new"] = dict(payload, files={})
+        _apply_board(self.a, newer)
+        self.assertEqual(self.a.bom_board(board.id).files, {})
+
+    def test_board_html_is_not_crossed_between_libraries(self):
+        """换了库标识就是另一套目录：别人的 3D 版图不该被拉过来。"""
+        board_id = self.a.add_bom_board("灯板", board_rows(), kind="weld")
+        board = self.a.bom_board(board_id)
+        html = self.base / "灯板.html"
+        html.write_text("<html>3D</html>", encoding="utf-8")
+        HtmlSourceStore(html_path(self.a.path)).set("abc", str(html), board.uid)
+        self.transport(self.a).sync_once()
+
+        other = build_transport(
+            self.b,
+            DavSettings(
+                enabled=True,
+                base_url=self.server.base_url,
+                username="tester",
+                password="secret",
+                library="work",
+            ),
+            retry_delays=(),
+        )
+        pulled = other.sync_once()
+        self.assertEqual(pulled.board_html_fetched, 0)
+        self.assertIsNone(
+            HtmlSourceStore(html_path(self.b.path)).find_by_uid(board.uid)
+        )
+        self.assertFalse((self.b.path.parent / "board_html").exists())
+
+    def test_legacy_source_record_uploads_under_the_board_uid(self):
+        """v1 的来源记录没记 uid：按来源里的标识前缀也能找回档案，照样上云。"""
+        board_id = self.a.add_bom_board(
+            "灯板", board_rows(), kind="weld", source="焊接辅助 · 891c9adf75"
+        )
+        board = self.a.bom_board(board_id)
+        html = self.base / "灯板.html"
+        html.write_text("<html>3D</html>", encoding="utf-8")
+        # 只记板子标识（来源里那 10 位在前），v1 记录没有 uid
+        HtmlSourceStore(html_path(self.a.path)).set(
+            "891c9adf7544570c", str(html)
+        )
+        result = self.transport(self.a).sync_once()
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(result.board_html_uploaded, 1)
+        self.assertTrue(
+            (
+                self.server.root
+                / "stockloc"
+                / "home"
+                / "board-html"
+                / f"{board.uid}.html"
+            ).is_file()
+        )
+
+    def test_oversized_board_html_is_skipped(self):
+        board_id = self.a.add_bom_board("灯板", board_rows(), kind="weld")
+        board = self.a.bom_board(board_id)
+        html = self.base / "big.html"
+        html.write_bytes(b"x" * 1024)
+        HtmlSourceStore(html_path(self.a.path)).set("abc", str(html), board.uid)
+        transport = self.transport(self.a)
+        with mock.patch.object(transport_module, "HTML_MAX_BYTES", 100):
+            result = transport.sync_once()
+        self.assertEqual(result.board_html_uploaded, 0)
+        self.assertTrue(any("超过上限" in text for text in result.warnings))
 
 
 if __name__ == "__main__":

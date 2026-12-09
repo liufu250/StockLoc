@@ -174,7 +174,7 @@ _ORPHAN_WORKERS: list[_AutoMatchWorker] = []
 
 
 class PurchaseDialog(QDialog):
-    """从 BOM 分析结果生成采购单；关闭后不改 BOM 页现有分组。"""
+    """从备料分析结果生成采购单；关闭后不改备料页现有分组。"""
 
     pendingChanged = Signal()
 

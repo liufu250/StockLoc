@@ -7,9 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:stockloc_mobile/api.dart';
 import 'package:stockloc_mobile/models.dart';
 
-Map<String, dynamic> fixture(String name) => jsonDecode(
-      File('test/fixtures/$name').readAsStringSync(),
-    ) as Map<String, dynamic>;
+Map<String, dynamic> fixture(String name) =>
+    jsonDecode(File('test/fixtures/$name').readAsStringSync())
+        as Map<String, dynamic>;
 
 void main() {
   group('数量显示（契约 §7.7）', () {
@@ -98,6 +98,7 @@ void main() {
       expect(box.rows, 7);
       expect(box.cols, 8);
       expect(box.blocks, 2);
+      expect(box.storageType, '编带');
       expect(box.blockWidth, 4);
       expect(box.filled + box.empty, box.cells);
       expect(box.thumbUrl, '/api/boxes/${box.uid}/thumb.png');
@@ -186,13 +187,22 @@ void main() {
 
   group('base_url 规范化（契约 §1.1）', () {
     test('补 scheme、去结尾斜杠、缺端口补 8760', () {
-      expect(ApiClient.normalizeBaseUrl('192.168.1.5:8760'),
-          'http://192.168.1.5:8760');
-      expect(ApiClient.normalizeBaseUrl('192.168.1.5'), 'http://192.168.1.5:8760');
-      expect(ApiClient.normalizeBaseUrl('http://stockloc.local:8760/'),
-          'http://stockloc.local:8760');
-      expect(ApiClient.normalizeBaseUrl('http://stockloc.local'),
-          'http://stockloc.local:8760');
+      expect(
+        ApiClient.normalizeBaseUrl('192.168.1.5:8760'),
+        'http://192.168.1.5:8760',
+      );
+      expect(
+        ApiClient.normalizeBaseUrl('192.168.1.5'),
+        'http://192.168.1.5:8760',
+      );
+      expect(
+        ApiClient.normalizeBaseUrl('http://stockloc.local:8760/'),
+        'http://stockloc.local:8760',
+      );
+      expect(
+        ApiClient.normalizeBaseUrl('http://stockloc.local'),
+        'http://stockloc.local:8760',
+      );
     });
   });
 }

@@ -182,15 +182,17 @@ class _BoxCard extends StatelessWidget {
                         : CachedNetworkImage(
                             imageUrl: url,
                             httpHeaders: {
-                              'Authorization': 'Bearer ${app.session?.token ?? ''}',
+                              'Authorization':
+                                  'Bearer ${app.session?.token ?? ''}',
                             },
                             fit: BoxFit.contain,
                             placeholder: (_, _) => const Center(
                               child: SizedBox(
                                 width: 14,
                                 height: 14,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 1.6),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.6,
+                                ),
                               ),
                             ),
                             errorWidget: (_, _, _) => Icon(
@@ -222,14 +224,14 @@ class _BoxCard extends StatelessWidget {
                         '${box.note.isEmpty ? '' : ' · ${box.note}'}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontSize: 12, color: AppColors.muted),
+                        style: TextStyle(fontSize: 12, color: AppColors.muted),
                       ),
                       const SizedBox(height: 6),
                       Wrap(
                         spacing: 6,
                         children: [
                           TagChip('${box.rows}×${box.cols}'),
+                          TagChip(box.storageType),
                           if (box.blocks > 1)
                             TagChip(
                               '${box.blocks} 区',
@@ -241,8 +243,11 @@ class _BoxCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                Icon(Icons.chevron_right_rounded,
-                    size: 20, color: AppColors.placeholder),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: AppColors.placeholder,
+                ),
               ],
             ),
           ),

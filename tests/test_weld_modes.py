@@ -49,8 +49,12 @@ class PcModesTest(unittest.TestCase):
         self._old_scale = self._settings.value("ui_scale", None)
         self._old_main_cols = self._settings.value("cols/main", None)
         self._old_inline_cols = self._settings.value("cols/inline", None)
+        self._old_card_cols = self._settings.value("cols/card", None)
+        self._old_board_cols = self._settings.value("cols/board", None)
         self._settings.remove("cols/main")
         self._settings.remove("cols/inline")
+        self._settings.remove("cols/card")
+        self._settings.remove("cols/board")
         self.store = Store(Path(self.tmp.name) / "modes.db")
         self.boxes = {}
         for name, qty in (("温度计 18", 5), ("温度计 19", 4), ("温度计 21", 3)):
@@ -98,6 +102,14 @@ class PcModesTest(unittest.TestCase):
             self._settings.remove("cols/inline")
         else:
             self._settings.setValue("cols/inline", self._old_inline_cols)
+        if self._old_card_cols is None:
+            self._settings.remove("cols/card")
+        else:
+            self._settings.setValue("cols/card", self._old_card_cols)
+        if self._old_board_cols is None:
+            self._settings.remove("cols/board")
+        else:
+            self._settings.setValue("cols/board", self._old_board_cols)
         self.page.close()
         self.page.deleteLater()
         _app.processEvents()
@@ -297,13 +309,19 @@ class PcModesTest(unittest.TestCase):
                 mobile_settings.setValue("enabled", old_mobile)
             mobile_settings.sync()
 
-    # ---- 5. 推荐卡前后组 / 跳过 / 最近 10 组 ----
-    def test_recommend_nav_skip_and_recent(self) -> None:
+    # ---- 5. 推荐卡前后组 / 最近 10 组 ----
+    def test_recommend_nav_and_recent(self) -> None:
         panel = self.page.panel
         card = panel.recommend
         self.assertEqual(card.value.text(), "13K")
         self.assertFalse(card.prev_btn.isEnabled())
         self.assertTrue(card.next_btn.isEnabled())
+        self.assertFalse(hasattr(card, "skip_btn"))
+        self.assertFalse(hasattr(panel, "footer_hint"))
+        bottom_nav = card.layout().itemAt(card.layout().count() - 1).layout()
+        self.assertIsNotNone(bottom_nav)
+        self.assertIs(bottom_nav.itemAt(0).widget(), card.prev_btn)
+        self.assertIs(bottom_nav.itemAt(2).widget(), card.next_btn)
         calls: list[str] = []
         panel.rowFocus.connect(calls.append)
         card.next_btn.click()
@@ -316,32 +334,66 @@ class PcModesTest(unittest.TestCase):
         self.assertEqual(panel._recommend_token, self.token)
         self.assertEqual(card.value.text(), "13K")
         self.assertIn(self.token, calls)
-        # 跳过：推进到下一组
-        card.skip_btn.click()
-        _app.processEvents()
-        self.assertEqual(panel._recommend_token, self.other_token)
-        self.assertIn(self.token, panel._skipped)
-        self.assertIn(self.token, panel._recent_tokens)
         # 标题下拉：最近两组直接跳
         menu = panel._build_recent_menu()
         texts = [action.text() for action in menu.actions()]
         self.assertEqual(len(texts), 2)
         self.assertTrue(any("13K" in text for text in texts))
         self.assertTrue(any("4K7" in text for text in texts))
-        panel._jump_recommend(self.token)
+        panel._jump_recommend(self.other_token)
         _app.processEvents()
-        self.assertEqual(panel._recommend_token, self.token)
-        self.assertNotIn(self.token, panel._skipped)
+        self.assertEqual(panel._recommend_token, self.other_token)
         # 最近记录封顶 10
         for index in range(12):
             panel._remember_recommend(f"extra-{index}")
         self.assertEqual(len(panel._recent_tokens), 10)
 
     # ---- 6. 推荐卡六列 / 需求行值 / 窄卡不丢列 ----
+    def test_recommend_board_columns_can_be_dragged(self) -> None:
+        panel = self.page.panel
+        panel._select_category("top")
+        _app.processEvents()
+        table = panel.board.table
+        header = table.horizontalHeader()
+        for col in range(table.columnCount()):
+            self.assertEqual(
+                header.sectionResizeMode(col),
+                QHeaderView.ResizeMode.Interactive,
+            )
+        self.assertEqual(
+            table.horizontalScrollBarPolicy(),
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded,
+        )
+        self.assertEqual(
+            sum(table.columnWidth(col) for col in range(table.columnCount())),
+            table.viewport().width(),
+        )
+        old_width = table.columnWidth(wp.NAME_COL)
+        x = header.sectionViewportPosition(wp.NAME_COL) + old_width - 1
+        y = header.height() // 2
+        QTest.mousePress(header.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+        QTest.mouseMove(header.viewport(), QPoint(x + 35, y), 100)
+        QTest.mouseRelease(
+            header.viewport(),
+            Qt.MouseButton.LeftButton,
+            pos=QPoint(x + 35, y),
+        )
+        _app.processEvents()
+        self.assertEqual(table.columnWidth(wp.NAME_COL), old_width + 35)
+        saved = self._settings.value("cols/board")
+        self.assertEqual(int(saved[wp.NAME_COL]), old_width + 35)
+        restored = wp._RecommendBoard()
+        self.assertEqual(restored.table.columnWidth(wp.NAME_COL), old_width + 35)
+        restored.deleteLater()
+
     def test_card_table_six_columns_and_demand_values(self) -> None:
         panel = self.page.panel
         table = panel.recommend.table
         self.assertEqual(table.columnCount(), 6)
+        self.assertEqual(
+            sum(table.columnWidth(col) for col in range(6)),
+            table.viewport().width(),
+        )
         table.resize(300, table.height())
         _app.processEvents()
         for col in range(6):
@@ -351,6 +403,7 @@ class PcModesTest(unittest.TestCase):
             table.horizontalScrollBarPolicy(),
             Qt.ScrollBarPolicy.ScrollBarAsNeeded,
         )
+        self.assertGreater(table.horizontalScrollBar().maximum(), 0)
         values = [table.item(0, col).text() for col in range(1, 6)]
         self.assertEqual(values[0], "13K")
         self.assertTrue(all(value and value != "—" for value in values), values)
@@ -782,6 +835,30 @@ store.conn.close()
         QTest.qWait(500)
         self.assertEqual(self.store.pending_qtys()["13K-0603"], 10)
         self.assertNotIn(self.token, self.page._welded)
+
+    def test_recommend_card_pending_row_can_be_selected_and_deducted(self) -> None:
+        self.store.create_pending_batch(
+            "\u7b2c\u4e00\u6279", "\u5165\u5e93\u9875", [("13K-0603", 10)]
+        )
+        self.page._refresh_panel()
+        card = self.page.panel.recommend
+        table = card.table
+        pending_row = next(
+            row
+            for row in range(1, table.rowCount())
+            if table._row_kind(row)[0] == "pending"
+        )
+        pending = table.cellWidget(pending_row, 0)
+        self.assertIsNotNone(pending)
+        QTest.mouseClick(pending, Qt.MouseButton.LeftButton)
+        _app.processEvents()
+        self.assertEqual(table.selected_kind(), "pending")
+        self.assertTrue(pending.property("selected"))
+        self.assertEqual(table.selected_pending()["pn"], "13K-0603")
+        card.primary.click()
+        QTest.qWait(500)
+        self.assertEqual(self.store.pending_qtys()["13K-0603"], 7)
+        self.assertIn(self.token, self.page._pending_welds)
 
     def test_pending_and_candidate_cell_widgets_are_clickable(self) -> None:
         self.store.create_pending_batch(

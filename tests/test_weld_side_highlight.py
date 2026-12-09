@@ -233,9 +233,21 @@ class LayerIndexTest(unittest.TestCase):
 
     def test_ids_follow_load_component_rule(self) -> None:
         js = side_preview_js([], [])
-        # 引擎 loadComponent 拼的是 [层, set 名, 序号]，序号从 1 开始
-        self.assertIn('"T-" + setName + "-" + (t + 1)', js)
-        self.assertIn('"B-" + setName + "-" + (b + 1)', js)
+        # 引擎 modelIndex 的键是 [层名, set 名, 序号]，序号从 1 开始；
+        # 实机（WebView2）认 top-/bottom-，历史版本认 T-/B-，两套都要发
+        self.assertIn('layer + "-" + setName + "-" + index', js)
+        self.assertIn('(layer === "top" ? "T-" : "B-")', js)
+        self.assertIn('"top"', js)
+        self.assertIn('"bottom"', js)
+
+    def test_top_and_bottom_ids_are_both_sent(self) -> None:
+        """每个位号都同时有 top-/T- 两套 ID：引擎是哪种拼法都能亮。"""
+        js = side_preview_js(["U8"], [])
+        self.assertIn('addIds(index.top', js)
+        self.assertIn('addIds(index.bottom', js)
+        # 层不再靠 ID 首字母判断，按注入时的层统计
+        self.assertNotIn('charAt(0) === "T"', js)
+        self.assertIn('nextColor[uid].layer === "top"', js)
 
 
 if __name__ == "__main__":

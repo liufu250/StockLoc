@@ -36,6 +36,11 @@ void main() {
     );
     final box = boxes.firstWhere((b) => b.name == '贴片元件盒 · 56格');
     expect(box.cells, 56);
+    expect(box.storageType, '编带');
+    expect(
+      (await db.boxes()).firstWhere((b) => b.name == '电容盒 · 6格').storageType,
+      '散料',
+    );
     expect(box.filled, 1);
     expect(await db.hasSnapshot, isTrue);
     expect(await db.syncedCursor, 'hlc-1000');
@@ -168,10 +173,7 @@ void main() {
     final entry = (await db.outbox()).single;
     expect(entry.kind, 'cell_delete');
     expect(entry.intentId, intent);
-    expect((entry.body['base'] as Map)['hlc'], {
-      'pn': 'h-pn',
-      '*': 'h-star',
-    });
+    expect((entry.body['base'] as Map)['hlc'], {'pn': 'h-pn', '*': 'h-star'});
   });
 
   test('增量：改/删/新增都覆盖本地，游标前进', () async {
@@ -199,7 +201,7 @@ void main() {
           'quad': null,
           'has_photo': false,
           'box_rev': 'rev-2',
-        }
+        },
       ],
       'cells': [
         {
@@ -228,12 +230,7 @@ void main() {
             'voltage': '',
           },
         },
-        {
-          'box_uid': uid,
-          'row': 0,
-          'col': 0,
-          'deleted': true,
-        },
+        {'box_uid': uid, 'row': 0, 'col': 0, 'deleted': true},
       ],
       'parts': [
         {
@@ -249,13 +246,13 @@ void main() {
           'dielectric': '',
           'tolerance': '1%',
           'link': '',
-        }
+        },
       ],
       'pending': [
         {'pn': '22uF 0805', 'deleted': true},
       ],
       'bom': [
-        {'parent': 'PCB-CTRL-V1', 'child': '10K', 'deleted': false, 'qty': 4.0}
+        {'parent': 'PCB-CTRL-V1', 'child': '10K', 'deleted': false, 'qty': 4.0},
       ],
       'counts': {'boxes': 1, 'cells': 3, 'parts': 1, 'pending': 1, 'bom': 1},
     });
@@ -296,7 +293,7 @@ void main() {
             'spec': '0805',
             'voltage': '50V',
           },
-        }
+        },
       ],
       'parts': [],
       'pending': [],
@@ -314,7 +311,7 @@ void main() {
       'has_more': false,
       'reset_required': false,
       'boxes': [
-        {'uid': uid, 'deleted': true}
+        {'uid': uid, 'deleted': true},
       ],
       'cells': [],
       'parts': [],
@@ -341,16 +338,17 @@ void main() {
     expect(items.firstWhere((e) => e.pn == '1K-0603').qty, 25);
 
     final deleteIntent = await db.removePending('1K-0603');
-    expect(
-      (await db.pendingItems()).any((e) => e.pn == '1K-0603'),
-      isFalse,
-    );
+    expect((await db.pendingItems()).any((e) => e.pn == '1K-0603'), isFalse);
 
     final entries = await db.outbox();
-    expect(entries.map((e) => e.intentId),
-        containsAll([addIntent, updateIntent, deleteIntent]));
-    expect(entries.map((e) => e.kind),
-        containsAll(['pending_add', 'pending_patch', 'pending_delete']));
+    expect(
+      entries.map((e) => e.intentId),
+      containsAll([addIntent, updateIntent, deleteIntent]),
+    );
+    expect(
+      entries.map((e) => e.kind),
+      containsAll(['pending_add', 'pending_patch', 'pending_delete']),
+    );
   });
 
   test('迁移：v1 库升级到 v2 只加索引，数据不动', () async {
@@ -361,8 +359,12 @@ void main() {
     final path = p.join(dir.path, 'stockloc.db');
 
     final v1 = await LocalDatabase.open(path: path, version: 1);
-    await v1.applySnapshot(snapshotJson());
-    expect(await v1.syncedCursor, 'hlc-1000');
+    await v1.db.insert('boxes', {
+      'uid': 'legacy-box',
+      'name': '旧盒子',
+      'rows': 1,
+      'cols': 1,
+    });
     final before = await v1.db.getVersion();
     expect(before, 1);
     await v1.close();
@@ -370,13 +372,34 @@ void main() {
     final v2 = await LocalDatabase.open(path: path, version: 2);
     addTearDown(v2.close);
     expect(await v2.db.getVersion(), 2);
-    expect((await v2.boxes()), hasLength(3));
-    expect(await v2.syncedCursor, 'hlc-1000');
+    final legacyBoxes = await v2.db.query('boxes');
+    expect(legacyBoxes, hasLength(1));
+    expect(legacyBoxes.single['name'], '旧盒子');
     final indexes = await v2.db.rawQuery('PRAGMA index_list(slots)');
     expect(
       indexes.map((row) => row['name']),
       containsAll(['idx_slots_label', 'idx_slots_note', 'idx_slots_box']),
     );
+  });
+
+  test('v5 数据库升级后旧盒子默认是散料', () async {
+    final dir = await Directory.systemTemp.createTemp('stockloc_v5_migrate');
+    addTearDown(() => dir.delete(recursive: true));
+    final path = p.join(dir.path, 'stockloc.db');
+
+    final old = await LocalDatabase.open(path: path, version: 5);
+    await old.db.insert('boxes', {
+      'uid': 'old-box',
+      'name': '旧盒子',
+      'rows': 1,
+      'cols': 1,
+    });
+    await old.close();
+
+    final upgraded = await LocalDatabase.open(path: path);
+    addTearDown(upgraded.close);
+    expect(await upgraded.db.getVersion(), 6);
+    expect((await upgraded.boxes()).single.storageType, '散料');
   });
 
   test('cellLabel 与服务端 cell_label 一致（分区盒）', () {

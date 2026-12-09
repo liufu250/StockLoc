@@ -343,7 +343,7 @@ class _BoardDetailPageState extends State<BoardDetailPage> {
                       EmptyHint(
                         icon: Icons.list_alt_rounded,
                         text: '这份档案没有可显示的行。\n'
-                            '纯 BOM 档案只有父件/子件/用量，到电脑的「BOM 分析」里看齐套。',
+                            '纯 BOM 档案只有父件/子件/用量，到电脑的「备料」里看齐套。',
                       ),
                     ],
                   )

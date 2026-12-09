@@ -8,7 +8,7 @@
 
 打印流程（serve）：
   任务前探活 → 按 MTU 分片快速写（无应答）+ 每 N 片带应答写入做流控 →
-  等打印机的 dithering_finish 通知 → 中途掉线则重连后整张重发。
+  等打印机的 dithering_finish 通知；发送中断时报告结果待确认，不盲目重发。
 
 诊断行打到 stderr（JOB / WRITE / PROBE / RECONNECT / DRAIN / DONE），
 父进程 printer_ble.py 把它们记到 data/print.log。分片、流控、重连都在这里，
@@ -25,12 +25,14 @@ from dataclasses import dataclass
 
 WRITE_UUID = "0000ff02-0000-1000-8000-00805f9b34fb"
 NOTIFY_UUID = "0000ff01-0000-1000-8000-00805f9b34fb"
+LABEL_LEARN_COMMAND = b"\x1dsetp\x01\x1dsetL"
 
 MIN_CHUNK = 20        # ATT 默认 MTU 23 的可写载荷
 MAX_CHUNK = 180       # 汉印模块的接收缓冲按这个粒度最稳，再大收益很小
 PROBE_TIMEOUT = 2.5   # 一次探活 ATT 往返的上限
 WRITE_TIMEOUT = 3.0   # 单片带应答写入的上限，超时按掉线处理
 RECONNECT_TIMEOUT = 10.0  # 重连单次尝试的超时
+DISCONNECT_TIMEOUT = 3.0  # 连接失败后的清理上限，避免重连被断开操作卡住
 SCAN_TIMEOUT = 3.0    # Windows 下建链前的短扫；避免 WinRT 按整个 timeout 扫
 NOTIFY_TIMEOUT = 3.0  # 绑 finish 通知的上限，失败就按估算收尾
 # 没有 finish 通知时按走纸吞吐估算收尾时间：203 dpi、每秒 25 mm 走纸、
@@ -41,7 +43,11 @@ DRAIN_MAX = 3.0
 
 
 class LinkLost(RuntimeError):
-    """写入途中发现链路已断（或重连失败）。"""
+    """写入前发现链路已断（或安全的预连接重试失败）。"""
+
+
+class PrintOutcomeUnknown(RuntimeError):
+    """发送中断后无法判断打印机是否已接收部分或全部数据。"""
 
 
 @dataclass(frozen=True)
@@ -52,17 +58,17 @@ class TransferProfile:
     chunk_cap: int      # 单片字节上限
     flush_bytes: int    # 每写多少字节来一次带应答写入（流控）
     drain_timeout: float  # 等 dithering_finish 的上限
-    retries: int        # 掉线后重连重发的次数
 
 
 PROFILES = {
+    # HM-T260L 实测约 16 秒才回完成通知；三档都留足处理时间，收到就立即结束。
     # 20 字节一片 + 每 240 字节确认一次：完全不依赖 MTU 协商，最慢但最不容易断。
-    "conservative": TransferProfile("conservative", MIN_CHUNK, 240, 12.0, 3),
+    "conservative": TransferProfile("conservative", MIN_CHUNK, 240, 30.0),
     # 按 MTU 分片，每 1 KB 确认一次：一张 13 KB 标签约 12 次往返，
     # 比全部分片带应答少一个数量级，又不会把 4–8 KB 一次性压进打印机缓冲。
-    "balanced": TransferProfile("balanced", MAX_CHUNK, 1024, 8.0, 3),
+    "balanced": TransferProfile("balanced", MAX_CHUNK, 1024, 30.0),
     # 每 4 KB 确认一次：信号好、打印机缓冲大时最快。
-    "fast": TransferProfile("fast", MAX_CHUNK, 4096, 8.0, 2),
+    "fast": TransferProfile("fast", MAX_CHUNK, 4096, 30.0),
 }
 
 
@@ -91,6 +97,14 @@ def chunk_size(mtu: int | None, profile: TransferProfile) -> int:
 def ack_interval(profile: TransferProfile, chunk: int) -> int:
     """每几片做一次带应答写入（至少 1，即每片都确认）。"""
     return max(1, int(round(profile.flush_bytes / max(1, chunk))))
+
+
+def job_ack_interval(ack_every: int, total_chunks: int, ack_last: bool) -> int:
+    """短任务也要在末片前至少有一次流控 ACK。"""
+    interval = max(1, int(ack_every))
+    if not ack_last and total_chunks > 1 and interval >= total_chunks:
+        return total_chunks - 1
+    return interval
 
 
 def estimate_drain(payload_len: int) -> float:
@@ -155,17 +169,22 @@ async def send_payload(
     *,
     chunk: int = MIN_CHUNK,
     ack_every: int = 1,
+    ack_last: bool = True,
     write_uuid: str = WRITE_UUID,
     timeout: float = WRITE_TIMEOUT,
     diag=_diag,
 ) -> SendStats:
     """把整包数据分片写完。
 
-    默认无应答写（write-without-response）走完每片，每 `ack_every` 片和最后一片
-    改用带应答写：那一次会真的等到打印机回 ACK，把栈里的发送队列排空，
-    既能流控，又能较早发现「打印机已经收不下了」。
+    默认无应答写（write-without-response）走完每片，每 `ack_every` 片改用带应答写：
+    那一次会真的等到打印机回 ACK，把栈里的发送队列排空，既能流控，又能较早发现
+    「打印机已经收不下了」。
+
+    HM-T260L 在开始处理最后一片数据时可能不返回 GATT ACK，
+    所以普通打印可关闭 `ack_last`，改由 `dithering_finish` 做任务完成确认。
     """
     total = max(1, -(-len(payload) // max(1, chunk)))
+    ack_every = job_ack_interval(ack_every, total, ack_last)
     started = time.perf_counter()
     acked = 0
     for index, start in enumerate(range(0, len(payload), chunk)):
@@ -173,7 +192,8 @@ async def send_payload(
             diag(f"WRITE fail at chunk {index}/{total} reason=disconnected")
             raise LinkLost(f"第 {index}/{total} 片写入前发现链路已断")
         last = start + chunk >= len(payload)
-        ack = last or (index + 1) % max(1, ack_every) == 0
+        periodic_ack = (index + 1) % max(1, ack_every) == 0
+        ack = (last and ack_last) or (not last and periodic_ack)
         try:
             await asyncio.wait_for(
                 client.write_gatt_char(
@@ -193,6 +213,14 @@ async def send_payload(
         if ack:
             acked += 1
     return SendStats(total, acked, len(payload), _ms(started))
+
+
+async def _disconnect_failed_client(client) -> None:
+    """尽力清理失败的连接，但绝不让 disconnect 无限拖住重试。"""
+    try:
+        await asyncio.wait_for(client.disconnect(), timeout=DISCONNECT_TIMEOUT)
+    except Exception:  # noqa: BLE001 - 清理失败不应盖过原始连接错误
+        pass
 
 
 async def _bleak_connect(address: str, timeout: float, on_disconnect):
@@ -229,22 +257,16 @@ async def _bleak_connect(address: str, timeout: float, on_disconnect):
     try:
         await asyncio.wait_for(client.connect(), timeout=timeout)
     except TimeoutError as exc:
-        try:
-            await client.disconnect()
-        except Exception:  # noqa: BLE001 - 已经超时了，清理失败不再掩盖原因
-            pass
+        await _disconnect_failed_client(client)
         raise TimeoutError("蓝牙连接超时") from exc
     except BaseException:
-        try:
-            await client.disconnect()
-        except Exception:  # noqa: BLE001
-            pass
+        await _disconnect_failed_client(client)
         raise
     return client
 
 
 class BlePrinter:
-    """一条常驻 BLE 链路：任务前探活、分片写入、掉线重连后整张重发。"""
+    """常驻 BLE 链路；任务前可安全重连，发送中断后绝不盲目整张重发。"""
 
     def __init__(
         self,
@@ -276,6 +298,7 @@ class BlePrinter:
         self._probe_supported = True
         self._done: asyncio.Event | None = None
         self._notify_handler = None
+        self._notify_diagnostic_count = 0
 
     # ---------------- 对外 ----------------
     async def connect(self) -> None:
@@ -326,51 +349,79 @@ class BlePrinter:
         payload: bytes,
         *,
         index: int = 1,
-        on_retry=None,
         on_sent=None,
-    ) -> None:
-        """写一张（或一整包 copies）。中途掉线：重连 + 整张重发，不续传字节偏移。"""
+    ) -> str:
+        """发送一个任务。发送中断时结果不确定，不自动重发以免重复出纸。"""
         if not payload:
             raise ValueError("空打印数据")
-        # 预检失败时 _reconnect 内部已经试满 3 次，直接抛给调用方，不再多绕一轮。
+        # 此处尚未发送任务数据，预检失败可以安全地重连。
         await self._ensure_link()
-        attempt = 0
-        while True:
-            started = time.perf_counter()
-            try:
-                self._diag(
-                    f"JOB start n={index} bytes={len(payload)} mtu={self.mtu} "
-                    f"chunk={self.chunk} ack_every={self.ack_every} attempt={attempt}"
-                )
-                if self._done is not None:
-                    self._done.clear()
-                stats = await send_payload(
-                    self.client,
-                    payload,
-                    chunk=self.chunk,
-                    ack_every=self.ack_every,
-                    diag=self._diag,
-                )
-                if on_sent is not None:
-                    on_sent()
-                drain = await self._drain(payload)
-                self._diag(
-                    f"DONE n={index} elapsed={_ms(started)}ms chunks={stats.chunks} "
-                    f"acked={stats.acked} drain={drain} attempt={attempt}"
-                )
-                return
-            except Exception as exc:  # noqa: BLE001 - 掉线/写失败都走重连
-                attempt += 1
-                if attempt > self.profile.retries:
-                    self._diag(f"GIVEUP n={index} attempts={attempt - 1}")
-                    raise
-                self._diag(
-                    f"RETRY n={index} attempt={attempt} "
-                    f"reason={type(exc).__name__}: {_one_line(exc)}"
-                )
-                if on_retry is not None:
-                    on_retry(attempt, exc)
-                await self._reconnect()
+        started = time.perf_counter()
+        if self._done is not None:
+            self._done.clear()
+        ack_last = not self.can_write_fast
+        total_chunks = max(1, -(-len(payload) // max(1, self.chunk)))
+        job_ack_every = job_ack_interval(
+            self.ack_every, total_chunks, ack_last
+        )
+        self._notify_diagnostic_count = 0
+        self._diag(
+            f"JOB start n={index} bytes={len(payload)} mtu={self.mtu} "
+            f"chunk={self.chunk} ack_every={job_ack_every} attempt=0"
+        )
+        try:
+            stats = await send_payload(
+                self.client,
+                payload,
+                chunk=self.chunk,
+                ack_every=job_ack_every,
+                # 打印机开始处理最后一片时可能不回 GATT ACK；
+                # 任务完成由 dithering_finish 通知确认。
+                ack_last=ack_last,
+                diag=self._diag,
+            )
+        except Exception as exc:  # noqa: BLE001 - 写入超时可能发生在打印机已接收之后
+            self._diag(
+                f"JOB outcome unknown n={index} err={type(exc).__name__}: {_one_line(exc)}"
+            )
+            raise PrintOutcomeUnknown(
+                "蓝牙发送中断，打印结果无法确认；为避免重复出纸，程序未自动重发。"
+                "请先检查打印机和标签纸，确认未出纸后再手动打印。"
+            ) from exc
+
+        if on_sent is not None:
+            on_sent()
+        drain = await self._drain(payload)
+        self._diag(
+            f"DONE n={index} elapsed={_ms(started)}ms chunks={stats.chunks} "
+            f"acked={stats.acked} drain={drain} attempt=0"
+        )
+        return drain
+
+    async def learn_label(self) -> SendStats:
+        """按汉印协议执行打印机侧检查纸张；不发送打印位图。"""
+        await self._ensure_link()
+        if self.client is None:
+            raise LinkLost("蓝牙连接已断开")
+        self._diag("LABEL_LEARN start")
+        try:
+            stats = await send_payload(
+                self.client,
+                LABEL_LEARN_COMMAND,
+                chunk=self.chunk,
+                ack_every=1,
+                ack_last=True,
+                diag=self._diag,
+            )
+        except Exception as exc:  # noqa: BLE001 - 命令可能已被打印机接收
+            self._diag(
+                f"LABEL_LEARN outcome unknown err={type(exc).__name__}: {_one_line(exc)}"
+            )
+            raise RuntimeError(
+                "检查纸张指令发送结果无法确认；请先观察打印机，不要立即重复检查。"
+            ) from exc
+        self._diag(f"LABEL_LEARN sent bytes={stats.bytes}")
+        return stats
 
     # ---------------- 内部 ----------------
     def _on_disconnect(self, _client) -> None:
@@ -378,8 +429,17 @@ class BlePrinter:
         self._diag("LINK lost")
 
     def _on_notify(self, _char, data) -> None:
-        if b"dithering_finish" in bytes(data) and self._done is not None:
-            self._done.set()
+        raw = bytes(data)
+        if b"dithering_finish" in raw:
+            self._diag(f"NOTIFY finish bytes={len(raw)}")
+            if self._done is not None:
+                self._done.set()
+        elif self._done is not None and self._notify_diagnostic_count < 4:
+            self._notify_diagnostic_count += 1
+            self._diag(
+                f"NOTIFY other n={self._notify_diagnostic_count} "
+                f"bytes={len(raw)} hex={raw[:32].hex()}"
+            )
 
     async def _bind_notify(self, client) -> None:
         self._notify_handler = self._on_notify
@@ -488,6 +548,17 @@ async def send(address: str, timeout: float, payload: bytes, profile: str) -> No
         await printer.close()
 
 
+async def learn_label(address: str, timeout: float, profile: str) -> None:
+    """发送一次检查纸张命令；打印机可能自动走出若干张空白标签。"""
+    printer = BlePrinter(address, timeout=timeout, profile=profile)
+    try:
+        await printer.connect()
+        await printer.learn_label()
+        print("LABEL_LEARN_SENT", flush=True)
+    finally:
+        await printer.close()
+
+
 async def serve(address: str, timeout: float, profile: str = "balanced") -> None:
     """常驻模式：连接只建立一次，打印任务从 stdin 连续读，掉线自动重连。"""
     printer = BlePrinter(address, timeout=timeout, profile=profile)
@@ -510,22 +581,23 @@ async def serve(address: str, timeout: float, profile: str = "balanced") -> None
 
             index += 1
             try:
-                await printer.print_job(
+                drain = await printer.print_job(
                     payload,
                     index=index,
-                    # 让父进程知道这一张是重连后重发的（用户在等的时候要看到）
-                    on_retry=lambda attempt, _exc: print(
-                        f"RETRY {attempt}", flush=True
-                    ),
-                    # 数据发完、打印机开始走纸：UI 可以先显示「已发送」，
-                    # 不用一直停在「正在打印…」等 dithering_finish。
+                    # 数据发完、打印机开始走纸：UI 只更新状态，不能提前解锁。
                     on_sent=lambda: print("SENT", flush=True),
                 )
+            except LinkLost as exc:
+                print(f"NOT_SENT {exc}".replace("\n", " "), flush=True)
+                return
+            except PrintOutcomeUnknown as exc:
+                print(f"ERROR {exc}".replace("\n", " "), flush=True)
+                return
             except Exception as exc:  # noqa: BLE001 - 交给父进程显示
                 print(f"ERROR {type(exc).__name__}: {exc}".replace("\n", " "), flush=True)
                 return
-            # 不在这里再发 OK：数据发完时 print_job 已经通过 on_sent 发过 SENT，
-            # 上层以 SENT 为准解锁界面；这里的 drain 只负责串行化下一张。
+            # 只有打印机发出完成通知才报告已打印；估算收尾无法证明实际出纸。
+            print("DONE" if drain == "notify" else "UNCERTAIN", flush=True)
     finally:
         await printer.close()
 
@@ -575,10 +647,32 @@ def main() -> int:
             payload = sys.stdin.buffer.read()
             asyncio.run(
                 asyncio.wait_for(
-                    send(address, timeout, payload, profile), timeout=timeout + 10
+                    send(address, timeout, payload, profile),
+                    timeout=timeout + profile_for(profile).drain_timeout + 10,
                 )
             )
             print("ok")
+        elif mode == "learn-label":
+            address = sys.argv[2]
+            timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 20.0
+            profile = sys.argv[4] if len(sys.argv) > 4 else "balanced"
+            asyncio.run(
+                asyncio.wait_for(
+                    learn_label(address, timeout, profile),
+                    timeout=(
+                        timeout
+                        + 3
+                        * (
+                            RECONNECT_TIMEOUT
+                            + SCAN_TIMEOUT
+                            + NOTIFY_TIMEOUT
+                            + DISCONNECT_TIMEOUT
+                        )
+                        + WRITE_TIMEOUT
+                        + 10
+                    ),
+                )
+            )
         else:
             print("unknown mode", file=sys.stderr)
             return 2

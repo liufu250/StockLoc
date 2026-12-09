@@ -14,18 +14,28 @@ import json
 import logging
 import subprocess
 import sys
+import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QSettings, QThread, QTimer, Signal
 
-from .ble_worker import PROFILES, SCAN_TIMEOUT
+from .ble_worker import (
+    DISCONNECT_TIMEOUT,
+    NOTIFY_TIMEOUT,
+    PROFILES,
+    RECONNECT_TIMEOUT,
+    SCAN_TIMEOUT,
+    WRITE_TIMEOUT,
+)
 
 WORKER = Path(__file__).with_name("ble_worker.py")
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 _SESSION: "BleSession | None" = None
 
 BLE_CONNECT_TIMEOUT = 20.0
+UNCERTAIN_RETRY_GUARD_SECONDS = 30.0
+PAPER_CHECK_ATTEMPTS = 3
 # 设置里只给三档中文名，具体数字在 ble_worker.PROFILES 里。
 BLE_PROFILE_CHOICES = (
     ("conservative", "保守（20 字节一片，最不容易断）"),
@@ -46,6 +56,7 @@ _DIAG_PREFIXES = (
     "DRAIN ",
     "DONE ",
     "LINK ",
+    "LABEL_LEARN ",
     "GIVEUP ",
 )
 
@@ -176,6 +187,32 @@ def ble_online(address: str, timeout: float = 10.0) -> tuple[bool, str]:
     return True, "在线"
 
 
+def send_label_learning(address: str, profile: str = "balanced") -> str:
+    """发送一次汉印检查纸张命令，不会生成或投递标签位图。"""
+    if not address:
+        raise RuntimeError("没有选择蓝牙打印机")
+    # learn-label 可能经历首次建链或三次重连；预算必须覆盖每次清理、通知绑定和写入。
+    worker_timeout = (
+        BLE_CONNECT_TIMEOUT
+        + PAPER_CHECK_ATTEMPTS
+        * (RECONNECT_TIMEOUT + SCAN_TIMEOUT + NOTIFY_TIMEOUT + DISCONNECT_TIMEOUT)
+        + WRITE_TIMEOUT
+        + 10.0
+    )
+    timeout = worker_timeout + 5.0
+    try:
+        result = _run(
+            ["learn-label", address, str(BLE_CONNECT_TIMEOUT), profile], timeout
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("检查纸张超时，请检查打印机是否仍在走纸。") from exc
+    except Exception as exc:  # noqa: BLE001 - 统一给界面中文错误
+        raise RuntimeError(_clean_error(str(exc))) from exc
+    if result != "LABEL_LEARN_SENT":
+        raise RuntimeError("没有收到检查纸张指令已发送的确认")
+    return result
+
+
 def send_ble(
     payload: bytes,
     address: str,
@@ -184,10 +221,11 @@ def send_ble(
     """旧的一次性发送（会连一次、断一次）；正常打印走 BleSession。"""
     if not address:
         raise RuntimeError("没有选择打印机")
+    profile = ble_profile_key()
     try:
         _run(
-            ["send", address, str(timeout), ble_profile_key()],
-            timeout + 20,
+            ["send", address, str(timeout), profile],
+            timeout + PROFILES[profile].drain_timeout + 20,
             payload=payload,
         )
     except Exception as exc:  # noqa: BLE001 - 直接把原因给用户
@@ -197,14 +235,14 @@ def send_ble(
 def _job_budget_ms(payload_len: int) -> int:
     """父进程的兜底超时。
 
-    正常情况 worker 会用 WRITE fail / RETRY / GIVEUP 自己报错并退出，
-    这里只防「进程活着但不回话」。按最慢 1 KB/s 的写入、本档位的收尾等待、
-    3 次重连（每次扫描 + 10 秒连接 + 退避）再留 20 秒余量，
-    免得像以前那样 30 秒一到就把正在写大图的进程杀掉。
+    正常情况 worker 会在发送中断时报告结果待确认，
+    这里只防「进程活着但不回话」。按最慢 1 KB/s 的写入、预连接最多 3 次
+    （每次扫描 + 10 秒连接 + 退避）和收尾等待再留 20 秒余量，
+    免得把正在写大图的进程提前杀掉。
     """
     profile = PROFILES[ble_profile_key()]
     write = max(5.0, payload_len / 1000.0)
-    reconnect = profile.retries * (SCAN_TIMEOUT + 10.0 + 3.4)
+    reconnect = 3 * (SCAN_TIMEOUT + 10.0 + 3.4)
     return int((20.0 + write + profile.drain_timeout + reconnect) * 1000)
 
 
@@ -215,6 +253,7 @@ class BleSession(QObject):
     connect_failed = Signal(str)
     disconnected = Signal()
     job_retry = Signal(int)
+    job_sent = Signal(str)
     job_finished = Signal(bool, str)
 
     def __init__(self, parent=None) -> None:
@@ -225,6 +264,8 @@ class BleSession(QObject):
         self._ready = False
         self._connecting = False
         self._job_busy = False
+        self._job_dispatched = False
+        self._uncertain_until = 0.0
         self._pending: bytes | None = None
         self._stdout = b""
         self._stderr = b""
@@ -232,6 +273,8 @@ class BleSession(QObject):
         self._retries = 0
         self._closing = False
         self._manual_disconnected = False
+        self._paper_check_busy = False
+        self._paper_check_manual_state: bool | None = None
         self._profile = ""
 
         self._connect_timer = QTimer(self)
@@ -256,10 +299,44 @@ class BleSession(QObject):
             and self._proc.state() == QProcess.Running
         )
 
+    @property
+    def is_busy(self) -> bool:
+        """有打印任务或检查纸张任务时禁止另一种操作。"""
+        return (
+            self._job_busy
+            or self._pending is not None
+            or self._paper_check_busy
+        )
+
+    @property
+    def paper_check_busy(self) -> bool:
+        return self._paper_check_busy
+
+    def begin_paper_check(self) -> bool:
+        """占用会话并断开常驻 worker，但保留自动连接偏好。"""
+        if self.is_busy or self.uncertain_remaining() > 0:
+            return False
+        self._paper_check_manual_state = self._manual_disconnected
+        self._paper_check_busy = True
+        self.disconnect(keep_auto_connect=True)
+        return True
+
+    def end_paper_check(self) -> None:
+        self._paper_check_busy = False
+        if self._paper_check_manual_state is not None:
+            self._manual_disconnected = self._paper_check_manual_state
+            self._paper_check_manual_state = None
+
+    def uncertain_remaining(self) -> int:
+        return max(0, int(self._uncertain_until - time.monotonic() + 0.999))
+
     def connect_device(self, address: str) -> None:
         """检测/预览用：连上后保持链路，不打印。"""
         if not address:
             self.connect_failed.emit("没有选择打印机")
+            return
+        if self._paper_check_busy:
+            self.connect_failed.emit("检查纸张进行中，请等打印机停止走纸后再连接")
             return
         self._manual_disconnected = False
         if self.is_ready(address):
@@ -272,24 +349,35 @@ class BleSession(QObject):
     def enable_auto_connect(self) -> None:
         self._manual_disconnected = False
 
-    def disconnect(self) -> None:
-        """手动断开并保持断开，直到再次 connect_device。"""
+    def disconnect(self, *, keep_auto_connect: bool = False) -> None:
+        """断开当前 worker；手动断开时保持断开，临时操作保留自动连接。"""
         had_job = self._job_busy or self._pending is not None
-        self._manual_disconnected = True
+        was_dispatched = self._job_dispatched
+        if self._paper_check_busy and not keep_auto_connect:
+            self._paper_check_manual_state = True
+        else:
+            self._manual_disconnected = not keep_auto_connect
         self._connect_timer.stop()
         self._job_timer.stop()
         self._ready = False
         self._connecting = False
         self._job_busy = False
+        self._job_dispatched = False
         self._pending = None
         self._stop_process()
         self.disconnected.emit()
         if had_job:
-            self.job_finished.emit(False, "蓝牙已断开")
+            message = "蓝牙已断开"
+            if was_dispatched:
+                message = self._mark_uncertain(f"{message}。")
+            self.job_finished.emit(False, message)
 
     def send(self, address: str, payload: bytes) -> None:
         if not address:
             self.job_finished.emit(False, "没有选择打印机")
+            return
+        if self._paper_check_busy:
+            self.job_finished.emit(False, "检查纸张进行中，请等打印机停止走纸后再打印")
             return
         if self._manual_disconnected and not self.is_ready(address):
             self.job_finished.emit(False, "蓝牙未连接，请先在右上角连接")
@@ -297,6 +385,14 @@ class BleSession(QObject):
         if self._job_busy:
             # 串行投递：同一个 worker 同时只持有一个打印任务。
             self.job_finished.emit(False, "上一张还在打印，请稍候")
+            return
+        remaining = self.uncertain_remaining()
+        if remaining > 0:
+            self.job_finished.emit(
+                False,
+                f"上一张打印结果无法确认，请等待约 {remaining} 秒观察是否出纸；"
+                "为避免重复出纸，电脑端暂不重复发送。",
+            )
             return
         if self._profile != ble_profile_key():
             # 设置里换了写入档位：先停掉旧 worker 再起新的（不会两个进程抢链路）。
@@ -321,6 +417,7 @@ class BleSession(QObject):
         self._ready = False
         self._connecting = False
         self._job_busy = False
+        self._job_dispatched = False
         self._pending = None
         self._stop_process()
 
@@ -370,6 +467,7 @@ class BleSession(QObject):
     def _write_job(self, payload: bytes) -> None:
         self._pending = None
         self._job_busy = True
+        self._job_dispatched = False
         self._retries = 0
         proc = self._proc
         if proc is None:
@@ -380,6 +478,7 @@ class BleSession(QObject):
         if proc.write(header + payload) < 0:
             self._fail("无法写入蓝牙进程")
             return
+        self._job_dispatched = True
         print_logger().info(
             "dispatch bytes=%d budget=%dms", len(payload), budget
         )
@@ -412,21 +511,46 @@ class BleSession(QObject):
                 self._write_job(self._pending)
         elif text == "SENT":
             # 数据已经全部写入打印机（最后一片带应答），剩下的只是走纸。
-            # 先解锁界面；worker 仍会等 dithering_finish 再读下一张，不会抢缓冲。
+            # 这里只更新状态，保持 busy；必须等 DONE 才允许下一张任务。
             if self._job_busy:
-                self._job_busy = False
-                self._job_timer.stop()
+                message = self._sent_message()
                 print_logger().info("job sent retries=%d", self._retries)
-                self.job_finished.emit(True, self._sent_message())
-        elif text == "OK":
-            # 旧版 worker 的收尾行；新版在 SENT 时就已经结束了。
+                self.job_sent.emit(message)
+        elif text == "DONE":
+            # worker 收到 dithering_finish，打印机已确认当前任务完成。
             if self._job_busy:
                 self._job_busy = False
+                self._job_dispatched = False
+                self._job_timer.stop()
+                print_logger().info("job done retries=%d", self._retries)
+                self.job_finished.emit(True, self._ok_message())
+        elif text == "UNCERTAIN":
+            # 数据已发出但缺少打印机完成通知；不要谎报成功，也不要自动补打一张。
+            if self._job_busy:
+                self._job_busy = False
+                self._job_dispatched = False
+                self._job_timer.stop()
+                print_logger().info("job outcome uncertain: no finish notification")
+                self.job_finished.emit(
+                    False,
+                    self._mark_uncertain(
+                        "数据已发送，但未收到打印机完成确认。"
+                    ),
+                )
+        elif text.startswith("NOT_SENT"):
+            # worker 在真正写入标签数据前建链失败，不应进入重复出纸保护期。
+            self._job_dispatched = False
+            self._fail(_clean_error(text[8:].strip()))
+        elif text == "OK":
+            # 兼容旧版 worker：旧版把 OK 当作任务结束。
+            if self._job_busy:
+                self._job_busy = False
+                self._job_dispatched = False
                 self._job_timer.stop()
                 print_logger().info("job ok retries=%d", self._retries)
                 self.job_finished.emit(True, self._ok_message())
         elif text.startswith("RETRY"):
-            # worker 在重连并整张重发；先把次数记下来，打完一起告诉用户。
+            # 兼容旧版 worker 的重试进度行。
             self._retries += 1
             print_logger().info("worker %s", text)
             if self._job_busy:
@@ -485,18 +609,37 @@ class BleSession(QObject):
     def _job_timeout(self) -> None:
         self._fail("打印超时（链路或打印机没有响应）")
 
+    def _mark_uncertain(self, message: str) -> str:
+        self._uncertain_until = time.monotonic() + UNCERTAIN_RETRY_GUARD_SECONDS
+        if "打印结果无法确认" in message:
+            if "阻止重复投递" in message:
+                return message
+            return (
+                f"{message.rstrip()}\n电脑端将在 {int(UNCERTAIN_RETRY_GUARD_SECONDS)} 秒内"
+                "阻止重复投递；确认未出纸后再手动打印。"
+            )
+        return (
+            f"{message}打印结果无法确认，请先检查是否已出纸；"
+            f"电脑端将在 {int(UNCERTAIN_RETRY_GUARD_SECONDS)} 秒内阻止重复投递，"
+            "确认未出纸后再手动打印。"
+        )
+
     def _fail(self, message: str) -> None:
         was_connecting = self._connecting and not self._ready
         was_connected = self._ready
         had_job = self._job_busy or self._pending is not None
+        was_dispatched = self._job_dispatched
         self._connect_timer.stop()
         self._job_timer.stop()
         self._ready = False
         self._connecting = False
         self._job_busy = False
+        self._job_dispatched = False
         self._pending = None
         self._stop_process()
         clean = _clean_error(message)
+        if had_job and was_dispatched:
+            clean = self._mark_uncertain(f"{clean}\n")
         print_logger().info("fail %s", clean)
         if was_connecting or was_connected:
             self.connect_failed.emit(clean)

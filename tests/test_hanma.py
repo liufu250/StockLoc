@@ -37,6 +37,14 @@ class HanmaTest(unittest.TestCase):
     def test_blank_payload_has_no_footer(self):
         self.assertEqual(build_payload(b"\x00" * 200, 20, 10), PREFIX)
 
+    def test_default_and_single_copy_contain_one_job(self):
+        raster = b"\xff" * 200
+        default = build_payload(raster, 20, 10)
+        single = build_payload(raster, 20, 10, copies=1)
+
+        self.assertEqual(default, single)
+        self.assertEqual(default.count(PREFIX), 1)
+
     def test_copies_repeat_whole_job(self):
         data = build_payload(b"\xff" * 200, 20, 10, copies=2)
         self.assertEqual(data.count(PREFIX), 2)

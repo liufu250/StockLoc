@@ -313,6 +313,11 @@ class ScoredPart:
     unit_price: float | None = None
     order_qty: int = 1
     total_price: float | None = None
+    # 接口报的库存够不够这一单。单独留一份：``compatible`` 把「库存不足」也算成
+    # 不兼容，而待购买页只想把库存当软条件（接口的 stockCount 不等于商城现货）。
+    stock_ok: bool = True
+    # 纯性能结论（值/封装/耐压/介质/精度/型号），不含库存那一条。
+    perf_ok: bool = True
 
     @property
     def code(self) -> str:
@@ -525,6 +530,9 @@ def evaluate_part(spec: MatchSpec, part: JlcPart) -> ScoredPart:
         unit_price * order_qty if unit_price is not None else None
     )
 
+    # 库存判断之前先记一份纯性能结论：待购买页要把库存当软条件，而这里把
+    # 「库存不足」也写进了 compatible，事后分不出是哪一项不过关。
+    perf_ok = compatible
     if compatible and part.stock < order_qty:
         reasons.append(f"库存不足：{part.stock} < {order_qty}")
         compatible = False
@@ -538,6 +546,8 @@ def evaluate_part(spec: MatchSpec, part: JlcPart) -> ScoredPart:
         unit_price=unit_price,
         order_qty=order_qty,
         total_price=total_price,
+        stock_ok=int(part.stock or 0) >= order_qty,
+        perf_ok=perf_ok,
     )
 
 
@@ -607,8 +617,14 @@ def collect_candidates(
     *,
     limit: int = 50,
     max_queries: int = MAX_QUERIES,
+    stop_on_first: bool = True,
 ) -> MatchResult:
-    """联网查候选并排序；找到兼容候选就停止追加关键词。"""
+    """联网查候选并排序。
+
+    ``stop_on_first``：找到兼容候选就停止追加关键词（采购单用，省请求）；
+    待购买页要「最便宜」，得把关键词都查完才收手（``stop_on_first=False``），
+    否则第一个关键词里那几颗就是全部候选，便宜的那颗可能压根没查到。
+    """
     if (
         spec.kind in (KIND_RESISTANCE, KIND_CAPACITANCE)
         and not spec.package
@@ -630,7 +646,7 @@ def collect_candidates(
             old = found.get(part.code)
             if old is None or _rank_key(scored) < _rank_key(old):
                 found[part.code] = scored
-        if any(
+        if stop_on_first and any(
             item.compatible and item.total_price is not None
             for item in found.values()
         ):

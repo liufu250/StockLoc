@@ -18,6 +18,8 @@ from pathlib import Path
 
 STATE_VERSION = 1
 LOG_LIMIT = 200
+HTML_MARKED = ".delete-pending"  # 标记已发布，本机还需清除远端正文
+HTML_DELETED = ".deleted"  # 已确认删除，不再向远端发布
 
 
 def state_path(db_path: str | Path) -> Path:
@@ -41,6 +43,8 @@ class SyncState:
         self.published: list[dict] = []
         # 已经确认在远端存在（上传成功或远端 412）的板图 sha1；换库/换服务器时清空
         self.board_images: set[str] = set()
+        # uid → 内容 sha1 或删除同步状态；两种标记都不是 sha1，旧状态无需迁移。
+        self.board_html: dict[str, str] = {}
         self.need_upgrade = False
         self.last_run = ""
         self.last_result: dict = {}
@@ -74,6 +78,13 @@ class SyncState:
         images = raw.get("board_images")
         if isinstance(images, list):
             self.board_images = {str(sha) for sha in images if sha}
+        html = raw.get("board_html")
+        if isinstance(html, dict):
+            self.board_html = {
+                str(uid): str(sha)
+                for uid, sha in html.items()
+                if uid and isinstance(sha, str) and sha
+            }
         self.need_upgrade = bool(raw.get("need_upgrade"))
         self.last_run = str(raw.get("last_run") or "")
         result = raw.get("last_result")
@@ -90,6 +101,7 @@ class SyncState:
             "cursors": {key: int(value) for key, value in sorted(self.cursors.items())},
             "published": self.published,
             "board_images": sorted(self.board_images),
+            "board_html": dict(sorted(self.board_html.items())),
             "need_upgrade": bool(self.need_upgrade),
             "last_run": self.last_run,
             "last_result": self.last_result,
@@ -121,6 +133,7 @@ class SyncState:
         self.cursors = {}
         self.published = []
         self.board_images = set()
+        self.board_html = {}
         self.need_upgrade = False
         self.last_result = {}
         return True

@@ -45,7 +45,9 @@ class ApiTestBase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.store = Store(self.root / "stock.db")
-        self.box_a = self.store.add_box("贴片元件盒 · 56格", 7, 8, "工作台左侧", 2)
+        self.box_a = self.store.add_box(
+            "贴片元件盒 · 56格", 7, 8, "工作台左侧", 2, storage_type="编带"
+        )
         self.box_b = self.store.add_box("电阻盒 · 28格", 4, 7, "", 1)
         self.uid_a = self.store.box(self.box_a).uid
         self.uid_b = self.store.box(self.box_b).uid
@@ -336,6 +338,7 @@ class BoxesTest(ApiTestBase):
         self.assertEqual(box["rows"], 7)
         self.assertEqual(box["cols"], 8)
         self.assertEqual(box["blocks"], 2)
+        self.assertEqual(box["storage_type"], "编带")
         self.assertEqual(box["block_width"], 4)
         self.assertEqual(box["filled"], 3)
         self.assertEqual(box["empty"], 53)
@@ -352,6 +355,7 @@ class BoxesTest(ApiTestBase):
         data = self.get(f"/api/boxes/{self.uid_a}").json()
         box = data["box"]
         self.assertEqual(box["uid"], self.uid_a)
+        self.assertEqual(box["storage_type"], "编带")
         self.assertEqual(len(box["rect"]), 4)
         self.assertEqual(box["rect"], [0.0, 0.0, 1.0, 1.0])
         self.assertIsNone(box["quad"])
@@ -734,7 +738,7 @@ class ChangesTest(ApiTestBase):
             self.assertEqual(
                 item["op_id"], f"{item['dev']}-{item['seq']:08d}"
             )
-            # op 线格式版本：2 = 多了板子库 / 焊接进度两张表（ops.OP_SCHEMA_VERSION）
+            # op 线格式版本（ops.OP_SCHEMA_VERSION）；当前为 3。
             self.assertEqual(item["v"], OP_SCHEMA_VERSION)
             self.assertEqual(item["tbl"], "slots")
             self.assertEqual(item["key"], {"box": self.uid_b, "row": 1, "col": 1})
@@ -780,6 +784,8 @@ class SnapshotTest(ApiTestBase):
         self.assertTrue(data["bytes_hint"] > 0)
         for box in data["boxes"]:
             self.assertFalse(box["deleted"])
+        box = next(item for item in data["boxes"] if item["uid"] == self.uid_a)
+        self.assertEqual(box["storage_type"], "编带")
 
     def test_snapshot_gzip(self):
         response = self.get(

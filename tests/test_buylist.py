@@ -51,8 +51,13 @@ from stockloc.purchase import PurchaseLine
 from stockloc.store import Store
 from stockloc.ui.buy_page import (
     COL_AMOUNT,
+    COL_BEST,
     COL_CHECK,
+    COL_TAOBAO_BUY,
     COL_TAOBAO_PAY,
+    COL_TAOBAO_PRICE,
+    COL_TAOBAO_TOTAL,
+    SHOW_TAOBAO,
     BuyPage,
 )
 
@@ -485,6 +490,85 @@ class BuyPageTest(unittest.TestCase):
 
     def _row(self, pn: str) -> int:
         return next(row for row, item in enumerate(self.page._rows) if item.pn == pn)
+
+    def test_board_sidebar_lists_home_boards(self) -> None:
+        """左边板子栏：列出首页摆着的板 + 每块板有几项缺口；点一块只看它。"""
+        from stockloc.ui.home_page import _settings as home_settings
+
+        board_10k = self.store.add_bom_board("控制板", [("PCB-A", "10K-0603", 2)], root="PCB-A")
+        board_cap = self.store.add_bom_board("灯板", [("PCB-B", "1uF-0402", 3)], root="PCB-B")
+        for item in self.buy.items:
+            item.board = board_10k if item.pn == "10K-0603" else board_cap
+        self.buy.save()
+        home_settings().setValue("shown", f"{board_10k},{board_cap}")
+        home_settings().sync()
+        self.page.refresh()
+        labels = [
+            self.page.board_list.item(i).text() for i in range(self.page.board_list.count())
+        ]
+        self.assertEqual(len(labels), 3, f"全部 + 两块板：{labels}")
+        self.assertIn("全部板子", labels[0])
+        self.assertIn("控制板", labels[1])
+        self.assertIn("灯板", labels[2])
+        # 点「控制板」只显示那块板的行
+        self.page.focus_board(board_10k)
+        self.assertEqual([row.pn for row in self.page._rows], ["10K-0603"])
+        self.page.focus_board(0)
+        self.assertEqual(len(self.page._rows), 2)
+
+    def test_board_sidebar_follows_home_add_board(self) -> None:
+        """首页又加了一块板：待购买刷新后左侧就多一行（跟着首页走）。"""
+        from stockloc.ui.home_page import _settings as home_settings
+
+        first = self.store.add_bom_board("控制板", [("PCB-A", "10K-0603", 2)], root="PCB-A")
+        home_settings().setValue("shown", str(first))
+        home_settings().sync()
+        self.page.refresh()
+        before = self.page.board_list.count()
+        second = self.store.add_bom_board("新板", [("PCB-B", "1uF-0402", 1)], root="PCB-B")
+        home_settings().setValue("shown", f"{first},{second}")
+        home_settings().sync()
+        self.page.refresh()
+        self.assertEqual(self.page.board_list.count(), before + 1)
+        labels = [
+            self.page.board_list.item(i).text()
+            for i in range(self.page.board_list.count())
+        ]
+        self.assertTrue(any("新板" in text for text in labels), labels)
+
+    def test_bom_add_to_buy_records_board(self) -> None:
+        """备料页「加入待购买」要把板子 id 带过来，待购买才分得清是哪块板。"""
+        board_id = self.store.add_bom_board("控制板", [("PCB-A", "10K-0603", 2)], root="PCB-A")
+        line = PurchaseLine(
+            pn="10K-0603", part_pn="10K", name="贴片电阻", unit="个",
+            package="0603", voltage="", group="电阻", need=10, stock=0,
+            shortage=10, buy_qty=10, lcsc="C25804", counted=True,
+        )
+        added, updated = self.buy.add_lines([line], "BOM · PCB-A", board=board_id)
+        # 这个 pn 在 setUp 里已经有一行：这次是「更新」不是「新增」，但板子 id 要记上
+        self.assertEqual((added, updated), (0, 1))
+        self.assertEqual(self.buy.get("10K-0603").board, board_id)
+        # 再并一次同样的行：板子 id 保留
+        self.buy.add_lines([line], "BOM · PCB-A", board=board_id)
+        self.assertEqual(self.buy.get("10K-0603").board, board_id)
+
+    def test_taobao_ui_is_hidden(self) -> None:
+        """淘宝询价入口收起来了：按钮和表格的列都不可见，但列还在、数据照算。"""
+        if SHOW_TAOBAO:
+            self.skipTest("SHOW_TAOBAO=True 时不隐藏")
+        self.assertFalse(self.page.taobao_btn.isVisible())
+        self.assertFalse(self.page.auto_btn.isVisible())
+        header = self.page.table.horizontalHeader()
+        for col in (
+            COL_TAOBAO_PRICE, COL_TAOBAO_BUY, COL_TAOBAO_TOTAL,
+            COL_TAOBAO_PAY, COL_BEST,
+        ):
+            self.assertTrue(header.isSectionHidden(col), f"col {col} 应隐藏")
+        # 隐藏不等于删数据：小计仍然按两侧更低的一侧算
+        row = self._row("10K-0603")
+        item = self.page._rows[row]
+        self.assertIsNotNone(self.page.table.item(row, COL_TAOBAO_PAY))
+        self.assertEqual(item.lcsc, "C25804")
 
     def test_rows_and_summary(self) -> None:
         self.assertEqual(self.page.table.rowCount(), 2)

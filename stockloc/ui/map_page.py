@@ -445,6 +445,7 @@ class MapPage(QWidget):
             + (f" · {box.blocks} 区" if box.blocks > 1 else "")
             + f" · 单格 {box.cell_w / 10:g}×{box.cell_h / 10:g} cm"
             + f" · 已用 {len(cells)}"
+            + f" · 存储：{box.storage_type}"
         )
         self._update_slot_actions()
 
@@ -589,10 +590,10 @@ class MapPage(QWidget):
         dlg = BoxDialog(self)
         if dlg.exec() != BoxDialog.Accepted:
             return
-        name, rows, cols, note, blocks, cell_w, cell_h = dlg.values()
+        name, rows, cols, note, blocks, cell_w, cell_h, storage_type = dlg.values()
         try:
             box_id = self.store.add_box(
-                name, rows, cols, note, blocks, cell_w, cell_h
+                name, rows, cols, note, blocks, cell_w, cell_h, storage_type
             )
         except ValueError as exc:
             QMessageBox.warning(self, "无法创建", str(exc))
@@ -607,10 +608,10 @@ class MapPage(QWidget):
         dlg = BoxDialog(self, box)
         if dlg.exec() != BoxDialog.Accepted:
             return
-        name, rows, cols, note, blocks, cell_w, cell_h = dlg.values()
+        name, rows, cols, note, blocks, cell_w, cell_h, storage_type = dlg.values()
         try:
             self.store.update_box(
-                box.id, name, rows, cols, note, blocks, cell_w, cell_h
+                box.id, name, rows, cols, note, blocks, cell_w, cell_h, storage_type
             )
         except ValueError as exc:
             QMessageBox.warning(self, "无法保存", str(exc))

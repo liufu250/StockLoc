@@ -292,7 +292,7 @@ await const FlutterSecureStorage(
  "app": "库位管家 StockLoc",
  "app_version": "1.4.0",
  "api": 1,
- "schema": 2,
+ "schema": 3,
  "tls": false,
  "needs_pair": false,
  "paired": 2,
@@ -311,7 +311,7 @@ await const FlutterSecureStorage(
 
 ```json
 {"api": 1,
- "schema": 2,
+ "schema": 3,
  "app_version": "1.4.0",
  "server_time": "2026-10-30T09:12:03Z",
  "device": {"token_id": "3f9a1c2e", "name": "Pixel 8", "platform": "Android 14"},
@@ -390,7 +390,8 @@ await const FlutterSecureStorage(
    {"uid": "7d1e…", "name": "贴片元件盒 · 56格",
     "rows": 7, "cols": 8, "blocks": 2, "block_width": 4,
     "cell_w": 25.0, "cell_h": 22.0,
-    "note": "工作台左侧", "filled": 50, "empty": 6, "cells": 56,
+    "note": "工作台左侧", "storage_type": "编带",
+    "filled": 50, "empty": 6, "cells": 56,
     "has_photo": true,
     "box_rev": "000001761800000231-0000-a1b2c3d4e5f6",
     "thumb_url": "/api/boxes/7d1e…/thumb.png"}
@@ -398,6 +399,7 @@ await const FlutterSecureStorage(
 ```
 
 - 排序：`name COLLATE NOCASE`（与桌面盒子下拉一致）。
+- `storage_type`：盒子存储方式，取值 `散料` / `编带` / `飞达`，旧盒子默认 `散料`。
 - `filled`：`pn` 非空的格位数；`empty = cells - filled`。
 - `block_width`：分区宽度（`blocks>1` 时 `cols // blocks`），客户端画分区竖线用；不想用就只用 `blocks`。
 - `has_photo`：`boxes.photo` 非空**且**文件存在。为 `false` 时 `photo_url` 给 `null`，客户端走「只有格子图」的降级（与桌面 `SlotGrid._physical_grid_rect` 同款）。
@@ -413,6 +415,7 @@ await const FlutterSecureStorage(
  "box": {"uid": "7d1e…", "name": "贴片元件盒 · 56格",
          "rows": 7, "cols": 8, "blocks": 2, "block_width": 4,
          "cell_w": 25.0, "cell_h": 22.0, "note": "工作台左侧",
+         "storage_type": "编带",
          "rect": [0.0, 0.0, 1.0, 1.0],
          "quad": null,
          "has_photo": true,
@@ -689,7 +692,8 @@ App 必须能在「PC 不在」时查本地缓存。所以客户端要有一份*
  "boxes":  [{"uid": "7d1e…", "deleted": false,
              "name": "贴片元件盒 · 56格", "rows": 7, "cols": 8, "blocks": 2,
              "block_width": 4, "cell_w": 25.0, "cell_h": 22.0,
-             "note": "", "rect": [0,0,1,1], "quad": null,
+             "note": "", "storage_type": "编带",
+             "rect": [0,0,1,1], "quad": null,
              "has_photo": true, "box_rev": "…"}],
  "cells":  [{"box_uid": "7d1e…", "row": 0, "col": 0, "deleted": false,
              "cell": {"pn": "10K", "qty": 80, "note": "", "spec": "0805", "voltage": "50V"}}],
@@ -721,7 +725,7 @@ App 必须能在「PC 不在」时查本地缓存。所以客户端要有一份*
 - 一致性：在一个读事务里取（`BEGIN` → 读全表 → `COMMIT`），否则会拿到「盒子已建、格位还没写完」的混合快照。`ReadStore` 的单锁能挡住并发写，但仍要显式事务。
 
 ```json
-{"api": 1, "schema": 2, "device": "a1b2c3d4e5f6", "db_uuid": "9f8e…",
+{"api": 1, "schema": 3, "device": "a1b2c3d4e5f6", "db_uuid": "9f8e…",
  "app_version": "1.4.0", "server_time": "2026-10-30T09:12:03Z",
  "cursor": "000001761800000231-0000-a1b2c3d4e5f6",
  "boxes": [ … 同 /api/changes 的 boxes（deleted 恒为 false）… ],
@@ -1329,6 +1333,7 @@ CREATE TABLE boxes (
   uid TEXT PRIMARY KEY,
   name TEXT NOT NULL, rows INTEGER NOT NULL, cols INTEGER NOT NULL,
   blocks INTEGER NOT NULL, block_width INTEGER NOT NULL,
+  storage_type TEXT NOT NULL DEFAULT '散料',
   cell_w REAL NOT NULL, cell_h REAL NOT NULL,
   note TEXT NOT NULL DEFAULT '',
   rect TEXT NOT NULL DEFAULT '0,0,1,1',     -- 原样存 JSON 数组串

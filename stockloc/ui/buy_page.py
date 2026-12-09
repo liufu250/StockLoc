@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime
 
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -54,33 +56,43 @@ from ..buylist import (
     STATUS_ORDERED,
     STATUS_TODO,
     TaobaoOffer,
+    board_keys,
     cheapest_offer,
     export_csv,
     fmt_money,
     fmt_total,
     is_stale,
+    items_of_board,
     lcsc_url,
     now_text,
     parse_price,
     parse_ship,
+    source_board_name,
     taobao_query,
     taobao_url,
     total_amount,
 )
-from ..buy_search import (
-    SearchResult,
-    apply_candidate,
-    search_all,
-    summarize,
-    threshold_for,
+from ..buy_cheapest import (
+    CheapestOption,
+    CheapestPlan,
+    apply_option,
+    compare_text,
+    miss_text,
+    plan_for_item,
+    plan_from_cards,
+    plan_text,
+    spec_for_item,
+    total_of,
 )
+from ..buy_search import summarize
 from ..jlc import JlcLookup
 from ..lcsc_cny import LcscQuote, normalize_code, taobao_total
+from ..lcsc_match import search_queries
 from ..purchase import normalize_lcsc
 from ..store import Store, fmt_qty
 from . import theme
-from .lcsc_fetch import CACHE_NAME, LcscFetcher
-from .panels import Toolbar, page_layout
+from .lcsc_fetch import CACHE_NAME, CARD_PAGE_SIZE, CARD_PAGES, LcscFetcher
+from .panels import Toolbar, page_layout, page_row
 from .pending_batch_dialog import PendingBatchNameDialog
 from .taobao_panel import NO_WEB_TEXT, PanelBrowser, TaobaoPanel
 from .taobao_runner import TaobaoAutoRunner
@@ -161,11 +173,6 @@ def _offer_price_warning(offer: TaobaoOffer) -> str:
 C_STALE = QColor(theme.TEXT_FAINT)
 
 
-def _norm_pkg(text: str) -> str:
-    """封装比较：忽略大小写和非字母数字（LQFP-48(7x7) 与 LQFP48 视作同一档）。"""
-    return re.sub(r"[^0-9a-z]", "", (text or "").lower())
-
-
 _PACK_RE = re.compile(
     r"(\d+)\s*(?:只|个|pcs|PCS)\s*(?:/|每)?\s*(?:包|份|盒|袋|盘)?|"
     r"(?:一|每)\s*(?:份|包)\s*(\d+)\s*(?:只|个)"
@@ -197,10 +204,18 @@ def _pack_from_text(text: str) -> int | None:
     return value if value > 1 else None
 
 
-class _CodeWorker(QThread):
-    """后台逐条查立创编号（只定编号，不写价）；``JlcLookup`` 自带限速和缓存。"""
+# 淘宝询价入口是否显示。当前只用立创比价，淘宝这一套先收起来（数据仍保留，
+# 老清单里有淘宝价照样参与「小计/合计」）；想恢复就把这里改回 True。
+SHOW_TAOBAO = False
 
-    itemDone = Signal(object)
+
+class _PlanWorker(QThread):
+    """后台逐行查立创候选（多候选 + 性能筛选 + 参考价排序）。
+
+    只查编号、不写清单：写哪颗由页面决定（``JlcLookup`` 自带限速和缓存）。
+    """
+
+    planDone = Signal(object)     # CheapestPlan
     finishedAll = Signal()
 
     def __init__(self, items: list[BuyItem], lookup: JlcLookup, parent=None):
@@ -212,11 +227,8 @@ class _CodeWorker(QThread):
         for item in self._items:
             if self.isInterruptionRequested():
                 break
-            try:
-                result = search_all([item], self._lookup)[0]
-            except Exception as exc:  # noqa: BLE001 —— 不把线程异常抛给 Qt
-                result = SearchResult(pn=item.pn, error=f"查询失败：{exc}")
-            self.itemDone.emit(result)
+            # plan_for_item 自己兜住异常，返回带 error 的方案，不往 Qt 里抛
+            self.planDone.emit(plan_for_item(item, self._lookup))
         self.finishedAll.emit()
 
 
@@ -231,9 +243,10 @@ class BuyPage(QWidget):
         self.buy = buy_store
         self._filling = False
         self._rows: list[BuyItem] = []
-        self._results: dict[str, SearchResult] = {}
+        # 每行的立创比价方案（编号 + 候选 + 参考价/商城价），「看立创候选…」直接用
+        self._plans: dict[str, CheapestPlan] = {}
         self._lookup: JlcLookup | None = None
-        self._worker: _CodeWorker | None = None
+        self._worker: _PlanWorker | None = None
         self._fetcher: LcscFetcher | None = None
         self._pending_pns: set[str] = set()
         # 刷新表格（查价结束、切状态…）时保住用户手工勾选/取消的行：
@@ -241,20 +254,39 @@ class BuyPage(QWidget):
         self._checked: dict[str, bool] = {}
         # 这一批「等价格」的料号：编号查完后交给 LcscFetcher
         self._awaiting: set[str] = set()
+        # 这一轮在干什么："codes"（查编号+读价）/ "cheapest"（比价挑最便宜）
+        self._mode = ""
+        self._stop_requested = False
+        # 「找最便宜」这一轮的行，和每个关键词搜回来的整页候选（料号 → 卡片）
+        self._cheapest_pns: list[str] = []
+        self._cheapest_cards: dict[str, list[dict]] = {}
+        self._query_pns: dict[str, list[str]] = {}
+        # 搜索页这一轮是否已经走完（走完了才不会再用选料接口补一遍）
+        self._cards_done = False
+        self._quotes: dict[str, LcscQuote] = {}
+        # 这一轮联网的起跑时刻 + 心跳：浏览器一步要几十秒，光换文字不够明显，
+        # 所以按钮上再挂一个「已等多久」，让人知道程序在干活而不是卡死。
+        self._t0 = 0.0
+        self._step = ""
+        self._tick = QTimer(self)
+        self._tick.setInterval(1000)
+        self._tick.timeout.connect(self._on_tick)
+        # 左边按板子筛选：0 = 全部；非 0 时只显示这块板的行
+        self._focus_board = 0
+        self._focus_name = ""
+        self._board_rows: list[tuple[int, str]] = []
 
         title = QLabel("待购买")
         title.setObjectName("section")
-        hint = QLabel(
-            "BOM 里缺口/没有的料会进这一页（BOM 页「加入待购买」）。\n"
-            "「查立创价」先定立创编号（按值+封装、型号主体对到同值同封装的料），"
-            "再去立创商城读人民币阶梯价和起订量——金额按「实买数量 × 落档单价」算，"
-            "买不够起订量就按起订量买。淘宝价用「淘宝自动询价」批量读（第一次先登录淘宝，"
-            "扫码或账号密码都行）：一行一行打开搜索结果页，只写「值和封装都对得上」的那条，"
-            "对不上就留空；也可以双击「淘宝单价」手填（整包卖就填整包数）。\n"
-            "只认商城阶梯价：搜料接口给的参考价和商城实际价差好几倍，不算钱；"
-            "「小计」取立创和淘宝里更便宜的那一侧，勾选后可以加入待入库（到货流程不变），"
-            "或标记已下单；导出 CSV 留档。"
+        hint_text = (
+            "BOM 缺口会进这一页（备料页「加入待购买」），左边按板子分组。\n"
+            "「查立创价」定编号并读商城阶梯价；「找最便宜（立创）」按销量搜候选，"
+            "在性能对得上的料里挑真花钱最少的那颗。金额一律按「实买数量 × 落档单价」，"
+            "买不够起订量就按起订量买。勾选后可加入待入库、标记已下单或导出 CSV。"
         )
+        if SHOW_TAOBAO:
+            hint_text += "\n淘宝价用「淘宝自动询价」批量读，「小计」取两侧更便宜的那一侧。"
+        hint = QLabel(hint_text)
         hint.setObjectName("hint")
         hint.setWordWrap(True)
 
@@ -277,12 +309,22 @@ class BuyPage(QWidget):
         self.batch_btn.setToolTip("只查还没有立创价的行")
         self.batch_btn.clicked.connect(lambda: self.query_lcsc(all_rows=True))
 
+        self.cheapest_btn = QPushButton("找最便宜（立创）")
+        self.cheapest_btn.setToolTip(
+            "勾选行 → 按阻值/容值、封装、耐压、介质、精度、型号筛出性能对得上的候选，"
+            "搜立创结果页连商城阶梯价一起拿回来，按「这一行真要花多少钱」挑最便宜的那颗；"
+            "会覆盖行里已有的 C 编号（右键可以只查一颗）"
+        )
+        self.cheapest_btn.clicked.connect(lambda: self.find_cheapest())
+
+        # 淘宝询价先隐藏：按钮照建不加到工具栏（数据/方法留着，SHOW_TAOBAO 一开就回来）
         self.taobao_btn = QPushButton("淘宝询价…")
         self.taobao_btn.setToolTip(
             "对选中/勾选的行打开内嵌淘宝搜索页（先登录一次），读页面上的商品价格；"
             "选中一条点「填选中价」，双击打开商品页看实际价和运费"
         )
         self.taobao_btn.clicked.connect(self.open_taobao)
+        self.taobao_btn.setVisible(SHOW_TAOBAO)
 
         self.auto_btn = QPushButton("淘宝自动询价")
         self.auto_btn.setObjectName("accent")
@@ -292,6 +334,7 @@ class BuyPage(QWidget):
             "双击商品页按要买数量核对，回来填运费算实付"
         )
         self.auto_btn.clicked.connect(self.open_taobao_auto)
+        self.auto_btn.setVisible(SHOW_TAOBAO)
 
         self.save_btn = QPushButton("保存修改")
         self.save_btn.setObjectName("accent")
@@ -313,8 +356,10 @@ class BuyPage(QWidget):
         toolbar.add(self.status_filter)
         toolbar.add(self.lcsc_btn)
         toolbar.add(self.batch_btn)
-        toolbar.add(self.taobao_btn)
-        toolbar.add(self.auto_btn)
+        toolbar.add(self.cheapest_btn)
+        if SHOW_TAOBAO:
+            toolbar.add(self.taobao_btn)
+            toolbar.add(self.auto_btn)
         toolbar.add(self.save_btn)
         toolbar.add(self.pending_btn)
         toolbar.add(self.export_btn)
@@ -380,19 +425,76 @@ class BuyPage(QWidget):
             header.setSectionResizeMode(col, QHeaderView.Interactive)
             self.table.setColumnWidth(col, width)
         header.setSectionResizeMode(COL_NAME, QHeaderView.Stretch)
+        if not SHOW_TAOBAO:
+            # 只隐藏、不删列：列号/数据/已有淘宝价都不动，SHOW_TAOBAO 一开就恢复。
+            for col in (
+                COL_TAOBAO_PRICE,
+                COL_TAOBAO_BUY,
+                COL_TAOBAO_TOTAL,
+                COL_TAOBAO_PAY,
+                COL_BEST,
+            ):
+                self.table.setColumnHidden(col, True)
 
         self.status = QLabel("")
         self.status.setObjectName("hint")
         self.status.setWordWrap(True)
 
-        layout = page_layout(self)
-        layout.addWidget(title)
-        layout.addWidget(hint)
-        layout.addWidget(toolbar)
-        layout.addWidget(self.summary)
-        layout.addWidget(self.warn)
-        layout.addWidget(self.table, 1)
-        layout.addWidget(self.status)
+        # ---- 左边：按板子筛选（首页摆着的板 + 清单里出现过的板） ----
+        self.board_list = QListWidget()
+        self.board_list.setObjectName("boardFilter")
+        self.board_list.setToolTip(
+            "点一块板只看它的缺口；「全部板子」是整张清单。"
+            "首页上摆了哪几块板，这里就列哪几块（加了板会自动出现）"
+        )
+        self.board_list.setFixedWidth(188)
+        self.board_list.setMinimumHeight(160)
+        self.board_list.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum
+        )
+        self.board_list.itemClicked.connect(self._on_board_clicked)
+        board_title = QLabel("板子")
+        board_title.setObjectName("cardSection")
+        board_hint = QLabel("跟着首页走：首页加的板会自动出现在这里")
+        board_hint.setObjectName("hint")
+        board_hint.setWordWrap(True)
+        left = QVBoxLayout()
+        left.setContentsMargins(10, 8, 10, 8)
+        left.setSpacing(6)
+        left.addWidget(board_title)
+        left.addWidget(self.board_list, 1)
+        left.addWidget(board_hint)
+        left_box = QWidget()
+        left_box.setObjectName("card")
+        left_box.setLayout(left)
+        left_box.setFixedWidth(208)
+
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(theme.GAP)
+        right.addWidget(hint)
+        right.addWidget(toolbar)
+        right.addWidget(self.summary)
+        right.addWidget(self.warn)
+        right.addWidget(self.table, 1)
+        right.addWidget(self.status)
+        right_box = QWidget()
+        right_box.setLayout(right)
+
+        # 页面：上面一行标题，下面左边板子栏、右边清单
+        layout = page_row(self)
+        layout.setSpacing(theme.GAP)
+        outer = QVBoxLayout()
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
+        outer.addWidget(title)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(theme.GAP)
+        body.addWidget(left_box, 0, Qt.AlignTop)
+        body.addWidget(right_box, 1)
+        outer.addLayout(body, 1)
+        layout.addLayout(outer)
 
         self.refresh()
 
@@ -404,11 +506,17 @@ class BuyPage(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
+        self._sync_boards()
         keyword = self.search.text().strip().lower()
         status = self.status_filter.currentText()
         self._pending_pns = self.store.pending_parts()
         rows = []
         for item in self.buy.items:
+            if self._focus_board or self._focus_name:
+                if item not in items_of_board(
+                    [item], self._focus_board, self._focus_name
+                ):
+                    continue
             if status != "全部状态" and item.status != status:
                 continue
             if keyword and keyword not in self._haystack(item):
@@ -427,6 +535,103 @@ class BuyPage(QWidget):
             self._filling = False
         self._update_summary()
         self._update_header_check()
+
+    # ---------------- 左边板子栏 ----------------
+    def _home_board_ids(self) -> list[int]:
+        """首页上摆着哪几块板（读首页那份设置）。
+
+        首页还没挑过时返回的是 ``None``（意思是全都摆），但这一页只关心
+        「清单里有料的板」，所以空着就行，别把整库的板都列出来。
+        """
+        try:
+            from .home_page import home_board_ids
+
+            return list(home_board_ids() or [])
+        except Exception:  # noqa: BLE001 —— 读不到设置不影响本页
+            return []
+
+    def _sync_boards(self) -> None:
+        """按「首页摆着的板 + 清单里出现过的板」重画左边那栏。
+
+        首页加了板，这一页下次刷新就会多出一行——用户要的就是「待购买跟着首页」。
+        没有首页记录的（老清单只有 ``source`` 文本）按板名单独列一条，不丢行。
+        """
+        home_ids = self._home_board_ids()
+        boards = {board.id: board for board in self.store.bom_boards()}
+        groups = board_keys(self.buy.items)
+        counts = dict(groups)
+        entries: list[tuple[int, str]] = []
+        seen: set[tuple[int, str]] = set()
+        # 先首页上的板（按首页顺序）；首页没摆但清单里有缺口的也跟上
+        for board_id in home_ids:
+            if board_id not in boards:
+                continue
+            key = (board_id, "")  # 有 id 的板只用 id 归类，名字现查
+            if key not in seen:
+                seen.add(key)
+                entries.append(key)
+        for (board_id, name), count in groups.items():
+            if not count or board_id not in boards and board_id:
+                continue
+            key = (board_id, name if not board_id else "")
+            if key not in seen:
+                seen.add(key)
+                entries.append(key)
+        # 只剩一块板且没选时默认选它，省得人一进来看到「全部」以为没分类
+        if not self._focus_board and not self._focus_name and len(entries) == 1:
+            self._focus_board, self._focus_name = entries[0]
+        if (self._focus_board, self._focus_name) not in seen and (
+            self._focus_board or self._focus_name
+        ):
+            self._focus_board, self._focus_name = 0, ""
+        self._board_rows = [(0, "")] + entries
+        self.board_list.blockSignals(True)
+        self.board_list.clear()
+        total = sum(counts.values())
+        for board_id, name in self._board_rows:
+            if not board_id and not name:
+                label = f"全部板子　{total} 项"
+            else:
+                count = counts.get((board_id, name), 0)
+                title = boards[board_id].name if board_id in boards else name
+                created = boards[board_id].created_at if board_id in boards else ""
+                label = f"{title}　{count} 项"
+                if created:
+                    label += f"　{created[:10]}"
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, (int(board_id), name))
+            if board_id == self._focus_board and name == self._focus_name:
+                item.setSelected(True)
+            if not board_id and not name:
+                item.setData(Qt.UserRole + 1, total)
+            self.board_list.addItem(item)
+        self.board_list.blockSignals(False)
+
+    def _on_board_clicked(self, item: QListWidgetItem) -> None:
+        """点左边某块板：只显示它的行（再点「全部板子」回到整张清单）。
+
+        ``refresh()`` 会重建整个列表，把正在处理的这个 item 删掉；所以先把要用的
+        信息读出来，再推迟到事件循环下一圈刷新，别在它自己的信号里删它。
+        """
+        payload = item.data(Qt.UserRole) or (0, "")
+        self._focus_board, self._focus_name = int(payload[0]), str(payload[1])
+        name = "全部板子" if not self._focus_board and not self._focus_name else (
+            item.text().split("　")[0]
+        )
+        QTimer.singleShot(0, lambda: self._apply_board_focus(name))
+
+    def _apply_board_focus(self, name: str) -> None:
+        self.refresh()
+        if not self._rows:
+            self.status.setText(f"{name}：清单里这块板还没有缺口")
+            return
+        self.status.setText(f"{name}：{len(self._rows)} 项")
+
+    def focus_board(self, board_id: int) -> None:
+        """外部指定只看某块板（首页「去待购买」跳过来时用）。"""
+        self._focus_board = int(board_id or 0)
+        self._focus_name = ""
+        self.refresh()
 
     def _default_checked(self, item: BuyItem) -> bool:
         """勾选状态：用户点过的按用户的，没点过的按「待购买、有采购数、不在待入库里」。
@@ -798,7 +1003,7 @@ class BuyPage(QWidget):
         if stats["unpriced"]:
             self.warn.setText(
                 f"⚠ {stats['unpriced']:g} 项还没有价格：点「查立创价」读立创商城阶梯价，"
-                "或用「淘宝自动询价」批量读淘宝价；合计只按已有价格估算"
+                "或点「找最便宜（立创）」挑一颗便宜的；合计只按已有价格估算"
             )
             self.warn.show()
         elif self.buy.last_error:
@@ -985,7 +1190,7 @@ class BuyPage(QWidget):
         if col == COL_LCSC and line.lcsc:
             QDesktopServices.openUrl(lcsc_url(line.lcsc))
             return
-        if col == COL_PN:
+        if SHOW_TAOBAO and col == COL_PN:
             self._open_inquiry([line], auto_start=False)
             return
         if col == COL_TAOBAO_PAY and line.taobao_url:
@@ -1061,7 +1266,14 @@ class BuyPage(QWidget):
             self._fetcher.statusText.connect(self.status.setText)
             self._fetcher.progress.connect(self._on_progress)
             self._fetcher.finished.connect(self._on_fetch_done)
+            self._fetcher.cardsReady.connect(self._on_cards)
         return self._fetcher
+
+    def _busy(self) -> bool:
+        """这一页是不是正在联网（查编号的线程 / 读价的浏览器）。"""
+        return (self._worker is not None and self._worker.isRunning()) or (
+            self._fetcher is not None and self._fetcher.is_running
+        )
 
     def query_lcsc(self, *, all_rows: bool = False) -> None:
         """查立创价：先定编号（缺的），再读商城阶梯价。
@@ -1069,12 +1281,9 @@ class BuyPage(QWidget):
         正在跑的时候再点一次就是「停下」：编号线程和读价都会收手，已经出的
         结果照常写进清单。
         """
-        running = (
-            self._worker is not None and self._worker.isRunning()
-        ) or (self._fetcher is not None and self._fetcher.is_running)
-        if running:
+        if self._busy():
             self.stop_lookup()
-            self.status.setText("正在停：当前这一颗读完就收手。")
+            self._say("正在停：当前这一颗读完就收手。")
             return
 
         items = list(self._rows) if all_rows else (self._checked_items() or self._selected_items())
@@ -1088,21 +1297,157 @@ class BuyPage(QWidget):
             return
 
         self._awaiting = {item.pn for item in items}
-        # 已经有编号的不必再走搜索接口
+        self._mode = "codes"
+        self._stop_requested = False
+        # 已经有编号的不必再走搜索接口（手填的编号不该被搜索结果改掉）
         need_code = [item for item in items if not item.lcsc]
-        self.lcsc_btn.setText("停止查价")
-        self.batch_btn.setEnabled(False)
+        self._begin()
         if need_code:
-            self.status.setText(
-                f"正在对 {len(need_code)} 项的立创编号（1 次/秒；"
-                "再点一次「查立创价」可以停）…"
+            self._step = f"查编号（0/{len(need_code)} 项）"
+            self._start_plans(
+                need_code,
+                f"正在对 {len(need_code)} 项查立创候选（性能筛选 + 参考价排序，"
+                "1 次/秒；再点一次可以停）…",
             )
-            self._worker = _CodeWorker(need_code, self._lookup_for_queries(), self)
-            self._worker.itemDone.connect(self._on_code_item)
-            self._worker.finishedAll.connect(self._on_codes_done)
-            self._worker.start()
             return
         self._start_price_fetch()
+
+    def query_lcsc_one(self, line: BuyItem) -> None:
+        """只查这一行的立创价：已有编号就只读价（不覆盖），没有才去搜编号。"""
+        if self._busy():
+            self._say("正在查别的行，等这一轮结束再查这颗。")
+            return
+        self._awaiting = {line.pn}
+        self._mode = "codes"
+        self._stop_requested = False
+        self._begin()
+        if line.lcsc:
+            self._start_price_fetch()
+            return
+        self._step = "查编号（1 项）"
+        self._start_plans([line], f"正在查 {line.display} 的立创候选…")
+
+    def find_cheapest(self, items: list[BuyItem] | None = None) -> None:
+        """找最便宜：搜一页候选连价一起拿，按「这一行真要花多少钱」挑最便宜的。
+
+        为什么不用一颗颗开商品页：立创搜索结果页的每张卡片本身就带完整价格梯度
+        （见 :mod:`stockloc.lcsc_card`），一页就有整页候选的真价，几秒出结果；只有
+        卡片漏了某颗料时，才退回「选料接口 + 逐颗读价」那条路。已有编号的行也会
+        重新挑——这个按钮就是干这个的。
+        """
+        if self._busy():
+            self.stop_lookup()
+            self._say("正在停：当前这一颗读完就收手。")
+            return
+        targets = (
+            list(items)
+            if items is not None
+            else (self._checked_items() or self._selected_items())
+        )
+        if not targets:
+            self.status.setText("没有要找最便宜的行（先勾选或选中几行）。")
+            return
+        self._mode = "cheapest"
+        self._stop_requested = False
+        self._cheapest_pns = [item.pn for item in targets]
+        self._cheapest_cards = {}
+        self._query_pns = {}
+        self._cards_done = False
+        self._quotes = {}
+        self._awaiting = set(self._cheapest_pns)
+        self._begin()
+        self._step = f"搜立创（0/{len(self._cheapest_pns)} 行）"
+        self._busy_hint()
+        self._start_card_search(targets)
+
+    def _begin(self) -> None:
+        """开始一轮联网：按过的那个按钮变成「停止」，另一个联网按钮先关掉。"""
+        self._t0 = time.monotonic()
+        self._step = ""
+        if self._mode == "cheapest":
+            self.cheapest_btn.setEnabled(True)  # 再点一次就是停
+            self.lcsc_btn.setEnabled(False)
+        else:
+            self.lcsc_btn.setEnabled(True)
+            self.lcsc_btn.setText("停止查价")
+            self.cheapest_btn.setEnabled(False)
+        self.batch_btn.setEnabled(False)
+        self._busy_hint()
+        self._tick.start()
+
+    def _end(self) -> None:
+        """一轮联网结束（跑完或被停）：按钮复原、状态清干净。"""
+        self._mode = ""
+        self._stop_requested = False
+        self._tick.stop()
+        self._restore_buttons()
+
+    # ---------------- 进度提示 ----------------
+    def _elapsed(self) -> str:
+        seconds = int(time.monotonic() - self._t0) if self._t0 else 0
+        return f"{seconds // 60} 分 {seconds % 60} 秒" if seconds >= 60 else f"{seconds} 秒"
+
+    def _say(self, text: str, step: str = "") -> None:
+        """写状态栏，同时把「这一步」记下来给心跳用。"""
+        if step:
+            self._step = step
+        self.status.setText(text)
+        self._busy_hint()
+
+    def _busy_hint(self) -> None:
+        """联网期间按钮上持续显示「在干什么 + 等了多久」。
+
+        立创搜索页一次要十几秒、读单颗商品页一颗 1~2 秒，光换状态栏文字很容易
+        让人以为按钮没反应；这里把进度直接挂在按过的那个按钮上，并且按钮一直
+        可点（再点就是停），不会出现「灰着不动」的假死观感。
+        """
+        if not self._t0:
+            return
+        label = self._step or "正在查"
+        if self._mode == "cheapest":
+            self.cheapest_btn.setText(f"停止 · {label} · {self._elapsed()}")
+            self.cheapest_btn.setToolTip(
+                "正在找最便宜，按钮上显示进度和已等时间；再点一次就停，"
+                "已经查到的结果会保留"
+            )
+            return
+        self.lcsc_btn.setText(f"停止查价 · {label} · {self._elapsed()}")
+        self.lcsc_btn.setToolTip("再点一次就停：已经查到的结果会保留")
+
+    def _restore_buttons(self) -> None:
+        self.cheapest_btn.setText("找最便宜（立创）")
+        self.cheapest_btn.setToolTip(
+            "勾选行 → 按阻值/容值、封装、耐压、介质、精度、型号筛出性能对得上的候选，"
+            "搜立创结果页连商城阶梯价一起拿回来，按「这一行真要花多少钱」挑最便宜的那颗；"
+            "会覆盖行里已有的 C 编号（右键可以只查一颗）"
+        )
+        self.lcsc_btn.setText("查立创价（选中）")
+        self.lcsc_btn.setToolTip(
+            "对勾选的行定立创编号并读立创商城人民币阶梯价（含起订量）；再点一次可停"
+        )
+        self.lcsc_btn.setEnabled(True)
+        self.batch_btn.setEnabled(True)
+        self.cheapest_btn.setEnabled(True)
+        self._t0 = 0.0
+        self._step = ""
+
+    def _on_tick(self) -> None:
+        """每秒刷一次按钮上的等待时间（跑完了会自动停）。"""
+        if not self._t0 or not self._mode:
+            self._tick.stop()
+            return
+        self._busy_hint()
+        # 状态栏也跟着走，免得只盯状态栏的人以为停在第一句
+        if self._step:
+            self.status.setText(f"{self._step}……已等 {self._elapsed()}")
+
+    def _start_plans(self, items: list[BuyItem], text: str) -> None:
+        if text:
+            self._say(text)
+        self._worker = _PlanWorker(items, self._lookup_for_queries(), self)
+        self._worker.planDone.connect(self._on_plan)
+        self._worker.finishedAll.connect(self._on_codes_done)
+        self._worker.start()
 
     def _start_price_fetch(self) -> None:
         codes = [
@@ -1113,45 +1458,133 @@ class BuyPage(QWidget):
         if not codes:
             self._on_fetch_done()
             return
-        self.status.setText(
-            f"正在读立创商城阶梯价：{len(codes)} 颗（每颗 1~2 秒，可随时再点一次停）"
+        self._say(
+            f"正在读立创商城阶梯价：{len(codes)} 颗（每颗 1~2 秒，可随时再点一次停）",
+            step=f"读商城价（0/{len(codes)} 颗）",
         )
         self._fetcher_for_prices().start(codes)
 
     def stop_lookup(self) -> None:
         """停下这一轮查价（编号线程 / 读价浏览器都收手）。"""
+        self._stop_requested = True
         if self._worker is not None and self._worker.isRunning():
             self._worker.requestInterruption()
         if self._fetcher is not None and self._fetcher.is_running:
             self._fetcher.stop()
 
-    def _on_code_item(self, result: SearchResult) -> None:
-        if not isinstance(result, SearchResult):
+    def _on_plan(self, plan: CheapestPlan) -> None:
+        """一行候选查回来了：查编号模式直接定编号，比价模式先攒着等商城价。"""
+        if not isinstance(plan, CheapestPlan):
             return
-        self._results[result.pn] = result
-        stored = self.buy.get(result.pn)
-        if stored is None:
+        self._plans[plan.pn] = plan
+        line = self.buy.get(plan.pn)
+        if line is None:
             return
-        stamp = now_text()
-        best = result.best
-        if best is not None and apply_candidate(stored, best, stamp, force=False):
-            stored.updated_at = stamp
+        if self._mode == "cheapest":
+            if plan.compatible:
+                self._say(
+                    f"{plan.pn}：{len(plan.compatible)} 个候选性能对得上，"
+                    f"接着读最便宜的 {len(plan.shortlist)} 个的商城价"
+                )
+            else:
+                self._say(plan_text(plan))
+            return
+        best = plan.best
+        if best is not None and apply_option(line, best, now_text()):
             self.buy.save()
-            row = self._row_for(result.pn)
+            row = self._row_for(plan.pn)
             if row >= 0:
-                self._refresh_row(row, stored)
-            self.status.setText(f"{result.pn} → {stored.lcsc}，接着读商城价")
-        elif best is not None:
-            self.status.setText(
-                f"{result.pn}：最好一条只有 {best.confidence:.0%}，"
-                "右键「看立创候选…」自己挑"
+                self._refresh_row(row, line)
+            self._say(
+                f"{plan.pn} → {line.lcsc}（{len(plan.compatible)} 个兼容候选里"
+                "参考价最低的一颗），接着读商城价"
             )
         else:
-            self.status.setText(f"{result.pn}：{result.error or '没查到编号'}")
+            self._say(plan_text(plan))
 
     def _on_codes_done(self) -> None:
         self._worker = None
+        if self._stop_requested:
+            self._finish_stopped()
+            return
+        if self._mode == "cheapest":
+            self._start_cheapest_prices()
+            return
         self._start_price_fetch()
+
+    def _finish_stopped(self) -> None:
+        """用户点了停：这一轮到此为止，不再往下读价。"""
+        self._end()
+        self._awaiting = set()
+        self.status.setText("已停：这一轮查到的编号已经写进清单，没查的下次再来。")
+        self.refresh()
+        self.dataChanged.emit()
+
+    def _start_card_search(self, items: list[BuyItem]) -> None:
+        """把每行的搜索关键词（值+封装等）凑成一批，一次搜完整页卡片连价拿回来。"""
+        queries: list[str] = []
+        seen: set[str] = set()
+        self._query_pns = {}
+        for item in items:
+            try:
+                spec = spec_for_item(item)
+            except Exception:  # noqa: BLE001 —— 关键词取不到就这行跳过
+                continue
+            for query in search_queries(spec)[:1]:
+                key = query.casefold()
+                self._query_pns.setdefault(key, []).append(item.pn)
+                if key not in seen:
+                    seen.add(key)
+                    queries.append(query)
+        if not queries:
+            self._say("这些行没有可用的搜索关键词（检查封装是否填了）。")
+            self._finalize_cheapest(partial=True)
+            return
+        self._say(
+            f"正在搜立创候选：{len(queries)} 个关键词，"
+            f"按销量取前 {CARD_PAGES * CARD_PAGE_SIZE} 个（一页卡片就带商城阶梯价）。"
+            "每页要几秒，请看按钮上的计时",
+            step=f"搜立创（第 1/{len(queries)} 个词）",
+        )
+        self._fetcher_for_prices().search(queries)
+
+    def _on_cards(self, payload) -> None:
+        """一个关键词的整页卡片回来了：按行归位，等全部搜完再一次性挑。"""
+        if self._mode != "cheapest" or not isinstance(payload, dict):
+            return
+        query = str(payload.get("query") or "")
+        cards = payload.get("cards") or []
+        for pn in self._query_pns.get(query.casefold(), []):
+            self._cheapest_cards.setdefault(pn, []).extend(cards)
+        priced = sum(1 for card in cards if card.get("tiers"))
+        done = len(self._cheapest_cards)
+        self._say(
+            f"「{query}」拿到 {len(cards)} 个候选（{priced} 个带商城价），"
+            f"已覆盖 {done}/{len(self._cheapest_pns)} 行",
+            step=f"搜立创（已覆盖 {done}/{len(self._cheapest_pns)} 行）",
+        )
+
+    def _start_cheapest_prices(self) -> None:
+        """把每行最便宜的几颗候选凑成一批，交给读价浏览器。"""
+        codes: list[str] = []
+        seen: set[str] = set()
+        for pn in self._cheapest_pns:
+            plan = self._plans.get(pn)
+            if plan is None:
+                continue
+            for code in plan.shortlist:
+                if code and code not in seen:
+                    seen.add(code)
+                    codes.append(code)
+        if not codes:
+            self._finalize_cheapest()
+            return
+        self._say(
+            f"正在读 {len(codes)} 个候选的立创商城价（每颗 1~2 秒）；"
+            "读完按「这一行真要花多少钱」挑最便宜的那颗",
+            step=f"读商城价（0/{len(codes)} 颗）",
+        )
+        self._fetcher_for_prices().start(codes)
 
     def _row_for(self, pn: str) -> int:
         for row, item in enumerate(self._rows):
@@ -1160,11 +1593,30 @@ class BuyPage(QWidget):
         return -1
 
     def _on_progress(self, done: int, total: int, code: str) -> None:
-        self.status.setText(f"正在读立创商城价 {done + 1}/{total}：{code}")
+        """读价进度。同样一个 ``progress`` 信号在比价阶段表示「第几个搜索词」，
+        所以要先看清这一轮走到哪一步，别把搜立创说成读单价。"""
+        if self._mode == "cheapest" and not self._cards_done:
+            self._say(
+                f"正在搜立创候选 {done + 1}/{total}：{code}",
+                step=f"搜立创（{done + 1}/{total} 个词）",
+            )
+            return
+        self._say(
+            f"正在读立创商城价 {done + 1}/{total}：{code}",
+            step=f"读商城价（{done}/{total} 颗）",
+        )
 
     def _on_quote(self, quote: LcscQuote) -> None:
         """拿到一颗料的阶梯价：写进所有引用这个编号的行（可能多行同编号）。"""
         if not isinstance(quote, LcscQuote):
+            return
+        if self._mode == "cheapest":
+            # 比价阶段先攒着：这一行的编号还没定，不能直接写进行
+            if quote.ok:
+                key = normalize_code(quote.code) or quote.code.upper()
+                self._quotes[key] = quote
+            elif quote.error:
+                self.status.setText(f"{quote.code}：{quote.error}")
             return
         changed = False
         for item in self.buy.items:
@@ -1189,38 +1641,130 @@ class BuyPage(QWidget):
             self.status.setText(f"{quote.code}：{quote.error}")
 
     def _on_fetch_done(self) -> None:
-        self.lcsc_btn.setText("查立创价（选中）")
-        self.batch_btn.setEnabled(True)
+        if self._mode == "cheapest":
+            if not self._cards_done:
+                # 搜索页这一轮走完了：没搜到卡片的行再用选料接口补一遍（少数情况）
+                self._cards_done = True
+                missing = [
+                    item
+                    for item in (self.buy.get(pn) for pn in self._cheapest_pns)
+                    if item is not None and not self._cheapest_cards.get(item.pn)
+                ]
+                if missing and not self._stop_requested:
+                    self._say(
+                        f"搜索页没覆盖 {len(missing)} 行，改用选料接口补候选…",
+                        step=f"补查候选（{len(missing)} 行）",
+                    )
+                    self._start_plans(missing, "")
+                    return
+            self._finalize_cheapest(partial=self._stop_requested)
+            return
+        stopped = self._stop_requested
+        self._end()
         self._awaiting = set()
-        priced = sum(1 for item in self.buy.items if item.lcsc_tiers)
-        self.status.setText(
-            f"查价结束：已有立创阶梯价 {priced} 项。"
-            "没读到的可以重查，或「淘宝自动询价」补价。"
-        )
+        if stopped:
+            self.status.setText("已停：这一轮查到的结果已经写进清单，没查的下次再来。")
+        else:
+            priced = sum(1 for item in self.buy.items if item.lcsc_tiers)
+            self.status.setText(
+                f"查价结束：已有立创阶梯价 {priced} 项。"
+                "没读到的可以重查，或「找最便宜（立创）」挑一颗便宜的。"
+            )
         self.refresh()
         self.dataChanged.emit()
 
+    def _finalize_cheapest(self, partial: bool = False) -> None:
+        """候选连价都到手了：每行按「真要花多少钱」挑最便宜的那颗写进清单。
+
+        ``partial``：用户中途点了停（或者某个关键词没搜到）。这时只给「搜到了
+        候选」的行下结论——没搜到候选的行不动，免得拿半页结果当成全部候选。
+
+        候选优先来自搜索页卡片（卡片自带商城阶梯价）；某一行一张卡片都没搜到
+        才退回「选料接口 + 逐颗读价」，那条路的结果在 ``_plans`` / ``_quotes`` 里。
+        """
+        stamp = now_text()
+        quotes = dict(self._quotes)
+        applied: list[CheapestPlan] = []
+        skipped: list[tuple[str, str]] = []
+        for pn in list(self._cheapest_pns):
+            line = self.buy.get(pn)
+            if line is None:
+                continue
+            cards = self._cheapest_cards.get(pn) or []
+            plan = (
+                plan_from_cards(line, cards)
+                if cards
+                else self._plans.get(pn)
+            )
+            if plan is None:
+                skipped.append((pn, "这一轮没搜到候选（换个关键词或手填编号）"))
+                continue
+            final = plan.with_quotes(quotes)
+            self._plans[pn] = final
+            if partial and not cards and any(
+                (normalize_code(code) or code) not in quotes for code in plan.shortlist
+            ):
+                skipped.append((pn, "没读完候选的商城价，这次没改编号"))
+                continue
+            best = final.best
+            if best is None or not apply_option(line, best, stamp):
+                skipped.append((pn, miss_text(final) or "没有性能对得上的候选"))
+                continue
+            applied.append(final)
+        if applied:
+            self.buy.save()
+        self._end()
+        self._awaiting = set()
+        self._cheapest_pns = []
+        self._cheapest_cards = {}
+        self._query_pns = {}
+        self.refresh()
+        if applied:
+            money = total_of(applied)
+            text = f"找最便宜：{len(applied)} 行已定编号"
+            if money:
+                text += f"，商城价合计 ¥{fmt_total(money)}"
+            text += "。"
+            if skipped:
+                text += f"另有 {len(skipped)} 行没改（见下方提示）。"
+            self.status.setText(text)
+        else:
+            self.status.setText("找最便宜：这一轮没有一行能定编号（原因见下方提示）。")
+        if skipped:
+            self.warn.setText(
+                "⚠ 没改的行：" + "；".join(f"{pn}：{why}" for pn, why in skipped)
+            )
+            self.warn.show()
+        self.dataChanged.emit()
+
     def candidates_dialog(self, pn: str) -> None:
-        """看这一行的立创候选并手动采用一条。"""
-        result = self._results.get(pn)
+        """看这一行的立创候选（带参考价/商城价）并手动采用一条。"""
         line = self.buy.get(pn)
         if line is None:
             return
-        if result is None:
+        plan = self._plans.get(pn)
+        if plan is None:
             self.status.setText(f"正在查 {line.display} 的立创候选…")
-            result = search_all([line], self._lookup_for_queries())[0]
-            self._results[pn] = result
-        dlg = _CandidateDialog(result, line, self)
+            plan = plan_for_item(line, self._lookup_for_queries())
+            self._plans[pn] = plan
+            self.status.setText(plan_text(plan))
+        dlg = _CandidateDialog(plan, line, self)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen is not None:
             stamp = now_text()
-            apply_candidate(line, dlg.chosen, stamp, force=True)
-            line.updated_at = stamp
+            if not apply_option(line, dlg.chosen, stamp):
+                self.status.setText("这条候选性能对不上，没有写进清单。")
+                return
             self.buy.save()
             row = self._row_for(pn)
             if row >= 0:
                 self._refresh_row(row, line)
             self.status.setText(
-                f"{pn} → 采用 {dlg.chosen.code}；点「查立创价」读它的商城阶梯价"
+                f"{pn} → 采用 {dlg.chosen.code}"
+                + (
+                    "（已带商城阶梯价）"
+                    if dlg.chosen.priced
+                    else "；点「查立创价」读它的商城阶梯价"
+                )
             )
             self.dataChanged.emit()
 
@@ -1382,7 +1926,15 @@ class BuyPage(QWidget):
             return
         line = self._rows[row]
         menu = QMenu(self.table)
+        menu.addAction(
+            "找这颗最便宜的立创料…",
+            lambda: self.find_cheapest([line]),
+        )
         menu.addAction("看立创候选…", lambda: self.candidates_dialog(line.pn))
+        menu.addAction(
+            "查这颗的立创价",
+            lambda: self.query_lcsc_one(line),
+        )
         menu.addAction(
             "读这颗的立创商城价",
             lambda: self._read_one(line),
@@ -1393,15 +1945,16 @@ class BuyPage(QWidget):
             if line.lcsc
             else self.status.setText("这一行还没有立创编号，先查价或手填"),
         )
-        menu.addAction(
-            "淘宝搜索",
-            lambda: QDesktopServices.openUrl(taobao_url(taobao_query(line))),
-        )
-        if line.taobao_url:
+        if SHOW_TAOBAO:
             menu.addAction(
-                "打开已存的淘宝链接",
-                lambda: QDesktopServices.openUrl(line.taobao_url),
+                "淘宝搜索",
+                lambda: QDesktopServices.openUrl(taobao_url(taobao_query(line))),
             )
+            if line.taobao_url:
+                menu.addAction(
+                    "打开已存的淘宝链接",
+                    lambda: QDesktopServices.openUrl(line.taobao_url),
+                )
         menu.addSeparator()
         menu.addAction("标记已下单", lambda: self.set_status([line], STATUS_ORDERED))
         menu.addAction("标记已到货", lambda: self.set_status([line], STATUS_ARRIVED))
@@ -1420,10 +1973,18 @@ class BuyPage(QWidget):
     def _read_one(self, line: BuyItem) -> None:
         """只读这一颗的商城价（不等其它行）。"""
         if not line.lcsc:
-            self.status.setText("这一行还没有立创编号，先「查立创价」。")
+            self.status.setText(
+                "这一行还没有立创编号：先「查立创价」或「找最便宜（立创）」。"
+            )
             return
+        if self._busy():
+            self.status.setText("正在查别的行，等这一轮结束再读这颗。")
+            return
+        self._mode = "codes"
+        self._stop_requested = False
         self._awaiting = {line.pn}
-        self._fetcher_for_prices().start([line.lcsc])
+        self._begin()
+        self._start_price_fetch()
 
     def _copy(self, text: str) -> None:
         from PySide6.QtWidgets import QApplication
@@ -1431,86 +1992,133 @@ class BuyPage(QWidget):
         QApplication.clipboard().setText(text or "")
 
 
-class _CandidateDialog(QDialog):
-    """一行的立创候选列表；选中一条后 ``chosen`` 带出去。"""
+_CAND_COLS = (
+    "选",
+    "立创编号",
+    "型号",
+    "封装",
+    "现货",
+    "参考单价",
+    "商城单价",
+    "实买",
+    "小计",
+    "说明",
+)
 
-    def __init__(self, result: SearchResult, line: BuyItem, parent=None):
+
+class _CandidateDialog(QDialog):
+    """一行的立创候选：性能对不对得上、参考价、商城价，勾一条「采用这条」。
+
+    两种价分开显示是这个弹窗的重点：``参考单价`` 只是选料接口的参考价（只用来
+    排序，差中文站 3 倍多），``商城单价/小计`` 才是按这一行采购数落档算出来的钱。
+    没读过商城价的候选显示「待读价」，不参与「最便宜」的结论。
+    """
+
+    def __init__(self, plan: CheapestPlan, line: BuyItem, parent=None):
         super().__init__(parent)
-        self.result = result
+        self.plan = plan
         self.line = line
-        self.chosen = None
+        self.chosen: CheapestOption | None = None
         self.setWindowTitle(f"立创候选 · {line.display}")
-        self.resize(780, 380)
+        self.resize(980, 420)
 
         title = QLabel(f"{line.display}  {line.name or ''} {line.package or ''}".strip())
         title.setObjectName("section")
         tip = QLabel(
-            f"自动采用门槛：{threshold_for(line):.0%}（阻容按值+封装，芯片按型号主体）。"
-            "低于门槛的候选不会自动写入，点「采用这条」才写；编号定下来后再「查立创价」读商城阶梯价。"
+            "先按阻值/容值、封装、耐压、介质、精度、型号筛候选，再比价。"
+            "「参考单价」是选料接口的参考价，只用来排序，不是成交价；"
+            "「商城单价 / 小计」是立创商城中文站的阶梯价按这一行采购数（含起订量）"
+            "落档算出来的。想让它读商城价挑最便宜的那颗，回页面点「找最便宜（立创）」。"
+            "性能对不上的候选只列出来对照，勾不上也写不进去。"
         )
         tip.setObjectName("hint")
         tip.setWordWrap(True)
 
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(
-            ["选", "立创编号", "型号", "封装", "匹配度"]
-        )
+        self.table = QTableWidget(0, len(_CAND_COLS))
+        self.table.setHorizontalHeaderLabels(list(_CAND_COLS))
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setShowGrid(False)
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(1, QHeaderView.Interactive)
-        self.table.setColumnWidth(1, 100)
+        for col, width in (
+            (0, 38),
+            (1, 92),
+            (3, 96),
+            (4, 78),
+            (5, 84),
+            (6, 84),
+            (7, 60),
+            (8, 78),
+            (9, 250),
+        ):
+            header.setSectionResizeMode(col, QHeaderView.Interactive)
+            self.table.setColumnWidth(col, width)
         header.setSectionResizeMode(2, QHeaderView.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.Interactive)
-        self.table.setColumnWidth(3, 120)
-        header.setSectionResizeMode(4, QHeaderView.Interactive)
-        self.table.setColumnWidth(4, 90)
 
         info = QLabel("")
         info.setObjectName("hint")
         info.setWordWrap(True)
-        if result.error:
-            info.setText(f"⚠ {result.error}（查询：{'、'.join(result.queries)}）")
+        if plan.error:
+            queries = "、".join(plan.queries)
+            info.setText(f"⚠ {plan.error}" + (f"（查询：{queries}）" if queries else ""))
 
-        self.table.setRowCount(len(result.candidates))
-        for row, candidate in enumerate(result.candidates):
+        self.table.setRowCount(len(plan.options))
+        first_ok = -1
+        for row, option in enumerate(plan.options):
             check = QTableWidgetItem("")
-            check.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
+            flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+            if option.compatible:
+                flags |= Qt.ItemIsUserCheckable
+            check.setFlags(flags)
             check.setCheckState(Qt.Unchecked)
             check.setTextAlignment(Qt.AlignCenter)
             self.table.setItem(row, 0, check)
-            for col, text in (
-                (1, candidate.code),
-                (2, candidate.model),
-                (3, candidate.package),
-                (4, f"{candidate.confidence:.0%}"),
-            ):
+            texts = (
+                option.code,
+                option.model,
+                option.package,
+                "" if not option.stock else f"{option.stock:,}",
+                "—" if option.ref_price is None else f"¥{fmt_money(option.ref_price)}",
+                f"¥{fmt_money(option.unit)}" if option.priced else "待读价",
+                "" if not option.buy_qty else str(option.buy_qty),
+                f"¥{fmt_total(option.total)}" if option.priced else "—",
+                self._why_text(option, row),
+            )
+            for col, text in enumerate(texts, start=1):
                 cell = QTableWidgetItem(str(text))
                 cell.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                if col in (4, 5, 6, 7, 8):
+                    cell.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if not option.compatible:
+                    cell.setForeground(C_MUTED)
+                elif col == 8 and option.priced:
+                    cell.setForeground(C_OK if row == 0 else C_TEXT)
+                if col == 4 and option.stock_short:
+                    cell.setForeground(C_WARN)
+                    cell.setToolTip(
+                        "接口报的库存不够这一行要买的数量（商城现货可能不一样，"
+                        "下单前核对）"
+                    )
                 self.table.setItem(row, col, cell)
-            if candidate.confidence >= threshold_for(line):
-                self.table.item(row, 4).setForeground(C_OK)
-            else:
-                self.table.item(row, 4).setForeground(C_WARN)
-            if (
-                candidate.package
-                and line.package
-                and _norm_pkg(candidate.package) != _norm_pkg(line.package)
-            ):
-                self.table.item(row, 3).setForeground(C_BAD)
-                self.table.item(row, 3).setToolTip(
-                    f"封装不一致：本行是 {line.package}"
-                )
-        if result.candidates:
-            self.table.item(0, 0).setCheckState(Qt.Checked)
+            if option.compatible and first_ok < 0:
+                first_ok = row
+        if first_ok >= 0:
+            self.table.item(first_ok, 0).setCheckState(Qt.Checked)
         self.table.itemChanged.connect(self._single_check)
 
         self.status = QLabel("")
         self.status.setObjectName("hint")
         self.status.setWordWrap(True)
+        compare = compare_text(plan)
+        if compare:
+            self.status.setText(compare + "（按这一行要买的数量算的商城小计）")
+        elif not plan.priced:
+            self.status.setText(
+                "还没有商城价：勾一条点「采用这条」只定编号，回页面点「查立创价」"
+                "才会读它的阶梯价。"
+            )
 
         use_btn = QPushButton("采用这条")
         use_btn.setObjectName("accent")
@@ -1532,6 +2140,20 @@ class _CandidateDialog(QDialog):
         layout.addWidget(self.status)
         layout.addLayout(buttons)
 
+    @staticmethod
+    def _why_text(option: CheapestOption, row: int) -> str:
+        bits: list[str] = []
+        if not option.compatible:
+            bits.append("性能不符")
+        elif row == 0:
+            bits.append("最便宜" if option.priced else "参考价最低")
+        elif option.stock_short:
+            bits.append("接口报库存不够")
+        why = option.why
+        if why:
+            bits.append(why)
+        return " · ".join(bits)
+
     def _single_check(self, item: QTableWidgetItem) -> None:
         if item.column() != 0 or item.checkState() != Qt.Checked:
             return
@@ -1545,10 +2167,16 @@ class _CandidateDialog(QDialog):
 
     def _use(self) -> None:
         for row in range(self.table.rowCount()):
-            if self.table.item(row, 0).checkState() == Qt.Checked:
-                self.chosen = self.result.candidates[row]
-                self.accept()
+            cell = self.table.item(row, 0)
+            if cell is None or cell.checkState() != Qt.Checked:
+                continue
+            option = self.plan.options[row]
+            if not option.compatible:
+                self.status.setText("这条性能对不上，换一条再采用。")
                 return
+            self.chosen = option
+            self.accept()
+            return
         self.status.setText("先勾选一条候选。")
 
 

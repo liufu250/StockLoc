@@ -394,6 +394,10 @@ class WeldRow:
     bom_qty: int | None = None
     # 没匹配上时的候选库位（库位, 相似度, 理由）；只给用户点，不进 slots
     suggestions: list[tuple[Slot, float, str]] = field(default_factory=list)
+    # 跨正反面的 BOM 行会被拆成两份（各自一面）来做踢料/扣库存；这时
+    # face 记这一份是哪一面，parent_key 记它原来那一行的立创表格 key
+    face: str = ""
+    parent_key: str = ""
 
     @property
     def refs(self) -> list[str]:
@@ -438,7 +442,7 @@ def row_passive(row: WeldRow) -> tuple[str, float] | None:
 
 
 def row_board_pn(row: WeldRow) -> str:
-    """焊接行 → BOM 分析用的料号：阻容写「值-封装」，其它用型号。"""
+    """焊接行 → 备料用的料号：阻容写「值-封装」，其它用型号。"""
     value = plain(row.value)
     package = pkg_lookup(row.footprint) or pkg_from_pn(value)
     if value and package:
@@ -462,32 +466,113 @@ def row_to_dict(row: WeldRow) -> dict:
     }
 
 
-def rows_from_dicts(items: list[dict]) -> list[WeldRow]:
-    """BOM 档案行 → 焊接行；位号全丢的行直接跳过。"""
+def rows_from_dicts(
+    items: list[dict], *, face_by_ref: dict[str, str] | None = None
+) -> list[WeldRow]:
+    """BOM 档案行 → 焊接行；位号全丢的行直接跳过。
+
+    ``face_by_ref`` 用制版坐标校正档案行的面别；仅当一行里的每个位号都有
+    唯一面别时才重分配，避免把不完整的坐标表当成完整 BOM。
+    """
+    faces = {
+        clean(ref).upper(): clean(side).lower()
+        for ref, side in (face_by_ref or {}).items()
+        if clean(ref) and clean(side).lower() in {"top", "bottom"}
+    }
     rows: list[WeldRow] = []
     for item in items:
         top = [clean(ref) for ref in (item.get("top") or []) if clean(ref)]
         bottom = [clean(ref) for ref in (item.get("bottom") or []) if clean(ref)]
+        generic: list[str] = []
         if not top and not bottom:
-            top = [clean(ref) for ref in (item.get("refs") or []) if clean(ref)]
+            generic = [clean(ref) for ref in (item.get("refs") or []) if clean(ref)]
+            top = list(generic)
         if not top and not bottom:
             continue
         try:
             qty = int(float(item.get("qty") or 0))
         except (TypeError, ValueError):
             qty = 0
-        rows.append(
-            WeldRow(
-                top_refs=top,
-                bottom_refs=bottom,
-                value=clean(item.get("value")),
-                model=clean(item.get("model")),
-                footprint=clean(item.get("footprint")),
-                bom_qty=qty if qty > 0 else None,
-            )
+        row = WeldRow(
+            top_refs=top,
+            bottom_refs=bottom,
+            value=clean(item.get("value")),
+            model=clean(item.get("model")),
+            footprint=clean(item.get("footprint")),
+            bom_qty=qty if qty > 0 else None,
+            face=clean(item.get("face")),
+            parent_key=clean(item.get("parent_key")),
         )
+        refs_for_face = generic or top + bottom
+        if refs_for_face and faces and not row.face:
+            sides = [faces.get(ref.upper()) for ref in refs_for_face]
+            if all(side in {"top", "bottom"} for side in sides):
+                row.top_refs = [ref for ref, side in zip(refs_for_face, sides) if side == "top"]
+                row.bottom_refs = [ref for ref, side in zip(refs_for_face, sides) if side == "bottom"]
+                row.separate_layers = True
+        rows.append(row)
     rows.sort(key=lambda row: natural_key(row.refs[0] if row.refs else row.value))
     return rows
+
+
+def split_faces(rows: list[WeldRow]) -> list[WeldRow]:
+    """把「一行里正反面都有位号」的贴片行拆成两行，一面一行。
+
+    立创 BOM 的一行可能是 C10（顶面）+ C8（底面）这种。以前按整行算：点顶面
+    那颗也把底面那颗算进同一组、卡片写「正反面 2 颗」、扣料也按整行扣。拆开
+    以后，点亮、已焊标记、扣库存、卡片都各认各的一面。
+
+    不拆的两种情况：单面行（只有一面）；直插件 / 同一位号两面都是它自己
+    （那是同一颗元件的两个面，拆开会重复计数）。两个面的 `key` 仍是原来
+    那一行的立创表格 key，点原生「已焊接」勾选框还是点同一行。
+    """
+    out: list[WeldRow] = []
+    for row in rows:
+        top = [clean(ref) for ref in row.top_refs if clean(ref)]
+        bottom = [clean(ref) for ref in row.bottom_refs if clean(ref)]
+        if not top or not bottom or is_through_hole(row):
+            out.append(row)
+            continue
+        if {item.upper() for item in top} & {item.upper() for item in bottom}:
+            out.append(row)
+            continue
+        parent = row.key
+        total_refs = len(top) + len(bottom)
+        shares = [len(top), len(bottom)]
+        qty = row.bom_qty
+        if qty is None or qty <= 0:
+            qty = total_refs
+        # 把用量按位号数摊到两面，余数按「小数部分大的先拿」补给，保证两面加起来
+        # 还是原来那一行的用量（不然总数会多一颗或少一颗）。
+        exact = [qty * share / max(1, total_refs) for share in shares]
+        base = [int(value) for value in exact]
+        left = int(qty) - sum(base)
+        order = sorted(range(2), key=lambda i: exact[i] - base[i], reverse=True)
+        for i in order[: max(0, left)]:
+            base[i] += 1
+        faces = []
+        for index, (face, refs) in enumerate(
+            ((SIDE_TOP, top), (SIDE_BOTTOM, bottom))
+        ):
+            faces.append(
+                WeldRow(
+                    top_refs=refs if face == SIDE_TOP else [],
+                    bottom_refs=refs if face == SIDE_BOTTOM else [],
+                    value=row.value,
+                    model=row.model,
+                    footprint=row.footprint,
+                    checked=row.checked,
+                    has_check=row.has_check,
+                    separate_layers=row.separate_layers,
+                    key=parent,
+                    bom_qty=max(1, base[index]),
+                    face=face,
+                    parent_key=parent,
+                )
+            )
+        out.extend(faces)
+    out.sort(key=lambda row: natural_key(row.refs[0] if row.refs else row.value))
+    return out
 
 
 def row_package(row: WeldRow) -> str:
@@ -508,6 +593,44 @@ def row_value_key(row: WeldRow) -> tuple:
         return (0, kind, float(f"{value:.12g}"))
     text = plain(row.value) or plain(row.model)
     return (1, text.upper())
+
+
+def row_type_key(row: WeldRow) -> tuple:
+    """「同类型」判定键：同值（阻容按阻值/容值，其它按型号）+ 同封装。"""
+    return (row_value_key(row), row_package(row))
+
+
+def same_type_refs(
+    rows: list[WeldRow], row: WeldRow
+) -> tuple[list[str], list[str]]:
+    """所有和 row 同类型的位号，按顶层 / 底层分开（去重、保持 BOM 顺序）。
+
+    立创 BOM 的一行本来就是一组同值同封装，所以多数时候就是 row 自己的
+    位号；同一个值被拆成两行（写法不同、或者一顶一底）时也算同类，合并
+    进来才知道「这一面还有哪些同类」。没有值也没有型号的行不参与合并，
+    免得把一堆空行算成同一类。
+    """
+    if not (plain(row.value) or plain(row.model)):
+        return list(row.top_refs), list(row.bottom_refs)
+    key = row_type_key(row)
+    top: list[str] = []
+    bottom: list[str] = []
+    seen_top: set[str] = set()
+    seen_bottom: set[str] = set()
+    for item in rows:
+        if row_type_key(item) != key:
+            continue
+        for bucket, seen, refs in (
+            (top, seen_top, item.top_refs),
+            (bottom, seen_bottom, item.bottom_refs),
+        ):
+            for ref in refs:
+                text = clean(ref)
+                if not text or text.upper() in seen:
+                    continue
+                seen.add(text.upper())
+                bucket.append(text)
+    return top, bottom
 
 
 @dataclass

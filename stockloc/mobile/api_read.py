@@ -362,6 +362,7 @@ class ReadApi:
             "rows": box.rows,
             "cols": box.cols,
             "blocks": box.blocks,
+            "storage_type": box.storage_type,
             "block_width": box.block_width,
             "cell_w": float(box.cell_w),
             "cell_h": float(box.cell_h),

@@ -115,7 +115,30 @@ class WritePathTest(OpsBase):
         self.assertEqual(len(rows), 1)
         payload = json.loads(rows[0]["new_json"])
         self.assertEqual(payload["name"], "盒1")
+        self.assertEqual(payload["storage_type"], "散料")
         self.assertEqual(json.loads(rows[0]["key_json"]), {"uid": box.uid})
+
+    def test_box_storage_type_is_synced_and_old_create_defaults(self):
+        box_id = self.store.add_box("盒1", 2, 3, storage_type="编带")
+        box = self.store.box(box_id)
+        self.store.update_box(
+            box_id, box.name, box.rows, box.cols, storage_type="飞达"
+        )
+
+        rows = self.ops(tbl="boxes", field="storage_type")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(json.loads(rows[0]["new_json"]), "飞达")
+        self.assertEqual(rows[0]["schema_v"], 3)
+        self.assert_replay_equal()
+
+        old_op = op_rows(self.store)[0]
+        old_payload = dict(old_op["new"])
+        old_payload.pop("storage_type")
+        old_op["new"] = old_payload
+        old_op["new_json"] = encode_value(old_payload)
+        target = self.extra_store("old-create.db")
+        apply_ops(target, [old_op])
+        self.assertEqual(target.boxes()[0].storage_type, "散料")
 
     def test_slot_ops_cover_create_set_and_delete(self):
         box = self.store.add_box("盒1", 2, 2)

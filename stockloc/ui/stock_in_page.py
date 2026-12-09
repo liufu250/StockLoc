@@ -152,7 +152,7 @@ class StockInPage(QWidget):
             QSizePolicy.Preferred, QSizePolicy.Expanding
         )
 
-        title = QLabel("入库 / 采购订单")
+        title = QLabel("购买订单入库")
         title.setObjectName("section")
         self.hint = WrappedLabel(
             "粘贴立创 / 淘宝订单文本，或读取 CSV / Excel，"

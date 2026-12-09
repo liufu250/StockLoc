@@ -19,6 +19,7 @@ Map<String, dynamic> snapshotJson() => {
           'cell_w': 25.0,
           'cell_h': 22.0,
           'note': '工作台左侧',
+          'storage_type': '编带',
           'rect': [0, 0, 1, 1],
           'quad': null,
           'has_photo': true,

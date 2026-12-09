@@ -70,6 +70,8 @@ def build_job(
     offset_x_mm: float = 0.0,
     offset_y_mm: float = 0.0,
     halftone: str = "auto",
+    template: str = "pn_spec",
+    show_sequence: bool = False,
 ) -> HanmaJob:
     # 汉印协议 1=黑、0=白；render_mono 默认是 TSPL 的 0=黑、1=白。
     raster, width_bytes, height = render_mono(
@@ -81,6 +83,8 @@ def build_job(
         offset_x_mm=offset_x_mm,
         offset_y_mm=offset_y_mm,
         halftone=halftone,
+        template=template,
+        show_sequence=show_sequence,
     )
     payload = build_payload(raster, width_bytes, height, copies)
     return HanmaJob(payload=payload, width_bytes=width_bytes, height=height, dpi=dpi)

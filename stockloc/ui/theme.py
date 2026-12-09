@@ -27,6 +27,7 @@ ACCENT = "#2f6fed"
 ACCENT_HOVER = "#2460d8"
 ACCENT_PRESSED = "#1e54c2"
 ACCENT_SOFT = "#eaf1fe"
+ACCENT_HOVER_SOFT = "#dde8fd"  # 当前页浅蓝底上再压一档（下拉里悬停用）
 ACCENT_LINE = "#c8dafd"
 OK = "#15803d"
 OK_SOFT = "#e9f8ef"
@@ -82,6 +83,10 @@ QLabel#badge {{
     color: {ACCENT}; background: {ACCENT_SOFT};
     border-radius: 9px; padding: 2px 9px; font-size: {FONT_SIZE_SMALL_PT}pt;
 }}
+QLabel#warnBadge {{
+    color: {WARN}; background: {WARN_SOFT};
+    border-radius: 9px; padding: 2px 9px; font-size: {FONT_SIZE_SMALL_PT}pt;
+}}
 QLabel#chip {{
     color: {TEXT_MUTED}; background: {SURFACE_SOFT};
     border: 1px solid {BORDER}; border-radius: 11px; padding: 3px 10px;
@@ -101,12 +106,12 @@ QFrame#titleSep {{ background: {BORDER}; border: none; }}
 QFrame#navTrack {{
     background: #eef2f8;
     border: 1px solid #e6ecf4;
-    border-radius: 12px;
+    border-radius: 13px;
 }}
 QPushButton#navButton {{
     background: transparent; border: 1px solid transparent;
-    border-radius: 9px; padding: 5px 12px;
-    color: {TEXT_MUTED}; font-weight: 500;
+    border-radius: 11px; padding: 7px 15px;
+    color: {TEXT_MUTED}; font-size: 10pt; font-weight: 500;
 }}
 QPushButton#navButton:hover {{ background: #e3eaf5; color: {TEXT}; }}
 QPushButton#navButton:checked {{
@@ -115,6 +120,39 @@ QPushButton#navButton:checked {{
 }}
 QPushButton#navButton:checked:hover {{ background: {SURFACE}; color: {TEXT}; }}
 QPushButton#navButton:disabled {{ color: {TEXT_FAINT}; }}
+/* 分组胶囊（悬停下拉）：和单页胶囊同一套尺寸 / 配色，字后面带一个小三角 */
+QToolButton#navGroupButton {{
+    background: transparent; border: 1px solid transparent;
+    border-radius: 11px; padding: 7px 11px 7px 15px;
+    color: {TEXT_MUTED}; font-size: 10pt; font-weight: 500;
+}}
+QToolButton#navGroupButton:hover {{ background: #e3eaf5; color: {TEXT}; }}
+QToolButton#navGroupButton:checked {{
+    background: {SURFACE}; color: {TEXT}; font-weight: 600;
+    border: 1px solid {BORDER_STRONG};
+}}
+QToolButton#navGroupButton:checked:hover {{ background: {SURFACE}; color: {TEXT}; }}
+
+/* 分组下拉：白卡 + 淡阴影（阴影在 titlebar.NavMenuCard 里画），行是两行字 */
+QFrame#navMenuBody {{
+    background: {SURFACE};
+    border: 1px solid #e3e9f4;
+    border-radius: 14px;
+}}
+QLabel#navMenuHeader {{
+    color: {TEXT_FAINT}; font-size: {FONT_SIZE_SMALL_PT}pt; font-weight: 600;
+    padding: 1px 7px 0 21px; background: transparent;
+}}
+QFrame#navMenuLine {{ background: {BORDER}; border: none; }}
+QFrame#navMenuItem {{ background: transparent; border: none; }}
+QLabel#navMenuTitle {{
+    color: {TEXT}; font-size: 10pt; font-weight: 600; background: transparent;
+}}
+QLabel#navMenuHint {{
+    color: {TEXT_MUTED}; font-size: {FONT_SIZE_SMALL_PT}pt; background: transparent;
+}}
+QLabel#navMenuTitle[dim="true"] {{ color: {TEXT_FAINT}; }}
+QLabel#navMenuHint[dim="true"] {{ color: #c6cedb; }}
 
 /* 顶栏右侧的小胶囊（教程、打印机） */
 QPushButton#ghost {{
@@ -156,6 +194,22 @@ QPushButton#segBtn:checked {{
     background: {SURFACE};
     color: {TEXT};
     font-weight: 600;
+}}
+
+/* 待购买页左边的板子栏：一条一条的板名，选中的加底色 */
+QListWidget#boardFilter {{
+    background: transparent;
+    border: none;
+    padding: 0;
+}}
+QListWidget#boardFilter::item {{
+    padding: 6px 8px;
+    border-radius: 6px;
+    color: {TEXT};
+}}
+QListWidget#boardFilter::item:selected {{
+    background: {ACCENT_SOFT};
+    color: {ACCENT};
 }}
 
 /* ---------------- 输入 ---------------- */
@@ -369,7 +423,147 @@ QToolButton#boardMenu {{
     padding: 0 2px; border-radius: 6px;
 }}
 QToolButton#boardMenu:hover {{ background: {SURFACE_SOFT}; color: {TEXT}; }}
+/* 板子库卡片上「带了哪几样文件」的小标：有=实心，没有=淡框 */
+QLabel#fileChip {{
+    color: {TEXT_FAINT};
+    background: transparent;
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    padding: 0 5px;
+    font-size: {FONT_SIZE_SMALL_PT}pt;
+}}
+QLabel#fileChip[on="1"] {{
+    color: {ACCENT_LINE};
+    background: {ACCENT_SOFT};
+    border: 1px solid {ACCENT_LINE};
+}}
+QFrame#boardFiles {{ background: transparent; }}
 QFrame#hsep {{ background: {BORDER}; max-height: 1px; border: none; }}
+
+/* ---------------- 首页（装配台） ---------------- */
+/* 所有板子并排：一张卡一块板，选中的那张描蓝边 */
+QFrame#homeCard {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: {RADIUS}px;
+}}
+QFrame#homeCard:hover {{ border-color: {ACCENT_LINE}; }}
+QFrame#homeCard[selected="1"] {{
+    border: 1px solid {ACCENT};
+    background: {SURFACE};
+}}
+/* 卡里的一步：一行高，点整行就去这一步；做完的编号变绿勾、文字变绿 */
+QFrame#miniStep {{
+    background: transparent; border: none;
+    border-radius: 6px;
+}}
+QFrame#miniStep:hover {{ background: {SURFACE_HOVER}; }}
+QFrame#miniStep[done="true"] {{ background: #f4fbf6; }}
+QLabel#miniStepTitle {{
+    color: {TEXT}; font-size: 9pt; font-weight: 600; background: transparent;
+}}
+QLabel#miniStepText {{
+    color: {TEXT_MUTED}; font-size: {FONT_SIZE_SMALL_PT}pt; background: transparent;
+}}
+/* 卡上的数量汇总：一行里把「几行几颗 / 齐套 / 缺 / 几个盒子」都摆出来 */
+QLabel#cardCounts {{
+    color: {TEXT_MUTED}; font-size: {FONT_SIZE_SMALL_PT}pt;
+}}
+QToolButton#cardClose {{
+    background: transparent; border: none; border-radius: 4px;
+    color: {TEXT_FAINT}; font-size: 8.5pt; padding: 0 3px;
+}}
+QToolButton#cardClose:hover {{ background: {DANGER_SOFT}; color: {DANGER}; }}
+/* 第一张「+」卡片：虚线框，点开板子库挑一块板 */
+QFrame#addCard {{
+    background: {SURFACE_SOFT};
+    border: 1px dashed {BORDER_STRONG};
+    border-radius: {RADIUS}px;
+}}
+QFrame#addCard:hover {{ border-color: {ACCENT}; background: {ACCENT_SOFT}; }}
+QLabel#addPlus {{
+    color: {ACCENT}; font-size: 30pt; font-weight: 300;
+    background: transparent;
+}}
+QLabel#addTitle {{
+    color: {TEXT}; font-size: 10pt; font-weight: 600; background: transparent;
+}}
+QLabel#stepBadge {{
+    color: {TEXT_MUTED};
+    background: {SURFACE_SOFT};
+    border: 1px solid {BORDER};
+    border-radius: 11px;
+    font-size: 8.5pt;
+    font-weight: 600;
+}}
+QLabel#stepBadge[done="true"] {{
+    color: #ffffff;
+    background: {OK};
+    border: 1px solid {OK};
+}}
+/* 打勾按钮：没打勾是空框，打了勾是绿底白勾 */
+QToolButton#stepToggle {{
+    background: {SURFACE}; border: 1px solid {BORDER_STRONG};
+    border-radius: 5px; color: {TEXT_FAINT};
+    font-size: 8.5pt; padding: 0; min-width: 18px; min-height: 16px;
+}}
+QToolButton#stepToggle:hover {{ border-color: {OK}; color: {OK}; }}
+QToolButton#stepToggle:checked {{
+    background: {OK_SOFT}; border: 1px solid #cbe8d5; color: {OK};
+    font-weight: 600;
+}}
+/* 行尾的跳转箭头：点了跳到那一页 */
+QToolButton#stepJump {{
+    background: transparent; border: 1px solid transparent;
+    border-radius: 5px; color: {TEXT_FAINT};
+    font-size: 9.5pt; padding: 0; min-width: 18px; min-height: 16px;
+}}
+QToolButton#stepJump:hover {{
+    background: {ACCENT_SOFT}; border-color: {ACCENT_LINE}; color: {ACCENT};
+}}
+QPushButton#ghostDone {{
+    background: {OK_SOFT}; border: 1px solid #cbe8d5;
+    border-radius: {RADIUS_SM}px; padding: 4px 11px;
+    color: {OK}; font-weight: 600;
+}}
+QPushButton#ghostDone:hover {{ background: #ddf3e6; }}
+QPushButton#ghostDone:disabled {{ color: {OK}; background: {OK_SOFT}; border-color: #cbe8d5; }}
+QLabel#cardSection {{ font-size: 9.5pt; font-weight: 600; color: {TEXT}; }}
+/* 元件盒那一行：盒名可点（跳库位图），后面一排格位小按钮 */
+QFrame#boxRow {{
+    background: {SURFACE_SOFT};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+}}
+QFrame#boxRow:hover {{ border-color: {ACCENT_LINE}; background: {SURFACE_HOVER}; }}
+QPushButton#boxName {{
+    background: transparent; border: none; padding: 0;
+    color: {TEXT}; font-size: 9pt; font-weight: 600; text-align: left;
+}}
+QPushButton#boxName:hover {{ color: {ACCENT}; }}
+QLabel#boxMeta {{ color: {TEXT_MUTED}; font-size: {FONT_SIZE_SMALL_PT}pt; }}
+QPushButton#cellChip {{
+    background: {SURFACE}; border: 1px solid {BORDER_STRONG};
+    border-radius: 5px; padding: 1px 5px;
+    color: {TEXT_MUTED}; font-size: {FONT_SIZE_SMALL_PT}pt;
+}}
+QPushButton#cellChip:hover {{
+    background: {ACCENT_SOFT}; border-color: {ACCENT_LINE}; color: {ACCENT};
+}}
+/* 左边的文件面板：一行一个文件角色，能上传 / 拖进来 */
+QFrame#filesPanel {{ background: transparent; }}
+QFrame#fileRow {{
+    background: {SURFACE}; border: 1px solid {BORDER};
+    border-radius: 7px;
+}}
+QFrame#fileRow[on="1"] {{ border-color: {ACCENT_LINE}; background: {ACCENT_SOFT}; }}
+QFrame#fileRow:hover {{ border-color: {ACCENT_LINE}; }}
+QFrame#fileRow[dropping="1"] {{
+    border: 1px dashed {ACCENT}; background: {ACCENT_SOFT};
+}}
+QLabel#fileRole {{ color: {TEXT_MUTED}; font-size: {FONT_SIZE_SMALL_PT}pt; }}
+QLabel#fileValue {{ color: {TEXT}; font-size: {FONT_SIZE_SMALL_PT}pt; }}
+QLabel#fileValue[on="1"] {{ color: {ACCENT}; }}
 """
 
 

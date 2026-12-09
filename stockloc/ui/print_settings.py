@@ -28,6 +28,7 @@ from .printer_ble import (
     ble_profile_key,
     get_ble_session,
     scan_ble,
+    send_label_learning,
 )
 
 _BLE_TASKS: set = set()
@@ -38,6 +39,15 @@ _HALFTONE_HINTS = {
     "floyd": "误差扩散，斜边更柔和；小字可能略有噪点。",
     "bayer": "有序抖动，灰度过渡均匀；小字可能发花。",
 }
+
+
+def _check_paper_text(message: str) -> str:
+    """worker 的旧文案还叫「标签学习」，界面统一叫「检查纸张」。"""
+    return (
+        (message or "")
+        .replace("标签学习", "检查纸张")
+        .replace("重复学习", "重复检查")
+    )
 
 
 def _looks_like_printer(name: str) -> bool:
@@ -166,6 +176,12 @@ class PrintSettingsDialog(QDialog):
         self.ble_profile.setCurrentIndex(
             max(0, self.ble_profile.findData(saved_profile))
         )
+        self.label_learn_btn = QPushButton("检查纸张…")
+        self.label_learn_btn.setToolTip(
+            "由打印机自己做一次纸张定位/校准：不打印图案，可能走空白纸；"
+            "命令送达不代表已校准完成，也读不到纸张尺寸。"
+        )
+        self.label_learn_btn.clicked.connect(self._learn_label)
 
         self.halftone_hint = QLabel("")
         self.halftone_hint.setObjectName("hint")
@@ -188,6 +204,7 @@ class PrintSettingsDialog(QDialog):
         form.addRow("间隙", self.gap)
         form.addRow("份数", self.copies)
         form.addRow("蓝牙写入", self.ble_profile)
+        form.addRow("检查纸张", self.label_learn_btn)
         form.addRow("", self.hint)
         self.form = form
 
@@ -196,6 +213,7 @@ class PrintSettingsDialog(QDialog):
         buttons.button(QDialogButtonBox.Cancel).setText("取消")
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
+        self.dialog_buttons = buttons
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 14)
@@ -287,6 +305,7 @@ class PrintSettingsDialog(QDialog):
         self.form.setRowVisible(self.usb_box, not bt)
         self.form.setRowVisible(self.gap, bt)
         self.form.setRowVisible(self.ble_profile, bt)
+        self.form.setRowVisible(self.label_learn_btn, bt)
         self.hint.setText(
             (
                 "蓝牙是 BLE；刷新会扫描附近设备，检测会连接并保持链路。\n"
@@ -355,6 +374,93 @@ class PrintSettingsDialog(QDialog):
         self.detect_btn.setEnabled(True)
         self.status.setText(message)
         self.status.setStyleSheet("color: #c62828;")
+
+    def _learn_label(self) -> None:
+        address = str(self.bt_printer.currentData() or "")
+        if not address:
+            QMessageBox.warning(self, "没有打印机", "点「刷新」扫描附近的蓝牙打印机。")
+            return
+        session = get_ble_session()
+        if session.is_busy:
+            QMessageBox.information(
+                self, "打印任务进行中", "请等当前打印任务结束后，再检查纸张。"
+            )
+            return
+        remaining = session.uncertain_remaining()
+        if remaining:
+            QMessageBox.information(
+                self,
+                "打印结果待确认",
+                f"上一张打印结果仍待确认，请等待约 {remaining} 秒并先检查是否已出纸，"
+                "再检查纸张。",
+            )
+            return
+        answer = QMessageBox.question(
+            self,
+            "检查纸张",
+            "将让所选打印机自己做一次纸张定位 / 校准。\n"
+            "· 打印机不打印图案，但可能自动走出若干张空白纸。\n"
+            "· 请先确认纸卷有余量、手机汉码已断开，并等打印机停止走纸。\n"
+            "· 这次只发送检查命令，不改动纸型、宽高或间隙。\n\n"
+            "开始检查纸张？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        if not session.begin_paper_check():
+            QMessageBox.information(
+                self, "操作进行中", "请等当前打印或检查纸张任务结束后再试。"
+            )
+            return
+        self.label_learn_btn.setEnabled(False)
+        self.detect_btn.setEnabled(False)
+        self.bt_refresh.setEnabled(False)
+        self.dialog_buttons.setEnabled(False)
+        self.status.setText("正在发送检查纸张指令…")
+        self.status.setStyleSheet("color: #8b95a7;")
+        task = BleTask(
+            send_label_learning,
+            address,
+            str(self.ble_profile.currentData() or "balanced"),
+        )
+        task.ok.connect(self._label_learning_sent)
+        task.failed.connect(self._label_learning_failed)
+        task.finished.connect(session.end_paper_check)
+        self._label_learning_task = task
+        _BLE_TASKS.add(task)
+        task.finished.connect(lambda: _BLE_TASKS.discard(task))
+        task.start()
+
+    def _label_learning_sent(self, _result) -> None:
+        self._finish_label_learning(
+            "检查纸张指令已送达，打印机可能正在走纸；请等它完全停止，"
+            "再点「检测」重新连接。这只表示命令送出，不代表已校准完成，"
+            "也不会读回纸张尺寸。",
+            "#8b6d00",
+        )
+
+    def _label_learning_failed(self, message: str) -> None:
+        reason = _check_paper_text(str(message))
+        # worker 也用「检查纸张指令…」开头，避免状态栏拼成「未确认：检查纸张指令…」
+        for prefix in ("检查纸张指令", "检查纸张"):
+            if reason.startswith(prefix):
+                reason = reason[len(prefix):]
+                break
+        self._finish_label_learning(f"检查纸张未确认：{reason}", "#c62828")
+        QMessageBox.warning(
+            self,
+            "检查纸张未确认",
+            f"{reason}\n\n先看打印机是否在走纸，不要立即重复检查。",
+        )
+
+    def _finish_label_learning(self, message: str, color: str) -> None:
+        self.label_learn_btn.setEnabled(True)
+        self.detect_btn.setEnabled(True)
+        self.bt_refresh.setEnabled(True)
+        self.dialog_buttons.setEnabled(True)
+        self.status.setText(message)
+        self.status.setStyleSheet(f"color: {color};")
 
     # ---------------- 保存 ----------------
     def _save(self) -> None:

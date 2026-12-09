@@ -18,6 +18,7 @@ const Set<String> kDavBoxFields = {
   'rect',
   'note',
   'quad',
+  'storage_type',
 };
 const Set<String> kDavSlotFields = {'pn', 'qty', 'note', 'spec', 'voltage'};
 const Set<String> kDavPartFields = {
@@ -31,7 +32,14 @@ const Set<String> kDavPartFields = {
   'tolerance',
   'link',
 };
-const Set<String> kDavKinds = {'set', 'delta', 'del', 'create', 'adopt', 'baseline'};
+const Set<String> kDavKinds = {
+  'set',
+  'delta',
+  'del',
+  'create',
+  'adopt',
+  'baseline',
+};
 
 /// 板子库 / 焊接进度：两边都只用「整份快照一条 op」，所以字段只有 `record`
 /// （板子档案放在 `new` 里整份给，字段恒为空）。见桌面端 `ops.BOARD_FIELDS`。
@@ -39,8 +47,8 @@ const Set<String> kDavBoardFields = {''};
 const Set<String> kDavWeldFields = {'record'};
 
 /// 本机认识的 op 线格式版本（桌面端 `ops.OP_SCHEMA_VERSION`）。
-/// 2 = 多了 `boards`（板子库）与 `weld`（焊接进度）两张表。
-const int kDavSchemaVersion = 2;
+/// 2 = 板子库 / 焊接进度；3 = 盒子存储方式字段。
+const int kDavSchemaVersion = 3;
 
 /// 与桌面端 `SEGMENT_MAX_OPS` 一致：一段最多 500 条，读端按这个范围校验 seq。
 const int kDavSegmentMaxOps = 500;
@@ -68,7 +76,8 @@ Object _decode(String text) {
 String _encode(Object? value) =>
     identical(value, _missing) ? '' : jsonEncode(value);
 
-String _str(Object? value) => value == null ? '' : value.toString();
+String _str(Object? value, {String fallback = ''}) =>
+    value == null ? fallback : value.toString();
 
 int _int(Object? value, [int fallback = 0]) {
   if (value is num) return value.toInt();
@@ -134,26 +143,28 @@ class DavOps {
       return existing;
     }
     final device = newDeviceId();
-    await db.insert(
-      'meta',
-      {'k': 'dav_device', 'v': device},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('meta', {
+      'k': 'dav_device',
+      'v': device,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
     return device;
   }
 
   Future<String?> meta(String key) async {
-    final rows =
-        await db.query('meta', columns: ['v'], where: 'k = ?', whereArgs: [key]);
+    final rows = await db.query(
+      'meta',
+      columns: ['v'],
+      where: 'k = ?',
+      whereArgs: [key],
+    );
     return rows.isEmpty ? null : _str(rows.first['v']);
   }
 
-  Future<void> setMeta(Transaction txn, String key, Object value) =>
-      txn.insert(
-        'meta',
-        {'k': key, 'v': '$value'},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+  Future<void> setMeta(Transaction txn, String key, Object value) => txn.insert(
+    'meta',
+    {'k': key, 'v': '$value'},
+    conflictAlgorithm: ConflictAlgorithm.replace,
+  );
 
   // ---------------- 发件箱 → op ----------------
 
@@ -171,49 +182,42 @@ class DavOps {
       );
       if (entries.isEmpty) return;
       final existing = await txn.query('dav_ops', columns: ['intent_id']);
-      final seen = {
-        for (final row in existing) _str(row['intent_id']),
-      };
-      var seq = int.tryParse(
+      final seen = {for (final row in existing) _str(row['intent_id'])};
+      var seq =
+          int.tryParse(
             (await txn.query(
-                      'meta',
-                      columns: ['v'],
-                      where: 'k = ?',
-                      whereArgs: ['dav_seq'],
-                    ))
-                    .firstOrNull?['v']
-                    ?.toString() ??
+                  'meta',
+                  columns: ['v'],
+                  where: 'k = ?',
+                  whereArgs: ['dav_seq'],
+                )).firstOrNull?['v']?.toString() ??
                 '',
           ) ??
           0;
       if (seq == 0) {
-        final maxRow = (await txn.rawQuery(
-          'SELECT MAX(seq) AS m FROM dav_ops',
-        ))
+        final maxRow = (await txn.rawQuery('SELECT MAX(seq) AS m FROM dav_ops'))
             .firstOrNull;
         seq = _int(maxRow?['m']);
       }
-      var hlcMs = int.tryParse(
+      var hlcMs =
+          int.tryParse(
             (await txn.query(
-                      'meta',
-                      columns: ['v'],
-                      where: 'k = ?',
-                      whereArgs: ['dav_hlc_ms'],
-                    ))
-                    .firstOrNull?['v']
-                    ?.toString() ??
+                  'meta',
+                  columns: ['v'],
+                  where: 'k = ?',
+                  whereArgs: ['dav_hlc_ms'],
+                )).firstOrNull?['v']?.toString() ??
                 '',
           ) ??
           0;
-      var counter = int.tryParse(
+      var counter =
+          int.tryParse(
             (await txn.query(
-                      'meta',
-                      columns: ['v'],
-                      where: 'k = ?',
-                      whereArgs: ['dav_hlc_counter'],
-                    ))
-                    .firstOrNull?['v']
-                    ?.toString() ??
+                  'meta',
+                  columns: ['v'],
+                  where: 'k = ?',
+                  whereArgs: ['dav_hlc_counter'],
+                )).firstOrNull?['v']?.toString() ??
                 '',
           ) ??
           0;
@@ -248,29 +252,25 @@ class DavOps {
               '${now.toString().padLeft(13, '0')}-'
               '${counter.toString().padLeft(4, '0')}-$device';
           final opId = '$device-${seq.toString().padLeft(8, '0')}';
-          await txn.insert(
-            'dav_ops',
-            {
-              'op_id': opId,
-              'device': device,
-              'seq': seq,
-              'hlc': hlc,
-              'ts_utc': utcStamp(),
-              'batch': '',
-              'action': draft.action,
-              'tbl': draft.tbl,
-              'key_json': jsonEncode(draft.key),
-              'field': draft.field,
-              'kind': draft.kind,
-              'old_json': '',
-              'new_json': _encode(draft.newValue),
-              'delta': null,
-              'schema_v': kDavSchemaVersion,
-              'published': 0,
-              'intent_id': intent,
-            },
-            conflictAlgorithm: ConflictAlgorithm.ignore,
-          );
+          await txn.insert('dav_ops', {
+            'op_id': opId,
+            'device': device,
+            'seq': seq,
+            'hlc': hlc,
+            'ts_utc': utcStamp(),
+            'batch': '',
+            'action': draft.action,
+            'tbl': draft.tbl,
+            'key_json': jsonEncode(draft.key),
+            'field': draft.field,
+            'kind': draft.kind,
+            'old_json': '',
+            'new_json': _encode(draft.newValue),
+            'delta': null,
+            'schema_v': kDavSchemaVersion,
+            'published': 0,
+            'intent_id': intent,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
           created++;
         }
         await txn.update(
@@ -315,37 +315,43 @@ class DavOps {
           final values = Map<String, dynamic>.from(set);
           for (final field in kDavSlotFields) {
             if (!values.containsKey(field)) continue;
-            drafts.add(_Draft(
-              tbl: 'slots',
-              key: {'box': boxUid, 'row': rowIndex, 'col': col},
-              field: field,
-              kind: 'set',
-              newValue: values[field],
-              action: _str(body['action']),
-            ));
+            drafts.add(
+              _Draft(
+                tbl: 'slots',
+                key: {'box': boxUid, 'row': rowIndex, 'col': col},
+                field: field,
+                kind: 'set',
+                newValue: values[field],
+                action: _str(body['action']),
+              ),
+            );
           }
           final pn = _str(values['pn']).trim();
           final name = values['name'];
           if (pn.isNotEmpty && name != null) {
-            drafts.add(_Draft(
-              tbl: 'parts',
-              key: {'pn': pn},
-              field: 'name',
-              kind: 'set',
-              newValue: name,
-              action: _str(body['action']),
-            ));
+            drafts.add(
+              _Draft(
+                tbl: 'parts',
+                key: {'pn': pn},
+                field: 'name',
+                kind: 'set',
+                newValue: name,
+                action: _str(body['action']),
+              ),
+            );
           }
         }
         break;
       case 'cell_delete':
         if (boxUid.isEmpty || rowIndex == null || col == null) return drafts;
-        drafts.add(_Draft(
-          tbl: 'slots',
-          key: {'box': boxUid, 'row': rowIndex, 'col': col},
-          kind: 'del',
-          action: _str(body['action']),
-        ));
+        drafts.add(
+          _Draft(
+            tbl: 'slots',
+            key: {'box': boxUid, 'row': rowIndex, 'col': col},
+            kind: 'del',
+            action: _str(body['action']),
+          ),
+        );
         break;
       case 'pending_add':
         final items = body['items'];
@@ -359,21 +365,25 @@ class DavOps {
           if (display.isEmpty) continue;
           final target = _str(row['target']);
           final pn = target.isEmpty ? display : target;
-          drafts.add(_Draft(
-            tbl: 'pending',
-            key: {'pn': pn},
-            kind: 'create',
-            newValue: {'qty': item['qty']},
-          ));
+          drafts.add(
+            _Draft(
+              tbl: 'pending',
+              key: {'pn': pn},
+              kind: 'create',
+              newValue: {'qty': item['qty']},
+            ),
+          );
           final name = _str(item['name']).trim();
           if (basePn.isNotEmpty && name.isNotEmpty) {
-            drafts.add(_Draft(
-              tbl: 'parts',
-              key: {'pn': basePn},
-              field: 'name',
-              kind: 'set',
-              newValue: name,
-            ));
+            drafts.add(
+              _Draft(
+                tbl: 'parts',
+                key: {'pn': basePn},
+                field: 'name',
+                kind: 'set',
+                newValue: name,
+              ),
+            );
           }
         }
         break;
@@ -382,13 +392,15 @@ class DavOps {
         final set = body['set'];
         if (target.isEmpty || set is! Map) return drafts;
         if (set.containsKey('qty')) {
-          drafts.add(_Draft(
-            tbl: 'pending',
-            key: {'pn': target},
-            field: 'qty',
-            kind: 'set',
-            newValue: set['qty'],
-          ));
+          drafts.add(
+            _Draft(
+              tbl: 'pending',
+              key: {'pn': target},
+              field: 'qty',
+              kind: 'set',
+              newValue: set['qty'],
+            ),
+          );
         }
         if (set['name'] != null) {
           // name 是料号档案字段，真正挂在 base_pn 上。
@@ -399,27 +411,24 @@ class DavOps {
             whereArgs: [target],
             limit: 1,
           );
-          final base =
-              baseRows.isEmpty ? '' : _str(baseRows.first['base_pn']);
+          final base = baseRows.isEmpty ? '' : _str(baseRows.first['base_pn']);
           if (base.isNotEmpty) {
-            drafts.add(_Draft(
-              tbl: 'parts',
-              key: {'pn': base},
-              field: 'name',
-              kind: 'set',
-              newValue: set['name'],
-            ));
+            drafts.add(
+              _Draft(
+                tbl: 'parts',
+                key: {'pn': base},
+                field: 'name',
+                kind: 'set',
+                newValue: set['name'],
+              ),
+            );
           }
         }
         break;
       case 'pending_delete':
         final target = _str(row['target']);
         if (target.isNotEmpty) {
-          drafts.add(_Draft(
-            tbl: 'pending',
-            key: {'pn': target},
-            kind: 'del',
-          ));
+          drafts.add(_Draft(tbl: 'pending', key: {'pn': target}, kind: 'del'));
         }
         break;
       case 'stock_in':
@@ -430,15 +439,18 @@ class DavOps {
           if (action == 'pending') {
             final pn = _str(item['pn']).trim();
             final spec = _str(item['spec']).trim();
-            final display =
-                spec.isEmpty || pn.endsWith('-$spec') ? pn : '$pn-$spec';
+            final display = spec.isEmpty || pn.endsWith('-$spec')
+                ? pn
+                : '$pn-$spec';
             if (display.isEmpty) continue;
-            drafts.add(_Draft(
-              tbl: 'pending',
-              key: {'pn': display},
-              kind: 'create',
-              newValue: {'qty': item['qty']},
-            ));
+            drafts.add(
+              _Draft(
+                tbl: 'pending',
+                key: {'pn': display},
+                kind: 'create',
+                newValue: {'qty': item['qty']},
+              ),
+            );
             continue;
           }
           final box = _str(item['box_uid']);
@@ -452,13 +464,15 @@ class DavOps {
           };
           for (final field in const ['pn', 'qty', 'note', 'spec', 'voltage']) {
             if (!item.containsKey(field)) continue;
-            drafts.add(_Draft(
-              tbl: 'slots',
-              key: key,
-              field: field,
-              kind: 'set',
-              newValue: item[field],
-            ));
+            drafts.add(
+              _Draft(
+                tbl: 'slots',
+                key: key,
+                field: field,
+                kind: 'set',
+                newValue: item[field],
+              ),
+            );
           }
         }
         break;
@@ -480,44 +494,38 @@ class DavOps {
     final device = await ensureDeviceId();
     var created = 0;
     await db.transaction((txn) async {
-      final dirty = await txn.query(
-        'weld_marks',
-        where: 'dirty = 1',
-      );
+      final dirty = await txn.query('weld_marks', where: 'dirty = 1');
       if (dirty.isEmpty) return;
-      var seq = int.tryParse(
+      var seq =
+          int.tryParse(
             (await txn.query(
-                      'meta',
-                      columns: ['v'],
-                      where: 'k = ?',
-                      whereArgs: ['dav_seq'],
-                    ))
-                    .firstOrNull?['v']
-                    ?.toString() ??
+                  'meta',
+                  columns: ['v'],
+                  where: 'k = ?',
+                  whereArgs: ['dav_seq'],
+                )).firstOrNull?['v']?.toString() ??
                 '',
           ) ??
           0;
-      var hlcMs = int.tryParse(
+      var hlcMs =
+          int.tryParse(
             (await txn.query(
-                      'meta',
-                      columns: ['v'],
-                      where: 'k = ?',
-                      whereArgs: ['dav_hlc_ms'],
-                    ))
-                    .firstOrNull?['v']
-                    ?.toString() ??
+                  'meta',
+                  columns: ['v'],
+                  where: 'k = ?',
+                  whereArgs: ['dav_hlc_ms'],
+                )).firstOrNull?['v']?.toString() ??
                 '',
           ) ??
           0;
-      var counter = int.tryParse(
+      var counter =
+          int.tryParse(
             (await txn.query(
-                      'meta',
-                      columns: ['v'],
-                      where: 'k = ?',
-                      whereArgs: ['dav_hlc_counter'],
-                    ))
-                    .firstOrNull?['v']
-                    ?.toString() ??
+                  'meta',
+                  columns: ['v'],
+                  where: 'k = ?',
+                  whereArgs: ['dav_hlc_counter'],
+                )).firstOrNull?['v']?.toString() ??
                 '',
           ) ??
           0;
@@ -544,29 +552,25 @@ class DavOps {
         final hlc =
             '${hlcMs.toString().padLeft(13, '0')}-'
             '${counter.toString().padLeft(4, '0')}-$device';
-        await txn.insert(
-          'dav_ops',
-          {
-            'op_id': '$device-${seq.toString().padLeft(8, '0')}',
-            'device': device,
-            'seq': seq,
-            'hlc': hlc,
-            'ts_utc': utcStamp(),
-            'batch': '',
-            'action': empty ? '焊接进度：清空' : '焊接进度',
-            'tbl': 'weld',
-            'key_json': jsonEncode({'board': board}),
-            'field': '',
-            'kind': empty ? 'del' : 'set',
-            'old_json': '',
-            'new_json': empty ? '' : jsonEncode(record),
-            'delta': null,
-            'schema_v': kDavSchemaVersion,
-            'published': 0,
-            'intent_id': '',
-          },
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+        await txn.insert('dav_ops', {
+          'op_id': '$device-${seq.toString().padLeft(8, '0')}',
+          'device': device,
+          'seq': seq,
+          'hlc': hlc,
+          'ts_utc': utcStamp(),
+          'batch': '',
+          'action': empty ? '焊接进度：清空' : '焊接进度',
+          'tbl': 'weld',
+          'key_json': jsonEncode({'board': board}),
+          'field': '',
+          'kind': empty ? 'del' : 'set',
+          'old_json': '',
+          'new_json': empty ? '' : jsonEncode(record),
+          'delta': null,
+          'schema_v': kDavSchemaVersion,
+          'published': 0,
+          'intent_id': '',
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
         created++;
       }
       await txn.update('weld_marks', {'dirty': 0}, where: 'dirty = 1');
@@ -580,11 +584,11 @@ class DavOps {
   // ---------------- 发布 ----------------
 
   Future<List<Map<String, Object?>>> unpublished(String device) => db.query(
-        'dav_ops',
-        where: 'device = ? AND published = 0',
-        whereArgs: [device],
-        orderBy: 'seq',
-      );
+    'dav_ops',
+    where: 'device = ? AND published = 0',
+    whereArgs: [device],
+    orderBy: 'seq',
+  );
 
   /// 把一段 op 编码成 JSONL（每行一条，结尾换行）。
   List<int> encodeSegment(List<Map<String, Object?>> rows) {
@@ -622,8 +626,7 @@ class DavOps {
     var current = <Map<String, Object?>>[];
     var size = 0;
     for (final row in rows) {
-      final lineSize =
-          encodeSegment([row]).length;
+      final lineSize = encodeSegment([row]).length;
       if (current.isNotEmpty &&
           (current.length >= kDavSegmentMaxOps ||
               size + lineSize > kDavSegmentMaxBytes)) {
@@ -638,7 +641,8 @@ class DavOps {
     return chunks;
   }
 
-  String segmentName(int firstSeq) => '${firstSeq.toString().padLeft(6, '0')}.jsonl';
+  String segmentName(int firstSeq) =>
+      '${firstSeq.toString().padLeft(6, '0')}.jsonl';
 
   Future<void> markPublished(List<Map<String, Object?>> rows) async {
     final ids = [for (final row in rows) _str(row['op_id'])];
@@ -719,7 +723,8 @@ class DavOps {
       final touched = <String>{};
       for (final op in inserted) {
         await _observeClock(txn, op.hlc);
-        if (op.tbl == 'slots' && op.field == 'qty' &&
+        if (op.tbl == 'slots' &&
+            op.field == 'qty' &&
             (op.kind == 'set' || op.kind == 'delta')) {
           touched.add(jsonEncode(op.key));
           continue;
@@ -743,12 +748,9 @@ class DavOps {
       columns: ['v'],
       where: "k IN ('dav_hlc_ms','dav_hlc_counter')",
     );
-    final values = {
-      for (final row in rows) _str(row['k']): _str(row['v']),
-    };
+    final values = {for (final row in rows) _str(row['k']): _str(row['v'])};
     final localMs = int.tryParse(values['dav_hlc_ms'] ?? '') ?? 0;
-    final localCounter =
-        int.tryParse(values['dav_hlc_counter'] ?? '') ?? 0;
+    final localCounter = int.tryParse(values['dav_hlc_counter'] ?? '') ?? 0;
     if (ms > localMs || (ms == localMs && counter > localCounter)) {
       await setMeta(txn, 'dav_hlc_ms', ms);
       await setMeta(txn, 'dav_hlc_counter', counter);
@@ -777,7 +779,13 @@ class DavOps {
       'ON CONFLICT(tbl,key_json,field) DO UPDATE SET '
       'hlc=excluded.hlc, op_id=excluded.op_id '
       'WHERE excluded.hlc > dav_clock.hlc',
-      [op.tbl, key, field ?? (op.field.isEmpty ? '*' : op.field), op.hlc, op.opId],
+      [
+        op.tbl,
+        key,
+        field ?? (op.field.isEmpty ? '*' : op.field),
+        op.hlc,
+        op.opId,
+      ],
     );
   }
 
@@ -826,8 +834,9 @@ class DavOps {
     }
     if (op.kind != 'create' && op.kind != 'adopt' && op.kind != 'set') return;
     if (await _blocked(txn, op)) return;
-    final payload =
-        op.newValue is Map ? Map<String, dynamic>.from(op.newValue as Map) : {};
+    final payload = op.newValue is Map
+        ? Map<String, dynamic>.from(op.newValue as Map)
+        : {};
     if (payload.isEmpty) return;
     var rowsJson = payload['rows_json'];
     if (rowsJson is! String) {
@@ -895,14 +904,16 @@ class DavOps {
     if (uid.isEmpty) return;
     if (op.kind == 'create' || op.kind == 'adopt') {
       if (await _blocked(txn, op)) return;
-      final payload =
-          op.newValue is Map ? Map<String, dynamic>.from(op.newValue as Map) : {};
+      final payload = op.newValue is Map
+          ? Map<String, dynamic>.from(op.newValue as Map)
+          : {};
       final values = {
         'uid': uid,
         'name': _str(payload['name']),
         'rows': _int(payload['rows']),
         'cols': _int(payload['cols']),
         'blocks': _int(payload['blocks'], 1),
+        'storage_type': _str(payload['storage_type'], fallback: '散料'),
         'cell_w': _double(payload['cell_w']) ?? 25,
         'cell_h': _double(payload['cell_h']) ?? 22,
         'note': _str(payload['note']),
@@ -943,10 +954,7 @@ class DavOps {
     await _setClock(txn, op);
   }
 
-  Future<Map<String, Object?>?> _boxFor(
-    Transaction txn,
-    String uid,
-  ) async {
+  Future<Map<String, Object?>?> _boxFor(Transaction txn, String uid) async {
     final rows = await txn.query(
       'boxes',
       columns: ['cols', 'blocks'],
@@ -957,7 +965,12 @@ class DavOps {
     return rows.isEmpty ? null : rows.first;
   }
 
-  Future<void> _ensureSlot(Transaction txn, String uid, int row, int col) async {
+  Future<void> _ensureSlot(
+    Transaction txn,
+    String uid,
+    int row,
+    int col,
+  ) async {
     final box = await _boxFor(txn, uid);
     if (box == null) return;
     final cols = _int(box['cols']);
@@ -979,8 +992,9 @@ class DavOps {
     if (box == null) return; // 盒子没了：不让幽灵格位回来
     if (op.kind == 'create' || op.kind == 'adopt') {
       if (await _blocked(txn, op)) return;
-      final payload =
-          op.newValue is Map ? Map<String, dynamic>.from(op.newValue as Map) : {};
+      final payload = op.newValue is Map
+          ? Map<String, dynamic>.from(op.newValue as Map)
+          : {};
       await _ensureSlot(txn, uid, row, col);
       await txn.update(
         'slots',
@@ -1014,11 +1028,7 @@ class DavOps {
     await _ensureSlot(txn, uid, row, col);
     await txn.update(
       'slots',
-      {
-        op.field: _valueOrMissing(op.newValue),
-        'dirty': 0,
-        'conflict': 0,
-      },
+      {op.field: _valueOrMissing(op.newValue), 'dirty': 0, 'conflict': 0},
       where: 'box_uid = ? AND row = ? AND col = ?',
       whereArgs: [uid, row, col],
     );
@@ -1030,8 +1040,9 @@ class DavOps {
     if (pn.isEmpty) return;
     if (op.kind == 'create' || op.kind == 'adopt') {
       if (await _blocked(txn, op)) return;
-      final payload =
-          op.newValue is Map ? Map<String, dynamic>.from(op.newValue as Map) : {};
+      final payload = op.newValue is Map
+          ? Map<String, dynamic>.from(op.newValue as Map)
+          : {};
       final name = _str(payload['name']);
       final values = {
         'pn': pn,
@@ -1082,8 +1093,9 @@ class DavOps {
     if (parent.isEmpty || child.isEmpty) return;
     if (op.kind == 'create' || op.kind == 'adopt') {
       if (await _blocked(txn, op)) return;
-      final payload =
-          op.newValue is Map ? Map<String, dynamic>.from(op.newValue as Map) : {};
+      final payload = op.newValue is Map
+          ? Map<String, dynamic>.from(op.newValue as Map)
+          : {};
       await txn.rawInsert(
         'INSERT INTO bom(parent,child,qty) VALUES(?,?,?) '
         'ON CONFLICT(parent,child) DO UPDATE SET qty=excluded.qty',
@@ -1117,8 +1129,9 @@ class DavOps {
     if (pn.isEmpty) return;
     if (op.kind == 'create' || op.kind == 'adopt') {
       if (await _blocked(txn, op)) return;
-      final payload =
-          op.newValue is Map ? Map<String, dynamic>.from(op.newValue as Map) : {};
+      final payload = op.newValue is Map
+          ? Map<String, dynamic>.from(op.newValue as Map)
+          : {};
       await txn.rawInsert(
         'INSERT INTO pending_parts(pn,base_pn,spec,qty,rev,dirty,conflict) '
         "VALUES(?,?,'',?,'',0,0) "
@@ -1162,7 +1175,8 @@ class DavOps {
       }
     }
     final args = <Object?>[keyJson];
-    var sql = "SELECT hlc, kind, new_json, delta FROM dav_ops WHERE tbl='slots' "
+    var sql =
+        "SELECT hlc, kind, new_json, delta FROM dav_ops WHERE tbl='slots' "
         "AND key_json=? AND field='qty'";
     if (base.isNotEmpty) {
       sql += ' AND hlc > ?';
@@ -1246,54 +1260,54 @@ class DavOps {
       '(SELECT COUNT(*) FROM bom) AS bom',
     );
     final row = counts.first;
-    final total = ['boxes', 'slots', 'parts', 'pending', 'bom']
-        .map((key) => _int(row[key]))
-        .fold<int>(0, (sum, value) => sum + value);
+    final total = [
+      'boxes',
+      'slots',
+      'parts',
+      'pending',
+      'bom',
+    ].map((key) => _int(row[key])).fold<int>(0, (sum, value) => sum + value);
     if (total == 0) {
-      await db.insert(
-        'meta',
-        {'k': 'dav_baseline', 'v': target},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await db.insert('meta', {
+        'k': 'dav_baseline',
+        'v': target,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
       return 0;
     }
 
     final device = await ensureDeviceId();
     var created = 0;
     await db.transaction((txn) async {
-      var seq = int.tryParse(
+      var seq =
+          int.tryParse(
             (await txn.query(
-                      'meta',
-                      columns: ['v'],
-                      where: 'k = ?',
-                      whereArgs: ['dav_seq'],
-                    ))
-                    .firstOrNull?['v']
-                    ?.toString() ??
+                  'meta',
+                  columns: ['v'],
+                  where: 'k = ?',
+                  whereArgs: ['dav_seq'],
+                )).firstOrNull?['v']?.toString() ??
                 '',
           ) ??
           0;
-      var hlcMs = int.tryParse(
+      var hlcMs =
+          int.tryParse(
             (await txn.query(
-                      'meta',
-                      columns: ['v'],
-                      where: 'k = ?',
-                      whereArgs: ['dav_hlc_ms'],
-                    ))
-                    .firstOrNull?['v']
-                    ?.toString() ??
+                  'meta',
+                  columns: ['v'],
+                  where: 'k = ?',
+                  whereArgs: ['dav_hlc_ms'],
+                )).firstOrNull?['v']?.toString() ??
                 '',
           ) ??
           0;
-      var counter = int.tryParse(
+      var counter =
+          int.tryParse(
             (await txn.query(
-                      'meta',
-                      columns: ['v'],
-                      where: 'k = ?',
-                      whereArgs: ['dav_hlc_counter'],
-                    ))
-                    .firstOrNull?['v']
-                    ?.toString() ??
+                  'meta',
+                  columns: ['v'],
+                  where: 'k = ?',
+                  whereArgs: ['dav_hlc_counter'],
+                )).firstOrNull?['v']?.toString() ??
                 '',
           ) ??
           0;
@@ -1312,46 +1326,48 @@ class DavOps {
         }
         hlcMs = now;
         seq += 1;
-        final hlc = '${now.toString().padLeft(13, '0')}-'
+        final hlc =
+            '${now.toString().padLeft(13, '0')}-'
             '${counter.toString().padLeft(4, '0')}-$device';
-        await txn.insert(
-          'dav_ops',
-          {
-            'op_id': '$device-${seq.toString().padLeft(8, '0')}',
-            'device': device,
-            'seq': seq,
-            'hlc': hlc,
-            'ts_utc': utcStamp(),
-            'batch': '',
-            'action': '本机库存接入云端',
-            'tbl': tbl,
-            'key_json': jsonEncode(key),
-            'field': '',
-            'kind': 'create',
-            'old_json': '',
-            'new_json': jsonEncode(value),
-            'delta': null,
-            'schema_v': kDavSchemaVersion,
-            'published': 0,
-            'intent_id': '',
-          },
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+        await txn.insert('dav_ops', {
+          'op_id': '$device-${seq.toString().padLeft(8, '0')}',
+          'device': device,
+          'seq': seq,
+          'hlc': hlc,
+          'ts_utc': utcStamp(),
+          'batch': '',
+          'action': '本机库存接入云端',
+          'tbl': tbl,
+          'key_json': jsonEncode(key),
+          'field': '',
+          'kind': 'create',
+          'old_json': '',
+          'new_json': jsonEncode(value),
+          'delta': null,
+          'schema_v': kDavSchemaVersion,
+          'published': 0,
+          'intent_id': '',
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
         created++;
       }
 
       for (final box in await txn.query('boxes', where: 'deleted = 0')) {
-        await add('boxes', {'uid': _str(box['uid'])}, {
-          'name': _str(box['name']),
-          'rows': _int(box['rows']),
-          'cols': _int(box['cols']),
-          'blocks': _int(box['blocks'], 1),
-          'cell_w': _double(box['cell_w']) ?? 25,
-          'cell_h': _double(box['cell_h']) ?? 22,
-          'note': _str(box['note']),
-          'rect': _str(box['rect']),
-          'quad': _str(box['quad']),
-        });
+        await add(
+          'boxes',
+          {'uid': _str(box['uid'])},
+          {
+            'name': _str(box['name']),
+            'rows': _int(box['rows']),
+            'cols': _int(box['cols']),
+            'blocks': _int(box['blocks'], 1),
+            'storage_type': _str(box['storage_type'], fallback: '散料'),
+            'cell_w': _double(box['cell_w']) ?? 25,
+            'cell_h': _double(box['cell_h']) ?? 22,
+            'note': _str(box['note']),
+            'rect': _str(box['rect']),
+            'quad': _str(box['quad']),
+          },
+        );
       }
       for (final slot in await txn.query('slots', where: "pn <> ''")) {
         await add(
@@ -1371,30 +1387,35 @@ class DavOps {
         );
       }
       for (final part in await txn.query('parts')) {
-        await add('parts', {'pn': _str(part['pn'])}, {
-          'name': _str(part['name']),
-          'spec': _str(part['spec']),
-          'unit': _str(part['unit']),
-          'voltage': _str(part['voltage']),
-          'note': _str(part['note']),
-          'lcsc': _str(part['lcsc']),
-          'dielectric': _str(part['dielectric']),
-          'tolerance': _str(part['tolerance']),
-          'link': _str(part['link']),
-        });
+        await add(
+          'parts',
+          {'pn': _str(part['pn'])},
+          {
+            'name': _str(part['name']),
+            'spec': _str(part['spec']),
+            'unit': _str(part['unit']),
+            'voltage': _str(part['voltage']),
+            'note': _str(part['note']),
+            'lcsc': _str(part['lcsc']),
+            'dielectric': _str(part['dielectric']),
+            'tolerance': _str(part['tolerance']),
+            'link': _str(part['link']),
+          },
+        );
       }
       for (final pending in await txn.query('pending_parts')) {
-        await add('pending', {'pn': _str(pending['pn'])}, {
-          'qty': _double(pending['qty']),
-        });
+        await add(
+          'pending',
+          {'pn': _str(pending['pn'])},
+          {'qty': _double(pending['qty'])},
+        );
       }
       for (final bom in await txn.query('bom')) {
-        await add('bom', {
-          'parent': _str(bom['parent']),
-          'child': _str(bom['child']),
-        }, {
-          'qty': _double(bom['qty']) ?? 0,
-        });
+        await add(
+          'bom',
+          {'parent': _str(bom['parent']), 'child': _str(bom['child'])},
+          {'qty': _double(bom['qty']) ?? 0},
+        );
       }
       await setMeta(txn, 'dav_seq', seq);
       await setMeta(txn, 'dav_hlc_ms', hlcMs);
@@ -1407,30 +1428,29 @@ class DavOps {
   Future<String> cursor(String device) async =>
       await meta('dav_cursor:$device') ?? '';
 
-  Future<void> setCursor(String device, int value) => db.insert(
-        'meta',
-        {'k': 'dav_cursor:$device', 'v': '$value'},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+  Future<void> setCursor(String device, int value) => db.insert('meta', {
+    'k': 'dav_cursor:$device',
+    'v': '$value',
+  }, conflictAlgorithm: ConflictAlgorithm.replace);
 }
 
 class _Op {
   _Op(Map<String, dynamic> raw)
-      : opId = _str(raw['op_id']),
-        device = _str(raw['dev']),
-        seq = _int(raw['seq']),
-        hlc = _str(raw['hlc']),
-        ts = _str(raw['ts']),
-        batch = _str(raw['batch']),
-        action = _str(raw['action']),
-        tbl = _str(raw['tbl']),
-        key = Map<String, dynamic>.from(raw['key'] as Map? ?? const {}),
-        field = _str(raw['field']),
-        kind = _str(raw['kind']).isEmpty ? 'set' : _str(raw['kind']),
-        old = raw.containsKey('old') ? raw['old'] : _missing,
-        newValue = raw.containsKey('new') ? raw['new'] : _missing,
-        delta = _double(raw['delta']),
-        version = _int(raw['v'], 1);
+    : opId = _str(raw['op_id']),
+      device = _str(raw['dev']),
+      seq = _int(raw['seq']),
+      hlc = _str(raw['hlc']),
+      ts = _str(raw['ts']),
+      batch = _str(raw['batch']),
+      action = _str(raw['action']),
+      tbl = _str(raw['tbl']),
+      key = Map<String, dynamic>.from(raw['key'] as Map? ?? const {}),
+      field = _str(raw['field']),
+      kind = _str(raw['kind']).isEmpty ? 'set' : _str(raw['kind']),
+      old = raw.containsKey('old') ? raw['old'] : _missing,
+      newValue = raw.containsKey('new') ? raw['new'] : _missing,
+      delta = _double(raw['delta']),
+      version = _int(raw['v'], 1);
 
   final String opId;
   final String device;

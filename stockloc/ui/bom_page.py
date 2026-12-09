@@ -1,4 +1,4 @@
-"""BOM 分析页面：导入、展开、齐套与采购清单。"""
+"""备料页面：导入 BOM、展开、齐套与采购清单。"""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLayout,
+    QListWidget,
+    QListWidgetItem,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -30,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import assembly
 from ..bom import (
     Analysis,
     NeedRow,
@@ -61,7 +64,12 @@ class BomPage(QWidget):
     pendingChanged = Signal()
     # 把缺口加进「待购买」后通知主窗口切过去（不切也行，只提示条数）
     buyChanged = Signal()
+    # 同一次「加入待购买」：带上是哪块板（0 = 不知道）和这次加了多少条，
+    # 首页拿它给那块板的「待购买」那一步自动打勾。
+    buyAdded = Signal(int, object)
     buyRequested = Signal()
+    # 首页模式下改了「要焊几块」：装配记录变了，首页要重算
+    assemblyChanged = Signal()
 
     def __init__(
         self,
@@ -80,11 +88,41 @@ class BomPage(QWidget):
         self._updating_item = False
         # 「根件料号」框这一下点击要不要开板子库（详见 eventFilter）
         self._root_armed = True
+        # 备料有两种入口：跟着首页的板子备（选板 → 改数量 → 分析），
+        # 或者自己导入一份 BOM 备。默认看首页那几块板。
+        self._mode = "home"
+        self._board_rows: list[int] = []
+        # 首页模式下改数量要写回这块板的装配记录（首页「要焊几块」跟着变），
+        # 程序设置数量时用这个闸挡住，别把刚读出来的值又写回去。
+        self._qty_syncing = False
+        # 板子表点击是排队的（见 _on_board_activated），这里记住在等哪一块
+        self._board_pending = 0
 
         # ---- 左：参数 ----
         left_box = QFrame()
-        title = QLabel("分析参数")
+        title = QLabel("备料")
         title.setObjectName("section")
+
+        # 两种备料入口：跟着首页的板子备 / 自己导入一份 BOM 备
+        self.mode = Segmented(["跟着首页", "导入 BOM"])
+        self.mode.setToolTip(
+            "「跟着首页」：首页摆了哪几块板这里就列哪几块，选一块、填要焊几块就能分析；"
+            "「导入 BOM」：自己导入/粘贴一份 BOM 来分析"
+        )
+        self.mode.changed.connect(self._switch_mode)
+
+        # 首页模式的板子列表（板名 + 用几块 + 有没有 BOM）
+        self.board_list = QListWidget()
+        self.board_list.setObjectName("boardFilter")
+        self.board_list.setToolTip(
+            "选一块板：右边立刻按它的 BOM 分析；改下面的数量会写回这块板"
+        )
+        self.board_list.setMinimumHeight(120)
+        self.board_list.itemClicked.connect(self._on_board_activated)
+        self.board_list.itemActivated.connect(self._on_board_activated)
+        self.board_hint = WrappedLabel("")
+        self.board_hint.setObjectName("hint")
+        self.board_hint.hide()
 
         self.root = QComboBox()
         self.root.setEditable(True)
@@ -104,13 +142,15 @@ class BomPage(QWidget):
         self.qty.setRange(1, 999_999)
         self.qty.setValue(1)
         self.qty.setAlignment(Qt.AlignRight)
+        self.qty.valueChanged.connect(self._on_qty_changed)
 
         self.run_btn = QPushButton("运行分析")
         self.run_btn.setObjectName("accent")
         self.run_btn.clicked.connect(self.run)
 
+        self.qty_label = QLabel("要焊几块")
         qty_row = QHBoxLayout()
-        qty_row.addWidget(QLabel("投入数量"))
+        qty_row.addWidget(self.qty_label)
         qty_row.addWidget(self.qty, 1)
 
         self.bom_info = QLabel("BOM 库为空")
@@ -137,7 +177,7 @@ class BomPage(QWidget):
 
         self.library_btn = QPushButton("板子库…")
         self.library_btn.setToolTip(
-            "所有存过的板子（BOM 分析导入的 + 焊接辅助读到的），点一张卡片就载入分析"
+            "所有存过的板子（备料导入的 + 焊接辅助读到的），点一张卡片就载入分析"
         )
         self.library_btn.clicked.connect(self.open_library)
 
@@ -157,6 +197,10 @@ class BomPage(QWidget):
         left.setContentsMargins(theme.PAD, theme.PAD - 4, theme.PAD, theme.PAD - 4)
         left.setSpacing(8)
         left.addWidget(title)
+        left.addWidget(self.mode)
+        # 首页模式：一块板一张条目，点一下就用它分析
+        left.addWidget(self.board_list)
+        left.addWidget(self.board_hint)
         left.addWidget(self.root)
         left.addLayout(qty_row)
         data_row = QHBoxLayout()
@@ -272,7 +316,22 @@ class BomPage(QWidget):
         layout.addWidget(left_box, 0, Qt.AlignTop)
         layout.addWidget(right_box, 1)
 
+        # 开局就是「跟着首页」模式：先把首页那几块板列出来，导入按钮先收起来。
+        # 这里**不自动载入**：载入会覆盖 BOM 库，得等用户点一块板（或从首页跳进来）。
+        self._apply_mode_visibility()
         self.refresh()
+
+    def _apply_mode_visibility(self) -> None:
+        """按当前模式显示/隐藏两套控件（不触发载入，开局和切模式都安全）。"""
+        home = self._mode == "home"
+        self.board_list.setVisible(home)
+        self.board_hint.setVisible(home and bool(self.board_hint.text()))
+        # 「板子库…」在首页模式下和板子表重复，收起来；根件料号框留着（显示当前父件）
+        self.library_btn.setVisible(not home)
+        self.import_btn.setVisible(not home)
+        self.clear_btn.setVisible(not home)
+        self.match_btn.setVisible(not home)
+        self.qty_label.setText("要焊几块" if home else "投入数量")
 
     # ---------------- 组件 ----------------
     def _tree(self, with_pending: bool) -> QTreeWidget:
@@ -456,6 +515,138 @@ class BomPage(QWidget):
     def _sync_qty_enabled(self) -> None:
         self.qty.setEnabled(bool(self.store.bom_count()))
 
+    # ---------------- 两种备料入口 ----------------
+    def _switch_mode(self, index: int) -> None:
+        """0 = 跟着首页的板子备；1 = 自己导入一份 BOM 备。
+
+        切回「跟着首页」**不自动载入**：载入会覆盖 BOM 库，那得是用户点了某块板
+        才算数；这里只把板子表摆出来，选中项仍是当前这份 BOM 对应的板。
+        """
+        self._mode = "import" if index else "home"
+        self._apply_mode_visibility()
+        self.refresh()
+
+    def _home_boards(self) -> list:
+        """首页上摆着的板（``None`` = 还没挑过，全都算）；读不到就全都不算。"""
+        from .home_page import home_board_ids
+
+        shown = home_board_ids()
+        boards = self.store.bom_boards()
+        if shown is None:
+            return boards
+        by_id = {board.id: board for board in boards}
+        return [by_id[i] for i in shown if i in by_id]
+
+    def _sync_boards(self) -> None:
+        """重画「跟着首页」那张板子表：板名、要焊几块、有没有父件/子件 BOM。"""
+        boards = self._home_boards()
+        self._board_rows = [board.id for board in boards]
+        current = self._selected_board_id()
+        self.board_list.blockSignals(True)
+        self.board_list.clear()
+        for board in boards:
+            qty = assembly.board_qty(self.store.bom_board_assembly(board.id))
+            rows = len(self.store.bom_board_rows(board.id))
+            if rows:
+                label = f"{board.name}　×{qty}　{rows} 行"
+            else:
+                label = f"{board.name}　×{qty}　只有焊接位号"
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, board.id)
+            if not rows:
+                item.setForeground(C_MUTED)
+                item.setToolTip("这块板只存了焊接位号，没有父件/子件用料，没法在备料页分析")
+            self.board_list.addItem(item)
+            if board.id == current:
+                # 选中必须在 addItem 之后：还没进列表的 item 选不上
+                item.setSelected(True)
+                self.board_list.setCurrentItem(item)
+        self.board_list.blockSignals(False)
+
+    def _selected_board_id(self) -> int:
+        """板子表里选中的那块（没选中就退回当前正在分析的板，且它得还在表里）。"""
+        for row in range(self.board_list.count()):
+            item = self.board_list.item(row)
+            if item is not None and item.isSelected():
+                return int(item.data(Qt.UserRole) or 0)
+        current = int(self._board_id or 0)
+        return current if current in self._board_rows else 0
+
+    def _on_board_activated(self, item: QListWidgetItem) -> None:
+        """点板子表里的一块：排队载入。
+
+        必须延到下轮事件循环：载入里会 ``_sync_boards()`` 重建这张表，
+        正在被处理的 ``item`` 当场就被销毁（PySide 里再碰它直接 RuntimeError）。
+        """
+        board_id = int(item.data(Qt.UserRole) or 0)
+        if not board_id or board_id == self._board_pending:
+            return
+        self._board_pending = board_id
+        QTimer.singleShot(0, lambda: self._activate_board(board_id))
+
+    def _activate_board(self, board_id: int) -> None:
+        self._board_pending = 0
+        if board_id == self._board_id and self.analysis is not None:
+            return  # 双击时 itemClicked + itemActivated 会各来一次，第二次就别重载了
+        self._load_home_board(board_id, run=True)
+
+    def _load_home_board(self, board_id: int, *, run: bool = True) -> bool:
+        """首页模式下选了一块板：载入它的 BOM、数量取「要焊几块」，然后分析。
+
+        和「板子库…」不同，这里不弹「要不要替换当前 BOM」：用户是在左边的板子表
+        里点的，切板就是这个意思。只有一块板、或刚切到这一页时也会自动走这里。
+        """
+        board = self.store.bom_board(int(board_id))
+        if board is None:
+            return False
+        if not self.store.bom_board_rows(int(board_id)):
+            self.board_hint.setText(
+                f"「{board.name}」只有焊接位号，没有父件/子件用料，不能在备料页分析；"
+                "去焊接页看它要焊什么"
+            )
+            self.board_hint.show()
+            return False
+        self.board_hint.hide()
+        try:
+            written = self.store.load_bom_board(int(board_id))
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "载入失败", str(exc))
+            return False
+        if not written:
+            return False
+        self._board_id = int(board_id)
+        count = assembly.board_qty(self.store.bom_board_assembly(board.id))
+        self._qty_syncing = True
+        try:
+            self.qty.setValue(max(1, int(count or 1)))
+        finally:
+            self._qty_syncing = False
+        self.refresh()
+        root = (board.root or board.name or "").strip()
+        if root:
+            self.root.setCurrentText(root)
+        self._sync_board_label()
+        self._sync_boards()
+        if run:
+            self.run()
+        return True
+
+    def _on_qty_changed(self, value: float) -> None:
+        """首页模式下改「要焊几块」：写回这块板的装配记录，首页跟着变。"""
+        if self._qty_syncing or self._mode != "home":
+            return
+        board_id = int(self._board_id or 0)
+        if not board_id:
+            return
+        record = self.store.bom_board_assembly(board_id)
+        self.store.set_bom_board_assembly(
+            board_id, assembly.set_qty(record, int(value or 1))
+        )
+        self._sync_boards()
+        self.assemblyChanged.emit()
+        if self.analysis is not None:
+            self.run()
+
     # ---------------- 数据 ----------------
     def refresh(self) -> None:
         parents = self.store.bom_parents()
@@ -468,6 +659,8 @@ class BomPage(QWidget):
         elif parents:
             self.root.setCurrentIndex(0)
         self.root.blockSignals(False)
+        if self._mode == "home":
+            self._sync_boards()
 
         count = self.store.bom_count()
         if count:
@@ -640,6 +833,38 @@ class BomPage(QWidget):
         self._sync_board_label()
         return True
 
+    # ---------------- 首页跳过来：自动导入 ----------------
+    @property
+    def board_id(self) -> int:
+        """现在这份 BOM 是档案里的哪一份（0 = 没对应档案）。"""
+        return int(self._board_id or 0)
+
+    def load_for_home(self, board_id: int, qty: int = 1) -> bool:
+        """首页「备料」那一步跳过来：切到「跟着首页」并载入这块板、跑一次分析。
+
+        和「板子库…」载入的区别只有一点：**不弹「要不要替换当前 BOM」**——
+        这是用户在首页明确点的这一步，问一句反而多一次点击。
+        没有 BOM 行的档案（只存了焊接位号的）不载入，返回 False 让调用方提示。
+        """
+        board = self.store.bom_board(int(board_id))
+        if board is None:
+            return False
+        if not self.store.bom_board_rows(int(board_id)):
+            return False
+        # 从首页跳过来时左边那栏也该停在「跟着首页」，并选中这块板
+        if self._mode != "home":
+            self.mode.set_index(0)
+            self._mode = "home"
+            self._apply_mode_visibility()
+        record = self.store.bom_board_assembly(board.id)
+        count = assembly.board_qty(record)
+        target = max(1, int(qty or 1))
+        if target != count:
+            # 首页那边给的数量和档案里记的不一样（例如别处改过）：以调用的为准写回去
+            self.store.set_bom_board_assembly(board.id, assembly.set_qty(record, target))
+            self.assemblyChanged.emit()
+        return self._load_home_board(int(board_id), run=True)
+
     def clear_bom(self) -> None:
         if not self.store.bom_count():
             return
@@ -721,9 +946,17 @@ class BomPage(QWidget):
             return
         source = f"BOM · {analysis.root}"
         # 采购数/编号在待购买页还要改，这里只带「缺口」和已有档案信息。
-        added, updated = self.buy_store.add_lines(lines, source)
-        self.buyChanged.emit()
+        # 带上板子 id：待购买页左边按板子分组，就是这个用它归类的。
+        added, updated = self.buy_store.add_lines(
+            lines, source, board=int(self._board_id or 0)
+        )
         total_qty = sum(int(line.buy_qty or 0) for line in lines)
+        # 首页的「待购买」那一步跟着自动打勾：带了哪块板一起发出去
+        self.buyChanged.emit()
+        self.buyAdded.emit(
+            int(self._board_id or 0),
+            {"added": added, "updated": updated, "total": total_qty},
+        )
         QMessageBox.information(
             self,
             "已加入待购买",

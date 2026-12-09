@@ -197,9 +197,13 @@ class ReverseLinkTest(unittest.TestCase):
         QTest.qWait(60)
         self.assertFalse(self.page._syncFromBoard)
         self.assertFalse(self.panel._syncing)
+        # 3D 点中一颗：顺手把同类型的整组点亮一次（分层配色那套脚本）
+        self.assertEqual(len(calls), 2)
+        self.assertIn("__stocklocSideIds", calls[-1])
         table_row = self.panel._table_row(self._shown_index("R8"))
         self.panel._cell_clicked(table_row, 0)
-        self.assertEqual(len(calls), 2)
+        # 点行先收回上一次点亮的分色（单面组，立创自己会亮），再点回立创那一行
+        self.assertEqual(len(calls), 4)
         self.assertIn(
             json.dumps(self._row("R8").key),
             calls[-1],
@@ -294,14 +298,19 @@ class ReverseLinkTest(unittest.TestCase):
             QTest.qWait(60)
             focus_page.assert_not_called()
 
-    def test_recommend_pointer_stays_put(self) -> None:
+    def test_recommend_card_follows_3d_pick(self) -> None:
+        """手贴页也跟 3D 点选：卡片切到点的那一组，但不要再点回立创那一行。"""
         self.panel.set_mode("recommend")
         QTest.qWait(50)
         before = self.panel.recommend_token()
         self.page.on_board_ref("R8", 1)
         QTest.qWait(60)
-        self.assertEqual(self.panel.recommend_token(), before)
+        self.assertEqual(self.panel.recommend_token(), self._token("R8"))
+        self.assertNotEqual(self.panel.recommend_token(), before)
         self.assertEqual(self._selected(), self._token("R8"))
+        # 3D → 面板这一路不往回点立创那一行（会把刚点亮的分层配色冲掉）
+        self.assertEqual(self.page._last_focus_js, "")
+        self.assertFalse(self.page._syncFromBoard)
 
     def test_blank_click_clears_flash_but_keeps_selection_and_scroll(self) -> None:
         self.page.on_board_ref("R8", 1)

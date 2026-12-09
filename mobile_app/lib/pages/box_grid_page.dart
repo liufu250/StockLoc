@@ -114,19 +114,12 @@ class _BoxGridPageState extends State<BoxGridPage> {
               final page = value == 'reorder'
                   ? PhotoReorderPage(box: target)
                   : PhotoImportPage(box: target);
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => page),
-              );
+              Navigator.of(context)
+                  .push(MaterialPageRoute<void>(builder: (_) => page));
             },
             itemBuilder: (context) => const [
-              PopupMenuItem(
-                value: 'import',
-                child: Text('拍照识图入库'),
-              ),
-              PopupMenuItem(
-                value: 'reorder',
-                child: Text('拍照重排位置'),
-              ),
+              PopupMenuItem(value: 'import', child: Text('拍照识图入库')),
+              PopupMenuItem(value: 'reorder', child: Text('拍照重排位置')),
             ],
           ),
           IconButton(
@@ -162,17 +155,22 @@ class _BoxGridPageState extends State<BoxGridPage> {
                         const SizedBox(height: 4),
                         Text(
                           '已放 ${box.filled} 格 · 空格 ${box.empty} 格'
+                          ' · ${box.storageType}存储'
                           '${box.note.isEmpty ? '' : ' · ${box.note}'}',
                           style: TextStyle(
-                              fontSize: 12, color: AppColors.muted),
+                            fontSize: 12,
+                            color: AppColors.muted,
+                          ),
                         ),
                       ],
                     ),
                   ),
                   if (box.filled > 0)
-                    TagChip('${box.filled}',
-                        color: AppColors.accent,
-                        background: AppColors.accentSoft),
+                    TagChip(
+                      '${box.filled}',
+                      color: AppColors.accent,
+                      background: AppColors.accentSoft,
+                    ),
                 ],
               ),
             ),
@@ -206,7 +204,10 @@ class _BoxGridPageState extends State<BoxGridPage> {
                 child: Text(
                   '点格位看详情/修改 · 蓝边格表示有料 · '
                   '橙色点表示这一格有同步冲突 · 竖线为盒子的物理分区',
-                  style: TextStyle(fontSize: 11.5, color: AppColors.placeholder),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: AppColors.placeholder,
+                  ),
                 ),
               ),
             ],
@@ -251,8 +252,9 @@ class _GridBoard extends StatelessWidget {
     final cols = grid.cols <= 0 ? 1 : grid.cols;
     final rows = grid.rows <= 0 ? 1 : grid.rows;
     final blocks = math.max(1, grid.blocks);
-    final blockWidth =
-        box.blockWidth > 0 ? box.blockWidth : (cols / blocks).ceil();
+    final blockWidth = box.blockWidth > 0
+        ? box.blockWidth
+        : (cols / blocks).ceil();
     final separators = blocks > 1 ? blocks - 1 : 0;
     const gap = 3.0;
     const blockGap = 12.0;
@@ -264,7 +266,8 @@ class _GridBoard extends StatelessWidget {
       builder: (context, constraints) {
         final available = constraints.maxWidth;
         final rawWidth =
-            (available - gap * (cols - 1) - (blockGap - gap) * separators) / cols;
+            (available - gap * (cols - 1) - (blockGap - gap) * separators) /
+            cols;
         final cellW = rawWidth.clamp(34.0, 76.0).toDouble();
         final cellH = (cellW * ratio).clamp(46.0, 92.0).toDouble();
 
@@ -295,8 +298,7 @@ class _GridBoard extends StatelessWidget {
                         child: _CellTile(
                           cell: cells[row * cols + col],
                           onTap: onTapCell,
-                          highlight:
-                              row == highlightRow && col == highlightCol,
+                          highlight: row == highlightRow && col == highlightCol,
                         ),
                       ),
                     ],
@@ -327,9 +329,7 @@ class _ColumnGap extends StatelessWidget {
     if (!divider) return SizedBox(width: width);
     return SizedBox(
       width: width,
-      child: Center(
-        child: Container(width: 1, color: AppColors.block),
-      ),
+      child: Center(child: Container(width: 1, color: AppColors.block)),
     );
   }
 }
@@ -368,8 +368,8 @@ class _CellTile extends StatelessWidget {
               color: highlight
                   ? AppColors.accent
                   : (item?.conflict == true
-                      ? AppColors.warn
-                      : (has ? AppColors.accentLine : AppColors.line)),
+                        ? AppColors.warn
+                        : (has ? AppColors.accentLine : AppColors.line)),
               width: highlight || has || item?.conflict == true ? 1.6 : 1,
             ),
           ),

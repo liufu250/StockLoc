@@ -99,6 +99,54 @@ class MachineModeTest(unittest.TestCase):
         self.assertIn(self.tokens["R1"], hand_top)
         self.assertIn(self.tokens["U1"], hand_top)
 
+    def test_stats_and_progress_stay_inside_mode(self) -> None:
+        self.panel.set_machine(["C1", "C2", "C3"], "cpl.csv")
+        self.panel.set_mode("machine")
+        # 机贴只看自己那两拨组，用词也只用「已贴」
+        self.assertIn("已贴 0/2", self.panel.stats.text())
+        self.assertNotIn("已焊", self.panel.stats.text())
+        self.assertIn("已贴 0/2", self.panel.board_label.text())
+
+        self.panel.set_data(self.items, {}, {self.tokens["C1"]})
+        self.assertIn("已贴 1/2", self.panel.stats.text())
+        self.assertIn("已贴 1/2", self.panel.board_label.text())
+
+        # 切到手贴：机贴打完的那一组不能算进手贴的进度
+        self.panel.set_mode("recommend")
+        self.assertNotIn("已贴", self.panel.stats.text())
+        self.assertIn("已焊 0", self.panel.stats.text())
+        self.assertIn("已焊 0/2", self.panel.board_label.text())
+
+    def test_hand_progress_does_not_count_as_placed(self) -> None:
+        self.panel.set_machine(["C1", "C2", "C3"], "cpl.csv")
+        self.panel.set_data(self.items, {}, {self.tokens["R1"]})  # 手贴那拨焊了一组
+        self.panel.set_mode("recommend")
+        self.assertIn("已焊 1", self.panel.stats.text())
+        self.assertIn("已焊 1/2", self.panel.board_label.text())
+        self.panel.set_mode("machine")
+        self.assertIn("已贴 0/2", self.panel.stats.text())
+        self.assertIn("已贴 0/2", self.panel.board_label.text())
+
+    def test_cross_mode_group_never_opens_in_wrong_mode(self) -> None:
+        self.panel.set_machine(["C1", "C2", "C3"], "cpl.csv")
+        self.panel.set_mode("machine")
+        # 3D / 看板点到手贴那一拨：机贴页不能把它当成机贴的组亮出来
+        self.assertFalse(self.panel.follow_group(self.tokens["R1"]))
+        self.assertNotEqual(self.panel.recommend_token(), self.tokens["R1"])
+
+        self.panel.set_mode("recommend")
+        self.assertFalse(self.panel.follow_group(self.tokens["C1"]))
+        self.assertNotEqual(self.panel.recommend_token(), self.tokens["C1"])
+
+        current = self.panel.recommend_token()
+        other = next(
+            token
+            for token in (self.tokens["R1"], self.tokens["U1"])
+            if token != current
+        )
+        self.assertTrue(self.panel.follow_group(other))
+        self.assertEqual(self.panel.recommend_token(), other)
+
     def test_partial_group_stays_hand(self) -> None:
         self.panel.set_machine(["C1"], "cpl.csv")
         by_ref = {row.refs[0]: row for row in self.rows}
